@@ -287,7 +287,7 @@ signals:
         QSet<QString> m_staticSourceIds;
         QSet<QString> m_toolSourceIds;
         LayerLayoutMode m_layerLayoutMode{LayerLayoutMode::SideBySide};
-        bool m_viewLinked{true};
+        bool m_viewLinked{false};
         ViewportState m_linkedViewportState;
         QMap<QString, double> m_layerFps;
         QTimer m_sliceTimer;
@@ -388,7 +388,7 @@ signals:
         void initializeLayerInfo(const QString& layerKey);
         void updateLayerInfoDisplay();
         bool registerAvailableCamera(const QString& cameraId);
-        LayerDisplaySettings defaultLayerDisplaySettings(bool processed) const;
+        LayerDisplaySettings defaultLayerDisplaySettings() const;
         LayerDisplaySettings layerDisplaySettings(const QString& layerKey) const;
         Blending blendingFromName(const QString& name) const;
         void removeStaticLayerData(const QString& sourceId);

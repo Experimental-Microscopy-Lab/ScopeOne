@@ -1,4 +1,4 @@
-#include "internal/GaussianBlurModule.h"
+#include "scopeone/ProcessingTypes.h"
 
 #include "internal/ProcessingModuleRegistry.h"
 #include "internal/ProcessingParameters.h"
@@ -7,6 +7,24 @@
 #include <utility>
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
+
+namespace scopeone::core::internal
+{
+    class GaussianBlurModule : public ProcessingModule
+    {
+    public:
+        QString id() const override { return QStringLiteral("gaussian_blur"); }
+        QString name() const override { return "Gaussian Blur"; }
+        QVariantMap parameters() const override;
+        void setParameters(const QVariantMap& params) override;
+        std::unique_ptr<ProcessingModule> createRuntime() const override;
+        ProcessingResult process(const ImageFrame& frame, int processingBitDepth) override;
+
+    private:
+        int m_kernelSize{3};
+        double m_sigma{0.0};
+    };
+}
 
 namespace scopeone::core::internal
 {

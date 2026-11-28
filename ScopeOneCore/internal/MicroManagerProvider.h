@@ -11,7 +11,7 @@
 #include <atomic>
 
 #include "internal/CameraFrameDelivery.h"
-#include "internal/ConfigurationProvider.h"
+#include "scopeone/ConfigSetting.h"
 #include "internal/MicroManagerCamera.h"
 #include "scopeone/Device.h"
 #include "scopeone/HardwareCapabilities.h"
@@ -37,7 +37,6 @@ namespace scopeone::core::internal
                                        public Shutter,
                                        public Autofocus,
                                        public StateDevice,
-                                       public ConfigurationProvider,
                                        public CameraFrameSource
     {
     public:
@@ -165,14 +164,16 @@ namespace scopeone::core::internal
                       long state,
                       QString* errorMessage) override;
         QString stateLabel(const QString& deviceId, long state) const override;
-        QStringList availableConfigGroups() const override;
-        QStringList availableConfigs(const QString& groupName) const override;
-        QString currentConfig(const QString& groupName) const override;
+        // The presets of the configuration file of Micro-Manager
+        QStringList availableConfigGroups() const;
+        QStringList availableConfigs(const QString& groupName) const;
+        QString currentConfig(const QString& groupName) const;
+        // The device properties that applying a preset sets
         std::vector<scopeone::core::ConfigSetting> configSettings(
-            const QString& groupName, const QString& configName) const override;
+            const QString& groupName, const QString& configName) const;
         bool setConfig(const QString& groupName,
                        const QString& configName,
-                       QString* errorMessage) override;
+                       QString* errorMessage);
         bool defineConfig(const QString& groupName, const QString& configName,
                           const std::vector<scopeone::core::ConfigSetting>& settings,
                           QString* errorMessage = nullptr);

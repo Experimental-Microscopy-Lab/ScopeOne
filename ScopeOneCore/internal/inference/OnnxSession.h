@@ -1,15 +1,52 @@
 #pragma once
 
-#include "internal/inference/ExecutionProvider.h"
-#include "internal/inference/TensorInfo.h"
-
+#include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace scopeone::core::internal::inference
 {
-    class OnnxRuntime;
+    enum class ExecutionProvider
+    {
+        Cpu,
+        Cuda
+    };
+
+    enum class TensorElementType
+    {
+        Unknown,
+        Float32,
+        UInt8,
+        Int8,
+        UInt16,
+        Int16,
+        Int32,
+        Int64,
+        String,
+        Boolean,
+        Float16,
+        Float64,
+        UInt32,
+        UInt64,
+        Complex64,
+        Complex128,
+        BFloat16
+    };
+
+    struct TensorInfo
+    {
+        std::string name;
+        TensorElementType elementType{TensorElementType::Unknown};
+        std::vector<std::int64_t> shape;
+    };
+
+    struct FloatTensor
+    {
+        std::vector<std::int64_t> shape;
+        std::vector<float> values;
+    };
 
     struct SessionOptions
     {
@@ -17,12 +54,13 @@ namespace scopeone::core::internal::inference
         int deviceId{0};
     };
 
+    // Whether the ONNX Runtime package has the CUDA provider; the CPU package has none
+    bool cudaProviderAvailable();
+
     class OnnxSession
     {
     public:
-        OnnxSession(OnnxRuntime& runtime,
-                    const std::filesystem::path& modelPath,
-                    const SessionOptions& options = {});
+        OnnxSession(const std::filesystem::path& modelPath, const SessionOptions& options = {});
         ~OnnxSession();
 
         OnnxSession(const OnnxSession&) = delete;

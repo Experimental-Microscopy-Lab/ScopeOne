@@ -9,7 +9,7 @@
 #include <memory>
 #include <vector>
 #include <atomic>
-#include "internal/ProcessingModule.h"
+#include "scopeone/ProcessingTypes.h"
 
 namespace scopeone::core::internal
 {

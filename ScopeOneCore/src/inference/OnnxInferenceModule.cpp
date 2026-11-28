@@ -1,4 +1,6 @@
-#include "internal/inference/OnnxInferenceModule.h"
+#include "scopeone/ProcessingTypes.h"
+#include "internal/ProcessingModuleRegistry.h"
+#include "internal/inference/OnnxSession.h"
 
 #include <QByteArray>
 
@@ -8,6 +10,33 @@
 #include <filesystem>
 #include <stdexcept>
 #include <utility>
+
+namespace scopeone::core::internal::inference
+{
+    class OnnxInferenceModule final : public core::ProcessingModule
+    {
+    public:
+        QString id() const override;
+        QString name() const override;
+        QVariantMap parameters() const override;
+        void setParameters(const QVariantMap& parameters) override;
+        std::unique_ptr<core::ProcessingModule> createRuntime() const override;
+        core::ProcessingResult process(const core::ImageFrame& frame,
+                                       int processingBitDepth) override;
+
+    private:
+        void createSession();
+
+        QString m_modelPath;
+        int m_provider{0};
+        int m_layout{0};
+        double m_inputScale{1.0};
+        double m_inputMean{0.0};
+        double m_inputStd{1.0};
+        int m_outputMode{0};
+        std::unique_ptr<OnnxSession> m_session;
+    };
+}
 
 namespace
 {
@@ -144,7 +173,6 @@ namespace scopeone::core::internal::inference
         m_inputStd = inputStd;
         m_outputMode = outputMode;
         m_session.reset();
-        m_runtime.reset();
     }
 
     std::unique_ptr<core::ProcessingModule> OnnxInferenceModule::createRuntime() const
@@ -156,7 +184,6 @@ namespace scopeone::core::internal::inference
 
     void OnnxInferenceModule::createSession()
     {
-        auto runtime = std::make_unique<OnnxRuntime>();
         SessionOptions options;
         options.provider = m_provider == 0
                                ? ExecutionProvider::Cpu
@@ -166,7 +193,7 @@ namespace scopeone::core::internal::inference
 #else
         const std::filesystem::path path(m_modelPath.toStdString());
 #endif
-        auto session = std::make_unique<OnnxSession>(*runtime, path, options);
+        auto session = std::make_unique<OnnxSession>(path, options);
 
         const auto& inputs = session->inputs();
         const auto& outputs = session->outputs();
@@ -194,7 +221,6 @@ namespace scopeone::core::internal::inference
         {
             throw std::runtime_error("ONNX image model output must have four dimensions");
         }
-        m_runtime = std::move(runtime);
         m_session = std::move(session);
     }
 
@@ -334,5 +360,111 @@ namespace scopeone::core::internal::inference
         {
             return {core::ImageFrame{}, QString::fromUtf8(error.what())};
         }
+    }
+}
+
+namespace scopeone::core::internal::inference
+{
+    namespace
+    {
+        QList<core::ProcessingModuleDescriptor> descriptors()
+        {
+            core::ProcessingParameterDescriptor modelPath{
+                QStringLiteral("model_path"),
+                QStringLiteral("Model"),
+                core::ProcessingParameterType::FilePath,
+                QString{}};
+            modelPath.fileFilter = QStringLiteral("ONNX models (*.onnx)");
+
+            // The CPU package of ONNX Runtime has no CUDA provider, and offering CUDA there only
+            // failed when the model was loaded
+            QList<core::ProcessingParameterChoice> providers{{QStringLiteral("CPU"), 0}};
+            if (cudaProviderAvailable())
+            {
+                providers.append({QStringLiteral("CUDA"), 1});
+            }
+
+            return {{QStringLiteral("onnx_inference"),
+         QStringLiteral("ONNX Inference"),
+         2,
+         {modelPath,
+          {QStringLiteral("provider"),
+           QStringLiteral("Provider"),
+           scopeone::core::ProcessingParameterType::Choice,
+           0,
+           {},
+           {},
+           {},
+           0,
+           providers},
+          {QStringLiteral("layout"),
+           QStringLiteral("Layout"),
+           scopeone::core::ProcessingParameterType::Choice,
+           0,
+           {},
+           {},
+           {},
+           0,
+           {{QStringLiteral("Auto"), 0},
+            {QStringLiteral("NCHW"), 1},
+            {QStringLiteral("NHWC"), 2}}},
+          {QStringLiteral("input_scale"),
+           QStringLiteral("Input scale"),
+           scopeone::core::ProcessingParameterType::Real,
+           1.0,
+           0.000001,
+           1000000.0,
+           0.01,
+           6},
+          {QStringLiteral("input_mean"),
+           QStringLiteral("Input mean"),
+           scopeone::core::ProcessingParameterType::Real,
+           0.0,
+           -1000000.0,
+           1000000.0,
+           0.01,
+           6},
+          {QStringLiteral("input_std"),
+           QStringLiteral("Input std"),
+           scopeone::core::ProcessingParameterType::Real,
+           1.0,
+           0.000001,
+           1000000.0,
+           0.01,
+           6},
+          {QStringLiteral("output_mode"),
+           QStringLiteral("Output"),
+           scopeone::core::ProcessingParameterType::Choice,
+           0,
+           {},
+           {},
+           {},
+           0,
+           {{QStringLiteral("Image"), 0},
+            {QStringLiteral("Input - Output"), 1}}}}}};
+        }
+
+        std::unique_ptr<core::ProcessingModule> create(const QString& moduleId)
+        {
+            if (moduleId == QStringLiteral("onnx_inference"))
+            {
+                return std::make_unique<OnnxInferenceModule>();
+            }
+            return {};
+        }
+
+        // The descriptor asks ONNX Runtime for its providers, so it is made when a registry is
+        // built and not while Core is loaded
+        void registerInferenceProcessingModules(core::internal::ProcessingModuleRegistry& registry)
+        {
+            for (const core::ProcessingModuleDescriptor& descriptor : descriptors())
+            {
+                const QString id = descriptor.id;
+                registry.registerBuiltIn(descriptor, [id]() { return create(id); });
+            }
+        }
+
+        [[maybe_unused]] const bool registered =
+            core::internal::addProcessingModuleRegistration(registerInferenceProcessingModules);
     }
 }

@@ -1,4 +1,8 @@
-#include "internal/inference/OnnxInternal.h"
+#include "internal/inference/OnnxSession.h"
+
+#include <onnxruntime_cxx_api.h>
+
+#include <algorithm>
 
 #include <filesystem>
 #include <numeric>
@@ -69,26 +73,29 @@ namespace
 
 namespace scopeone::core::internal::inference
 {
+    bool cudaProviderAvailable()
+    {
+        const std::vector<std::string> providers = Ort::GetAvailableProviders();
+        return std::find(providers.begin(), providers.end(), "CUDAExecutionProvider") != providers.end();
+    }
+
+    // The environment comes before the session, which must not outlive it
     struct OnnxSession::Impl
     {
-        std::shared_ptr<void> runtime;
+        Ort::Env environment{ORT_LOGGING_LEVEL_WARNING, "ScopeOneInference"};
         Ort::Session session{nullptr};
         std::vector<TensorInfo> inputMetadata;
         std::vector<TensorInfo> outputMetadata;
     };
 
-    OnnxSession::OnnxSession(OnnxRuntime& runtime,
-                             const std::filesystem::path& modelPath,
-                             const SessionOptions& options)
+    OnnxSession::OnnxSession(const std::filesystem::path& modelPath, const SessionOptions& options)
         : m_impl(std::make_unique<Impl>())
     {
-        const std::shared_ptr<OnnxRuntime::Impl> runtimeImpl = runtime.m_impl;
-        m_impl->runtime = runtimeImpl;
         Ort::SessionOptions sessionOptions;
         sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
         if (options.provider == ExecutionProvider::Cuda)
         {
-            if (!runtime.supports(ExecutionProvider::Cuda))
+            if (!cudaProviderAvailable())
             {
                 throw std::runtime_error("CUDAExecutionProvider is not available");
             }
@@ -97,7 +104,7 @@ namespace scopeone::core::internal::inference
             sessionOptions.AppendExecutionProvider_CUDA(cudaOptions);
         }
 
-        m_impl->session = Ort::Session(runtimeImpl->environment,
+        m_impl->session = Ort::Session(m_impl->environment,
                                       modelPath.c_str(),
                                       sessionOptions);
         m_impl->inputMetadata = tensorMetadata(m_impl->session, true);

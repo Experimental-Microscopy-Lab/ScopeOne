@@ -1,5 +1,4 @@
 #include "ResultsWindow.h"
-#include "EmptyHint.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -64,7 +63,6 @@ namespace scopeone::ui
         m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
         m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
         m_table->horizontalHeader()->setStretchLastSection(true);
-        new EmptyHint(m_table, tr("No measurements yet. Choose Analyze > Measure."));
         layout->addWidget(m_table);
 
         connect(copyButton, &QPushButton::clicked, this, [this]()

@@ -1,4 +1,4 @@
-#include "internal/SpatiotemporalBinningModule.h"
+#include "scopeone/ProcessingTypes.h"
 
 #include "internal/ProcessingModuleRegistry.h"
 #include "internal/ProcessingParameters.h"
@@ -7,6 +7,41 @@
 #include <QtGlobal>
 #include <utility>
 #include <vector>
+
+#include <deque>
+
+namespace scopeone::core::internal
+{
+    class SpatiotemporalBinningModule : public ProcessingModule
+    {
+    public:
+        enum class BinningMode
+        {
+            Mean = 0,
+            Sum = 1,
+            Minimum = 2,
+            Maximum = 3,
+            Skip = 4
+        };
+
+        QString id() const override { return QStringLiteral("spatiotemporal_binning"); }
+        QString name() const override { return "Spatiotemporal Binning"; }
+        QVariantMap parameters() const override;
+        void setParameters(const QVariantMap& params) override;
+        std::unique_ptr<ProcessingModule> createRuntime() const override;
+        bool resetState() override;
+        ProcessingResult process(const ImageFrame& frame, int processingBitDepth) override;
+
+    private:
+        int m_spatialBinX{1};
+        int m_spatialBinY{1};
+        int m_temporalBin{1};
+        BinningMode m_spatialMode{BinningMode::Mean};
+        BinningMode m_temporalMode{BinningMode::Mean};
+        std::deque<ImageFrame> m_frameBuffer;
+        std::vector<qint64> m_temporalSum;
+    };
+}
 
 namespace scopeone::core::internal
 {

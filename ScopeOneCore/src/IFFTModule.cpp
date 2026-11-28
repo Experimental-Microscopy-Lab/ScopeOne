@@ -1,4 +1,4 @@
-#include "internal/IFFTModule.h"
+#include "scopeone/ProcessingTypes.h"
 
 #include "internal/ProcessingModuleRegistry.h"
 #include "internal/ProcessingParameters.h"
@@ -8,6 +8,22 @@
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
 #include <cstring>
+
+namespace scopeone::core::internal
+{
+    class IFFTModule final : public ProcessingModule
+    {
+    public:
+        QString id() const override { return QStringLiteral("ifft"); }
+        QString name() const override { return QStringLiteral("IFFT"); }
+        QVariantMap parameters() const override { return {}; }
+        void setParameters(const QVariantMap&) override {}
+        std::unique_ptr<ProcessingModule> createRuntime() const override;
+        ProcessingResult process(const ImageFrame& frame, int processingBitDepth) override;
+        ProcessingResult processValue(const ProcessingValue& input,
+                                       int processingBitDepth) override;
+    };
+}
 
 namespace scopeone::core::internal
 {
