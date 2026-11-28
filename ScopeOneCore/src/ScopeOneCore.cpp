@@ -1,5 +1,6 @@
 #include "scopeone/ScopeOneCore.h"
 #include "scopeone/ImageSceneModel.h"
+#include "scopeone/ImageWorkspace.h"
 #include "internal/ScanImageAssembler.h"
 
 #include "internal/FrameBufferUtils.h"
@@ -1412,6 +1413,7 @@ namespace scopeone::core
         m_imageSceneModel = new ImageSceneModel(this);
         connect(m_imageSceneModel, &ImageSceneModel::markupsChanged,
                 this, &ScopeOneCore::syncLineProfileFromScene);
+        m_imageWorkspace = new ImageWorkspace(this, this);
         m_managers->hardwareRuntime = new HardwareRuntime(this);
         connect(m_managers->hardwareRuntime, &HardwareRuntime::devicesChanged,
                 this, [this]()

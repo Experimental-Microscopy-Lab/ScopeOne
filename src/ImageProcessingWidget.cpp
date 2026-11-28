@@ -1,6 +1,6 @@
 #include "ImageProcessingWidget.h"
 
-#include "ImageWorkspace.h"
+#include "scopeone/ImageWorkspace.h"
 
 #include "scopeone/ScopeOneCore.h"
 #include "scopeone/ImageSceneModel.h"
@@ -518,9 +518,8 @@ namespace scopeone::ui
     }
 
     ImageProcessingWidget::ImageProcessingWidget(scopeone::core::ScopeOneCore* core,
-                                                 ImageWorkspace* workspace,
                                                  QWidget* parent)
-        : QWidget(parent), m_scopeonecore(core), m_workspace(workspace)
+        : QWidget(parent), m_scopeonecore(core), m_workspace(core->imageWorkspace())
     {
         setAutoFillBackground(true);
         setBackgroundRole(QPalette::Window);
@@ -619,7 +618,7 @@ namespace scopeone::ui
                     emit processedLayerReady(outputLayerKey);
                     refreshSources();
                 });
-        connect(workspace, &ImageWorkspace::activeDocumentChanged,
+        connect(m_workspace, &scopeone::core::ImageWorkspace::activeDocumentChanged,
                 this, [this]()
                 {
                     refreshSources();
@@ -630,9 +629,9 @@ namespace scopeone::ui
                         m_sourceCombo->setCurrentIndex(index);
                     }
                 });
-        connect(workspace, &ImageWorkspace::documentsChanged,
+        connect(m_workspace, &scopeone::core::ImageWorkspace::documentsChanged,
                 this, &ImageProcessingWidget::refreshSources);
-        connect(workspace, &ImageWorkspace::documentProcessingProgress,
+        connect(m_workspace, &scopeone::core::ImageWorkspace::documentProcessingProgress,
                 this, [this](quint64 requestId, qint64 completed, qint64 total)
                 {
                     if (!m_directProcessingRequest
@@ -642,7 +641,7 @@ namespace scopeone::ui
                         m_processingProgress->setValue(static_cast<int>(completed));
                     }
                 });
-        connect(workspace, &ImageWorkspace::documentProcessingFinished,
+        connect(m_workspace, &scopeone::core::ImageWorkspace::documentProcessingFinished,
                 this, [this](quint64 requestId, const QString&, const QString& error)
                 {
                     if (m_directProcessingRequest
@@ -1079,7 +1078,7 @@ namespace scopeone::ui
         m_sourceCombo->clear();
 
         const QString activeDocumentId = m_workspace->activeDocumentId();
-        for (const ImageDocumentInfo& document : m_workspace->documents())
+        for (const scopeone::core::ImageDocumentInfo& document : m_workspace->documents())
         {
             const QString sourceType = document.frameCount > 1
                                            ? QStringLiteral("document_stack")

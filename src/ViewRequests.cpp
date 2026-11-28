@@ -2,6 +2,7 @@
 #include "ImageWorkspace.h"
 
 #include "scopeone/ImageSceneModel.h"
+#include "scopeone/ImageWorkspace.h"
 #include "scopeone/LocalApiServer.h"
 
 #include <QJsonArray>
@@ -31,7 +32,7 @@ namespace scopeone::ui
             return response;
         }
 
-        QJsonObject imageDocumentToJson(const ImageDocumentInfo& document)
+        QJsonObject imageDocumentToJson(const scopeone::core::ImageDocumentInfo& document)
         {
             QJsonObject object;
             object.insert(QStringLiteral("documentId"), document.id);
@@ -45,10 +46,10 @@ namespace scopeone::ui
             return object;
         }
 
-        QJsonArray imageDocumentsToJson(const QList<ImageDocumentInfo>& documents)
+        QJsonArray imageDocumentsToJson(const QList<scopeone::core::ImageDocumentInfo>& documents)
         {
             QJsonArray array;
-            for (const ImageDocumentInfo& document : documents)
+            for (const scopeone::core::ImageDocumentInfo& document : documents)
             {
                 array.append(imageDocumentToJson(document));
             }
@@ -78,7 +79,7 @@ namespace scopeone::ui
     {
         m_localApiServer = new LocalApiServer(m_scopeonecore, this);
         LocalApiServer::View view;
-        view.activeDocumentId = [this] { return m_imageWorkspace->activeDocumentId(); };
+        view.activeDocumentId = [this] { return m_scopeonecore->imageWorkspace()->activeDocumentId(); };
         m_localApiServer->setView(std::move(view));
         m_localApiServer->setViewRequestHandler(
             [this](const QJsonObject& request, const LocalApiServer::ResponseCallback& finish)
@@ -112,7 +113,7 @@ namespace scopeone::ui
                 }
                 for (const QString& documentId : *documentIds)
                 {
-                    const ImageDocumentInfo document = m_imageWorkspace->document(documentId);
+                    const scopeone::core::ImageDocumentInfo document = m_scopeonecore->imageWorkspace()->document(documentId);
                     if (!document.isValid())
                     {
                         *completed = true;
@@ -130,13 +131,13 @@ namespace scopeone::ui
                 response.insert(QStringLiteral("documentIds"),
                                 QJsonArray::fromStringList(*documentIds));
                 response.insert(QStringLiteral("activeDocumentId"),
-                                m_imageWorkspace->activeDocumentId());
+                                m_scopeonecore->imageWorkspace()->activeDocumentId());
                 finish(std::move(response));
                 context->deleteLater();
             };
-            connect(m_imageWorkspace, &ImageWorkspace::documentsChanged,
+            connect(m_scopeonecore->imageWorkspace(), &scopeone::core::ImageWorkspace::documentsChanged,
                     context, respondWhenReady);
-            *documentIds = m_imageWorkspace->openSession(
+            *documentIds = m_scopeonecore->imageWorkspace()->openSession(
                 session,
                 request.value(QStringLiteral("title")).toString(),
                 request.value(QStringLiteral("cameraId")).toString());
@@ -156,7 +157,7 @@ namespace scopeone::ui
         if (type == QStringLiteral("process_image_window"))
         {
             const QJsonValue completeStackValue = request.value(QStringLiteral("completeStack"));
-            const ImageDocumentInfo source = m_imageWorkspace->document(
+            const scopeone::core::ImageDocumentInfo source = m_scopeonecore->imageWorkspace()->document(
                 request.value(QStringLiteral("documentId")).toString());
             if (!source.isValid()
                 || (!completeStackValue.isUndefined() && !completeStackValue.isBool()))
@@ -168,7 +169,7 @@ namespace scopeone::ui
 
             auto* context = new QObject(this);
             auto operationId = std::make_shared<quint64>(0);
-            connect(m_imageWorkspace, &ImageWorkspace::documentProcessingFinished,
+            connect(m_scopeonecore->imageWorkspace(), &scopeone::core::ImageWorkspace::documentProcessingFinished,
                     context,
                     [this, context, finish, type, operationId](
                         quint64 completedId,
@@ -185,7 +186,7 @@ namespace scopeone::ui
                         {
                             response.insert(QStringLiteral("document"),
                                             imageDocumentToJson(
-                                                m_imageWorkspace->document(outputDocumentId)));
+                                                m_scopeonecore->imageWorkspace()->document(outputDocumentId)));
                         }
                         else
                         {
@@ -197,7 +198,7 @@ namespace scopeone::ui
                         finish(std::move(response));
                         context->deleteLater();
                     });
-            *operationId = m_imageWorkspace->processDocument(
+            *operationId = m_scopeonecore->imageWorkspace()->processDocument(
                 source.id, completeStackValue.toBool(false));
             if (*operationId == 0)
             {
@@ -209,7 +210,7 @@ namespace scopeone::ui
 
         if (type == QStringLiteral("save_image_window"))
         {
-            const ImageDocumentInfo document = m_imageWorkspace->document(
+            const scopeone::core::ImageDocumentInfo document = m_scopeonecore->imageWorkspace()->document(
                 request.value(QStringLiteral("documentId")).toString());
             scopeone::core::ScopeOneCore::RecordingSaveOptions options;
             const QString saveError = LocalApiServer::saveOptionsFromRequest(request, options);
@@ -220,7 +221,7 @@ namespace scopeone::ui
             }
 
             auto* context = new QObject(this);
-            connect(m_imageWorkspace, &ImageWorkspace::documentSaveFinished,
+            connect(m_scopeonecore->imageWorkspace(), &scopeone::core::ImageWorkspace::documentSaveFinished,
                     context,
                     [context, finish, type, document](const QString& completedDocumentId,
                                                       bool success,
@@ -243,7 +244,7 @@ namespace scopeone::ui
                         finish(std::move(response));
                         context->deleteLater();
                     });
-            if (!m_imageWorkspace->saveDocument(document.id, options))
+            if (!m_scopeonecore->imageWorkspace()->saveDocument(document.id, options))
             {
                 delete context;
                 finish(errorResponse(type, QStringLiteral("Failed to start image window save")));
@@ -281,7 +282,7 @@ namespace scopeone::ui
                 return;
             }
             threshold = qMin(threshold, frame.maxValue());
-            const bool sourceWasLive = m_imageWorkspace->isLiveViewerActive();
+            const bool sourceWasLive = m_scopeonecore->imageWorkspace()->activeDocumentId().isEmpty();
             const QPointer<scopeone::core::ImageSceneModel> sourceScene = m_imageSceneModel;
             const quint64 analysisId = m_scopeonecore->detectParticles(
                 frame, layerKey, threshold, minArea, maxArea, maxParticles);
@@ -332,7 +333,7 @@ namespace scopeone::ui
                         {
                             if (!sourceWasLive)
                             {
-                                const QString documentId = m_imageWorkspace->openFrame(
+                                const QString documentId = m_scopeonecore->imageWorkspace()->openFrame(
                                     result.mask, QStringLiteral("Particle Mask"));
                                 if (documentId.isEmpty())
                                 {
@@ -405,9 +406,9 @@ namespace scopeone::ui
         {
             QJsonObject response = makeResponse(type, true);
             response.insert(QStringLiteral("activeDocumentId"),
-                            m_imageWorkspace->activeDocumentId());
+                            m_scopeonecore->imageWorkspace()->activeDocumentId());
             response.insert(QStringLiteral("documents"),
-                            imageDocumentsToJson(m_imageWorkspace->documents()));
+                            imageDocumentsToJson(m_scopeonecore->imageWorkspace()->documents()));
             finish(response);
             return;
         }
@@ -415,12 +416,12 @@ namespace scopeone::ui
         if (type == QStringLiteral("activate_image_window"))
         {
             const QString documentId = request.value(QStringLiteral("documentId")).toString();
-            const bool ok = m_imageWorkspace->activateDocument(documentId);
+            const bool ok = m_scopeonecore->imageWorkspace()->activateDocument(documentId);
             QJsonObject response = makeResponse(type, ok);
             if (ok)
             {
                 response.insert(QStringLiteral("document"),
-                                imageDocumentToJson(m_imageWorkspace->document(documentId)));
+                                imageDocumentToJson(m_scopeonecore->imageWorkspace()->document(documentId)));
             }
             else
             {
@@ -432,7 +433,7 @@ namespace scopeone::ui
 
         if (type == QStringLiteral("close_image_window"))
         {
-            const bool ok = m_imageWorkspace->closeDocument(
+            const bool ok = m_scopeonecore->imageWorkspace()->closeDocument(
                 request.value(QStringLiteral("documentId")).toString());
             finish(ok ? makeResponse(type, true) : errorResponse(type, QStringLiteral("Unknown image window")));
             return;

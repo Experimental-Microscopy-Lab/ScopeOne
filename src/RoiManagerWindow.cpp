@@ -1,6 +1,7 @@
 #include "RoiManagerWindow.h"
 
 #include "ImageWorkspace.h"
+#include "scopeone/ImageWorkspace.h"
 
 #include <QCheckBox>
 #include <QFile>
@@ -45,8 +46,9 @@ namespace scopeone::ui
         }
     }
 
-    RoiManagerWindow::RoiManagerWindow(ImageWorkspace* workspace, QWidget* parent)
+    RoiManagerWindow::RoiManagerWindow(scopeone::core::ScopeOneCore* core, ImageWorkspace* workspace, QWidget* parent)
         : QWidget(parent, Qt::Window)
+        , m_core(core)
         , m_workspace(workspace)
     {
         setWindowTitle(tr("ROI Manager"));
@@ -109,7 +111,7 @@ namespace scopeone::ui
             }
         });
 
-        connect(m_workspace, &ImageWorkspace::activeDocumentChanged, this, [this]() { attachToActiveImage(); });
+        connect(m_core->imageWorkspace(), &scopeone::core::ImageWorkspace::activeDocumentChanged, this, [this]() { attachToActiveImage(); });
         connect(m_workspace, &ImageWorkspace::activeLayerChanged, this, [this]() { attachToActiveImage(); });
         attachToActiveImage();
     }
@@ -202,7 +204,7 @@ namespace scopeone::ui
         const auto shapes = chosenShapes(true);
         QStringList titles;
         QStringList layerKeys;
-        for (const ImageDocumentInfo& document : m_workspace->documents())
+        for (const scopeone::core::ImageDocumentInfo& document : m_core->imageWorkspace()->documents())
         {
             if (!document.active)
             {

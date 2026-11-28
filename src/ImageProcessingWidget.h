@@ -21,15 +21,12 @@ class QStackedWidget;
 
 namespace scopeone::ui
 {
-    class ImageWorkspace;
-
     class ImageProcessingWidget : public QWidget
     {
         Q_OBJECT
 
     public:
         explicit ImageProcessingWidget(scopeone::core::ScopeOneCore* core,
-                                       ImageWorkspace* workspace,
                                        QWidget* parent = nullptr);
         ~ImageProcessingWidget() override = default;
 
@@ -84,7 +81,7 @@ namespace scopeone::ui
         void finishOfflineProcessing();
 
         scopeone::core::ScopeOneCore* m_scopeonecore{nullptr};
-        ImageWorkspace* m_workspace{nullptr};
+        scopeone::core::ImageWorkspace* m_workspace{nullptr};
         bool m_processingRunning{false};
         QComboBox* m_sourceCombo{nullptr};
         QRadioButton* m_liveModeRadio{nullptr};

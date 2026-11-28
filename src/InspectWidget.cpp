@@ -2,6 +2,7 @@
 #include "ImageWorkspace.h"
 #include "PreviewWidget.h"
 #include "scopeone/ImageSceneModel.h"
+#include "scopeone/ImageWorkspace.h"
 
 #include <QFrame>
 #include <QGroupBox>
@@ -400,7 +401,7 @@ namespace scopeone::ui
     void InspectWidget::refreshActiveViewer()
     {
         saveViewerState();
-        const QString viewerStateId = m_workspace->activeDocumentId();
+        const QString viewerStateId = m_scopeonecore->imageWorkspace()->activeDocumentId();
         m_activeViewerStateId = viewerStateId;
         restoreViewerState();
         if (m_sceneModel)

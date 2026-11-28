@@ -386,6 +386,32 @@ namespace scopeone::core
         // At least two axes with more than one step, so one slider is not enough
         bool isHyperstack() const { return axisCount() >= 2; }
     };
+
+    // The number of a plane, counting the planes in the order of the shape
+    inline int planeIndex(const StackShape& shape, int c, int z, int t)
+    {
+        int index = 0;
+        for (const QChar letter : shape.order)
+        {
+            const int position = letter == QLatin1Char('C') ? c : (letter == QLatin1Char('Z') ? z : t);
+            index = index * shape.axisSize(letter) + position;
+        }
+        return index;
+    }
+
+    // Where a plane lies along the channel, Z and time axes
+    inline void coordinates(const StackShape& shape, int index, int& c, int& z, int& t)
+    {
+        c = z = t = 0;
+        for (int i = shape.order.size() - 1; i >= 0; --i)
+        {
+            const QChar letter = shape.order.at(i);
+            const int size = shape.axisSize(letter);
+            int& position = letter == QLatin1Char('C') ? c : (letter == QLatin1Char('Z') ? z : t);
+            position = index % size;
+            index /= size;
+        }
+    }
     // The shape of the planes of a session. Without a shape known from the file, and when the plan has
     // several positions or the planes do not fill the axes, the planes are a single series.
     SCOPEONE_CORE_EXPORT StackShape stackShapeOf(const ExperimentPlan& plan, int planeCount);

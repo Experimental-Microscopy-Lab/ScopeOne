@@ -45,6 +45,7 @@ class QTimer;
 namespace scopeone::core
 {
     class ImageSceneModel;
+    class ImageWorkspace;
 
     namespace internal
     {
@@ -342,6 +343,7 @@ namespace scopeone::core
         // time is ISO 8601 UTC with milliseconds
         static QJsonObject actionLogEntryToJson(const ActionLogEntry& entry);
         ImageSceneModel* imageSceneModel() const { return m_imageSceneModel; }
+        ImageWorkspace* imageWorkspace() const { return m_imageWorkspace; }
 
         bool loadConfiguration(const QString& configPath);
         bool unloadConfiguration();
@@ -893,6 +895,7 @@ namespace scopeone::core
 
         std::unique_ptr<Managers> m_managers;
         ImageSceneModel* m_imageSceneModel{nullptr};
+        ImageWorkspace* m_imageWorkspace{nullptr};
         QStringList m_cameraIds;
         QString m_loadedConfigPath;
         QString m_loadedConfigSha256;
