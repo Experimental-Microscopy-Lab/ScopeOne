@@ -62,6 +62,25 @@ namespace
     // The Python scripts the user added, in the settings beside the interpreter of the Settings dialog
     const QString kPythonScriptsKey = QStringLiteral("Python/Scripts");
 
+    // Detect the standard 64 bit Micro-Manager installation
+    QString detectedMicroManagerDirectory()
+    {
+#ifdef Q_OS_WIN
+        const QString programFiles = qEnvironmentVariable("ProgramFiles");
+        if (programFiles.isEmpty())
+        {
+            return {};
+        }
+        const QDir directory(QDir(programFiles).filePath(QStringLiteral("Micro-Manager-2.0")));
+        if (directory.exists()
+            && !directory.entryList({QStringLiteral("mmgr_dal_*.dll")}, QDir::Files).isEmpty())
+        {
+            return QDir::cleanPath(directory.absolutePath());
+        }
+#endif
+        return {};
+    }
+
     struct ImageOpenTask
     {
         QString filePath;
@@ -1634,6 +1653,22 @@ namespace scopeone::core
         connect(m_managers->imageProcessingManager, &ImageProcessingManager::measurementsReady,
                 this, &ScopeOneCore::handleMeasurements, Qt::QueuedConnection);
 
+        // The stored settings that change how the core records and finds device adapters, the
+        // same with or without a window
+        QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
+        setRecordingMaxPendingWriteBytes(
+            settings.value(QStringLiteral("Recording/MaxPendingWriteBytes"), recordingMaxPendingWriteBytes())
+                .toLongLong());
+        const QString adapterDirectoryKey = QStringLiteral("Hardware/MicroManagerDirectory");
+        const QString adapterDirectory = settings.contains(adapterDirectoryKey)
+                                             ? settings.value(adapterDirectoryKey).toString().trimmed()
+                                             : detectedMicroManagerDirectory();
+        if (!setAdditionalDeviceAdapterSearchPaths(
+                adapterDirectory.isEmpty() ? QStringList{} : QStringList{adapterDirectory}))
+        {
+            qWarning().noquote() << QStringLiteral("Ignoring invalid Micro-Manager directory: %1")
+                                    .arg(adapterDirectory);
+        }
     }
 
     // Release loaded devices before the facade is destroyed

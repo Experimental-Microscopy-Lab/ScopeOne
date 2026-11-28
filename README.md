@@ -254,6 +254,8 @@ The desktop app exposes a language-neutral local control API and shared-memory f
 
 The API reports which operations mutate hardware, write files, remove state, or may run for a long time. An agent adapter should request user confirmation before those operations and verify the result with the returned read-back value, experiment status, or a new state snapshot. Core itself refuses any command that would leave a `ScopeOneLimit` range of the configuration (stage positions, exposure, or any numeric device property), for the GUI, the Local API and MCP alike, and `state_snapshot` lists those limits under `hardware.limits`. See [Declaring devices in the configuration](drivers/README.md#declaring-devices-in-the-configuration). The Python package is one optional client implementation. See the [Python client and Local API protocol guide](ScopeOneCore/python/scopeone/README.md) for protocol details and runnable examples.
 
+`ScopeOne --headless` runs Core and the Local API without a window, so Python and MCP clients can drive the microscope on a machine with no display. `--config <path>` loads a hardware configuration at start. On Linux and macOS, Ctrl+C, SIGTERM or SIGHUP stops a running recording or experiment, unloads the configuration and exits. On Windows it runs until the process is ended.
+
 ### MCP adapter
 
 `ScopeOneMcpServer` is a standalone C++ MCP server included with ScopeOne. It uses MCP protocol version `2025-06-18` over standard input and output and forwards validated tool calls to the running desktop app through the Local API.

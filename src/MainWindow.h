@@ -94,7 +94,6 @@ namespace scopeone::ui
         void applyLoadedCameraState(const QStringList& cameraIds);
         void applyNoCameraState();
         void refreshDevicePanels(bool fromCache = false);
-        void applyStoredApplicationSettings();
         void logStartupSummary();
         void openSettingsDialog();
         void openImageDialog();

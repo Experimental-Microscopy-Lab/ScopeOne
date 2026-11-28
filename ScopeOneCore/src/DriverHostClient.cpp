@@ -38,6 +38,14 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 #include <optional>
 #include <utility>
 #include <vector>
@@ -143,6 +151,14 @@ namespace scopeone::core::internal
 
             m_process = std::make_unique<QProcess>();
             m_process->setProcessChannelMode(QProcess::MergedChannels);
+            // In its own process group, so Ctrl+C in the terminal reaches only ScopeOne, which still
+            // needs the host to apply the shutdown settings before it unloads
+#ifdef Q_OS_WIN
+            m_process->setCreateProcessArgumentsModifier(
+                [](QProcess::CreateProcessArguments* arguments) { arguments->flags |= CREATE_NEW_PROCESS_GROUP; });
+#else
+            m_process->setChildProcessModifier([]() { ::setpgid(0, 0); });
+#endif
             connect(m_process.get(), &QProcess::readyReadStandardOutput,
                     this, [this]()
                     {

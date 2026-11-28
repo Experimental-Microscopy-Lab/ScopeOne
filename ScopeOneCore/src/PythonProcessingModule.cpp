@@ -17,6 +17,14 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #ifndef Q_OS_WIN
 // The macOS SDK declares shm_unlink only outside strict POSIX mode, so it is declared here as the
@@ -272,6 +280,14 @@ namespace scopeone::core::internal
                 if (!m_process)
                 {
                     m_process = std::make_unique<QProcess>();
+                    // In its own process group, so Ctrl+C in the terminal does not end the worker under a
+                    // running recording before ScopeOne shuts down
+#ifdef Q_OS_WIN
+                    m_process->setCreateProcessArgumentsModifier(
+                        [](QProcess::CreateProcessArguments* arguments) { arguments->flags |= CREATE_NEW_PROCESS_GROUP; });
+#else
+                    m_process->setChildProcessModifier([]() { ::setpgid(0, 0); });
+#endif
                     m_process->start(pythonExecutable(),
                                      workerArguments(QStringLiteral("serve"), m_script->scriptPath));
                     if (!m_process->waitForStarted(10000))
