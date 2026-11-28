@@ -7,6 +7,10 @@ on:
         description: Publish a GitHub Release for the version of the last commit
         type: boolean
         default: true
+      pypi:
+        description: Publish the Python client to PyPI
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -149,7 +153,7 @@ jobs:
   pypi:
     name: Publish Python client
     needs: package
-    if: inputs.publish
+    if: inputs.publish && inputs.pypi
     runs-on: ubuntu-24.04
     environment: pypi
     permissions:
@@ -186,8 +190,9 @@ jobs:
 
   release:
     name: Publish release
-    needs: pypi
-    if: inputs.publish
+    needs: [package, pypi]
+    # Runs when PyPI is skipped, but not when the PyPI upload fails
+    if: inputs.publish && !cancelled() && needs.package.result == 'success' && needs.pypi.result != 'failure'
     runs-on: ubuntu-24.04
 
     steps:
