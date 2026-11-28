@@ -1012,14 +1012,13 @@ namespace scopeone::ui
     }
 
     // Builds default display settings for a raw or processed layer
-    PreviewWidget::LayerDisplaySettings PreviewWidget::defaultLayerDisplaySettings(bool processed) const
+    PreviewWidget::LayerDisplaySettings PreviewWidget::defaultLayerDisplaySettings() const
     {
         LayerDisplaySettings settings;
         settings.visible = false;
         settings.opacityPercent = 100;
         settings.gamma = 1.0;
-        settings.colormapIndex = colormapIndex(processed ? QStringLiteral("Green")
-                                                         : QStringLiteral("Gray"));
+        settings.colormapIndex = colormapIndex(QStringLiteral("Gray"));
         settings.blending = Blending::Translucent;
         settings.levelMin = 0;
         settings.levelMax = 255;
@@ -1044,7 +1043,7 @@ namespace scopeone::ui
             settings.levelDomainMax = layer.display.levelDomainMax;
             return settings;
         }
-        return defaultLayerDisplaySettings(ScopeOneCore::isProcessedLayerKey(layerKey));
+        return defaultLayerDisplaySettings();
     }
 
     PreviewWidget::Blending PreviewWidget::blendingFromName(const QString& name) const

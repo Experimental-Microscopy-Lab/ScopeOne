@@ -1338,9 +1338,11 @@ namespace scopeone::core
         layer.sourceId = sourceId.trimmed();
         layer.name = name.trimmed();
         layer.kind = kind;
-        if (kind == DocumentLayerKind::Processed)
+        // A processed layer starts in the colormap of the raw layer of its camera
+        DocumentLayer rawLayer;
+        if (kind == DocumentLayerKind::Processed && m_imageSceneModel->findLayer(rawLayerKey(sourceId), rawLayer))
         {
-            layer.display.colormap = QStringLiteral("Green");
+            layer.display.colormap = rawLayer.display.colormap;
         }
         m_imageSceneModel->ensureLayer(layer);
     }
