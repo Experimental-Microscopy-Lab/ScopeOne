@@ -1,6 +1,6 @@
 #pragma once
 
-#include "internal/ProcessingModule.h"
+#include "scopeone/ProcessingTypes.h"
 
 #include <QStringList>
 

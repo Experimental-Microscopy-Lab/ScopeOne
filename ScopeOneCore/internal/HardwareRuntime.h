@@ -17,7 +17,6 @@
 #include "scopeone/CameraSettings.h"
 #include "scopeone/ExperimentDocument.h"
 #include "scopeone/HardwareConfiguration.h"
-#include "internal/AcquisitionEngine.h"
 #include "internal/CameraFrameDelivery.h"
 #include "internal/ScopeOneProvider.h"
 
@@ -329,7 +328,6 @@ namespace scopeone::core::internal
         SignalSourceManager* m_signalSourceManager{nullptr};
         DaqDeviceManager* m_daqDeviceManager{nullptr};
 
-        AcquisitionEngine m_acquisitionEngine;
         CameraFrameDelivery m_frameDelivery;
     };
 }

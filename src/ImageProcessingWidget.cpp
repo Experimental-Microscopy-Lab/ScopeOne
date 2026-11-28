@@ -1,6 +1,5 @@
 #include "ImageProcessingWidget.h"
 
-#include "EmptyHint.h"
 #include "ImageWorkspace.h"
 
 #include "scopeone/ScopeOneCore.h"
@@ -809,7 +808,6 @@ namespace scopeone::ui
                 this, &ImageProcessingWidget::onModuleSelectionChanged);
         connect(m_moduleList, &QListWidget::itemChanged,
                 this, &ImageProcessingWidget::onModuleItemChanged);
-        new EmptyHint(m_moduleList, tr("No steps yet. Search a step below and press Add, or choose Add to Pipeline in the dialog of a Process command."));
         // The buttons stand to the right of the list, which leaves the whole width below it to the search box
         auto* listRow = new QHBoxLayout;
         listRow->addWidget(m_moduleList, 1);

@@ -245,11 +245,105 @@ namespace scopeone::core::internal
         return {};
     }
 
+    namespace
+    {
+        // Starts the live view of one camera or of All, and stops those it started when one fails
+        bool startPreviews(DeviceRegistry& registry, const QString& cameraIdOrAll)
+        {
+            const QString target = cameraIdOrAll.trimmed();
+            if (target.isEmpty())
+            {
+                return false;
+            }
+            if (target.compare(QStringLiteral("All"), Qt::CaseInsensitive) == 0)
+            {
+                struct StartedCamera
+                {
+                    Camera* provider;
+                    QString cameraId;
+                };
+                QList<StartedCamera> startedCameras;
+                bool found = false;
+                for (const HardwareDeviceDescriptor& device : registry.devices())
+                {
+                    if (device.kind != HardwareDeviceKind::Camera)
+                    {
+                        continue;
+                    }
+                    found = true;
+                    const DevicePtr provider = registry.provider(device.providerId);
+                    auto* cameraProvider = dynamic_cast<Camera*>(provider.get());
+                    if (!cameraProvider)
+                    {
+                        for (auto it = startedCameras.crbegin(); it != startedCameras.crend(); ++it)
+                        {
+                            it->provider->stopPreview(it->cameraId);
+                        }
+                        return false;
+                    }
+                    if (cameraProvider->isPreviewRunning(device.logicalId))
+                    {
+                        continue;
+                    }
+                    if (!cameraProvider->startPreview(device.logicalId))
+                    {
+                        for (auto it = startedCameras.crbegin(); it != startedCameras.crend(); ++it)
+                        {
+                            it->provider->stopPreview(it->cameraId);
+                        }
+                        return false;
+                    }
+                    startedCameras.append({cameraProvider, device.logicalId});
+                }
+                return found;
+            }
+            const DevicePtr provider = registry.providerForDevice(target);
+            auto* cameraProvider = dynamic_cast<Camera*>(provider.get());
+            return cameraProvider && cameraProvider->startPreview(target);
+        }
+
+        bool stopPreviews(DeviceRegistry& registry, const QString& cameraIdOrAll)
+        {
+            const QString target = cameraIdOrAll.trimmed();
+            if (target.isEmpty())
+            {
+                return false;
+            }
+            if (target.compare(QStringLiteral("All"), Qt::CaseInsensitive) == 0)
+            {
+                bool found = false;
+                bool stopped = true;
+                for (const HardwareDeviceDescriptor& device : registry.devices())
+                {
+                    if (device.kind != HardwareDeviceKind::Camera)
+                    {
+                        continue;
+                    }
+                    found = true;
+                    const DevicePtr provider = registry.provider(device.providerId);
+                    auto* cameraProvider = dynamic_cast<Camera*>(provider.get());
+                    if (!cameraProvider)
+                    {
+                        stopped = false;
+                        continue;
+                    }
+                    if (cameraProvider->isPreviewRunning(device.logicalId))
+                    {
+                        stopped = cameraProvider->stopPreview(device.logicalId) && stopped;
+                    }
+                }
+                return found && stopped;
+            }
+            const DevicePtr provider = registry.providerForDevice(target);
+            auto* cameraProvider = dynamic_cast<Camera*>(provider.get());
+            return cameraProvider && cameraProvider->stopPreview(target);
+        }
+    }
+
     HardwareRuntime::HardwareRuntime(QObject* parent)
         : QObject(parent)
           , m_registry(this)
           , m_microManager(std::make_shared<MicroManagerProvider>())
-          , m_acquisitionEngine(m_registry)
     {
         connect(&m_registry, &DeviceRegistry::changed,
                 this, &HardwareRuntime::devicesChanged);
@@ -304,14 +398,14 @@ namespace scopeone::core::internal
     {
         const bool openShutter = m_autoShutter && !anyCameraRunning();
         if (openShutter) setDefaultShutterOpen(true);
-        const bool started = m_acquisitionEngine.start(cameraIdOrAll);
+        const bool started = startPreviews(m_registry, cameraIdOrAll);
         if (openShutter && !started) setDefaultShutterOpen(false);
         return started;
     }
 
     bool HardwareRuntime::stopPreview(const QString& cameraIdOrAll)
     {
-        return m_acquisitionEngine.stop(cameraIdOrAll);
+        return stopPreviews(m_registry, cameraIdOrAll);
     }
 
     bool HardwareRuntime::isPreviewRunning(const QString& cameraId) const

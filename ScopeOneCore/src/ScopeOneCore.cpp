@@ -2,7 +2,6 @@
 #include "scopeone/ImageSceneModel.h"
 #include "internal/ScanImageAssembler.h"
 
-#include "internal/AcquisitionEngine.h"
 #include "internal/FrameBufferUtils.h"
 #include "internal/FrameDeliveryMode.h"
 #include "internal/ImageProcessingFramework.h"
@@ -744,7 +743,6 @@ namespace scopeone::core
 {
     using scopeone::core::internal::ImageProcessingManager;
     using scopeone::core::internal::HardwareRuntime;
-    using scopeone::core::internal::ProcessingModule;
     using scopeone::core::internal::ProcessingPipelineDefinition;
     using scopeone::core::internal::RecordingManager;
     using scopeone::core::internal::StageMosaicManager;
