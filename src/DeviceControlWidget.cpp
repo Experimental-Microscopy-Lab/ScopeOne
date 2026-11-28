@@ -580,7 +580,7 @@ namespace scopeone::ui
                 {
                     applyPreviewVisibility(layerKeys, false);
                 });
-        connect(m_previewWidget, &PreviewWidget::layerInfoTextChanged,
+        connect(m_scopeonecore, &scopeone::core::ScopeOneCore::layerFrameRatesUpdated,
                 this, &DeviceControlWidget::refreshPreviewLayerInfoText);
         connect(m_sceneModel, &scopeone::core::ImageSceneModel::layerDisplayChanged,
                 this, [this](const QString& layerKey)
@@ -1003,7 +1003,7 @@ namespace scopeone::ui
             nameItem->setData(Qt::UserRole, layerKey);
             m_layerTable->setItem(row, 1, nameItem);
 
-            QTableWidgetItem* infoItem = new QTableWidgetItem(m_previewWidget->layerInfoText(layerKey));
+            QTableWidgetItem* infoItem = new QTableWidgetItem(m_scopeonecore->layerInfo(layerKey));
             infoItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
             infoItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
             m_layerTable->setItem(row, 2, infoItem);
@@ -1054,7 +1054,7 @@ namespace scopeone::ui
     {
         for (int row = 0; row < m_layerTable->rowCount(); ++row)
         {
-            m_layerTable->item(row, 2)->setText(m_previewWidget->layerInfoText(layerKeyAt(row)));
+            m_layerTable->item(row, 2)->setText(m_scopeonecore->layerInfo(layerKeyAt(row)));
         }
     }
 

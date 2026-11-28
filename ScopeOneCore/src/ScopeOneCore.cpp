@@ -1421,6 +1421,8 @@ namespace scopeone::core
                 });
         connect(m_managers->hardwareRuntime, &HardwareRuntime::previewStateChanged,
                 this, &ScopeOneCore::previewStateChanged);
+        connect(this, &ScopeOneCore::previewStateChanged,
+                this, &ScopeOneCore::zeroStoppedLayerFrameRates);
         m_managers->recordingManager = new RecordingManager(this);
         m_managers->signalSourceManager = m_managers->hardwareRuntime->signalSourceManager();
         m_managers->daqDeviceManager = m_managers->hardwareRuntime->daqDeviceManager();
@@ -2967,6 +2969,24 @@ namespace scopeone::core
         m_layerFrameCounts[layerKey] += count;
     }
 
+    QString ScopeOneCore::layerInfo(const QString& layerKey) const
+    {
+        DocumentLayer layer;
+        if (!m_imageSceneModel->findLayer(layerKey, layer) || layer.width <= 0 || layer.height <= 0)
+        {
+            return {};
+        }
+        if (layer.kind == DocumentLayerKind::Static || layer.kind == DocumentLayerKind::Gallery)
+        {
+            return QStringLiteral("%1x%2").arg(layer.width).arg(layer.height);
+        }
+        QMutexLocker locker(&m_layerFrameRateMutex);
+        return QStringLiteral("%1x%2 @ %3 FPS")
+            .arg(layer.width)
+            .arg(layer.height)
+            .arg(m_layerFrameRates.value(layerKey), 0, 'f', 1);
+    }
+
     void ScopeOneCore::updateLayerFrameRates()
     {
         const double elapsedSeconds = static_cast<double>(m_layerFrameRateElapsed.restart()) / 1000.0;
@@ -2986,6 +3006,46 @@ namespace scopeone::core
             m_layerFrameRates = frameRates;
         }
         emit layerFrameRatesUpdated(frameRates);
+    }
+
+    // The rates are only recomputed every few seconds, so a stopped camera kept showing its old rate
+    // until then. Its raw and processed rates are set to zero as soon as its preview stops.
+    void ScopeOneCore::zeroStoppedLayerFrameRates()
+    {
+        const QStringList running = runningPreviewCameraIds();
+        QMap<QString, double> frameRates;
+        bool changed = false;
+        {
+            QMutexLocker locker(&m_layerFrameRateMutex);
+            for (auto it = m_layerFrameRates.begin(); it != m_layerFrameRates.end(); ++it)
+            {
+                if ((isRawLayerKey(it.key()) || isProcessedLayerKey(it.key()))
+                    && it.value() != 0.0
+                    && !running.contains(sourceIdFromLayerKey(it.key())))
+                {
+                    it.value() = 0.0;
+                    changed = true;
+                }
+            }
+            // Frames counted before the stop gave the stopped camera a rate again at the next update
+            for (auto it = m_layerFrameCounts.begin(); it != m_layerFrameCounts.end();)
+            {
+                if ((isRawLayerKey(it.key()) || isProcessedLayerKey(it.key()))
+                    && !running.contains(sourceIdFromLayerKey(it.key())))
+                {
+                    it = m_layerFrameCounts.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+            frameRates = m_layerFrameRates;
+        }
+        if (changed)
+        {
+            emit layerFrameRatesUpdated(frameRates);
+        }
     }
 
     void ScopeOneCore::setLayerSliceIndex(const QString& layerKey, int sliceIndex)

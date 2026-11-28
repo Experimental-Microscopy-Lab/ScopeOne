@@ -435,7 +435,6 @@ namespace scopeone::ui
                         const QSignalBlocker blocker(m_liveAction);
                         m_liveAction->setChecked(running);
                     }
-                    m_previewWidget->resetLiveFrameRates();
                     m_deviceControlWidget->setPreviewRunning(running);
                     m_deviceControlWidget->setControlTargetEnabled(!running);
                     setStatusLabelText(m_statusPreviewLabel,
@@ -489,8 +488,6 @@ namespace scopeone::ui
                 this, &MainWindow::handleRoiDrawn);
         connect(m_previewWidget, &PreviewWidget::imageFilesDropped,
                 this, &MainWindow::openImages);
-        connect(m_scopeonecore, &scopeone::core::ScopeOneCore::layerFrameRatesUpdated,
-                m_previewWidget, &PreviewWidget::setLayerFrameRates);
         connect(m_scopeonecore, &scopeone::core::ScopeOneCore::previewRawFrameReady,
                 this, [this](const scopeone::core::ImageFrame& frame)
                 {
@@ -1351,9 +1348,9 @@ namespace scopeone::ui
             {
                 return;
             }
-            const bool sideBySide = m_previewWidget->layerLayoutMode() != PreviewWidget::LayerLayoutMode::SideBySide;
-            m_previewWidget->setLayerLayoutMode(sideBySide ? PreviewWidget::LayerLayoutMode::SideBySide
-                                                           : PreviewWidget::LayerLayoutMode::Overlay);
+            using LayerLayout = scopeone::core::ImageSceneModel::LayerLayout;
+            const bool sideBySide = m_imageSceneModel->layerLayout() != LayerLayout::SideBySide;
+            m_imageSceneModel->setLayerLayout(sideBySide ? LayerLayout::SideBySide : LayerLayout::Overlay);
             showStatusMessage(sideBySide ? tr("Layout: Grid Split View") : tr("Layout: Overlay Blended"), 2000);
         });
         addAction(toggleLayoutAction);
@@ -1973,7 +1970,7 @@ namespace scopeone::ui
         };
 
         QString msg;
-        if (preview->layerLayoutMode() == PreviewWidget::LayerLayoutMode::SideBySide)
+        if (preview->sceneModel()->layerLayout() == scopeone::core::ImageSceneModel::LayerLayout::SideBySide)
         {
             msg = QStringLiteral("[%1] X: %2  Y: %3 | Val: %4")
                       .arg(preview->layerName(activeTarget.layerKey))

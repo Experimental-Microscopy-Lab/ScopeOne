@@ -416,6 +416,8 @@ namespace scopeone::core
         void clearLiveFrames(const QString& cameraId);
         void clearProcessedFrames();
         bool getLayerHistogram(const QString& layerKey, HistogramStats& stats) const;
+        // "WxH" for a static or gallery layer, "WxH @ N FPS" for a live one
+        QString layerInfo(const QString& layerKey) const;
         void setActiveHistogramLayer(const QString& layerKey);
         bool autoLayerLevels(const QString& layerKey);
         bool fullLayerLevels(const QString& layerKey);
@@ -847,6 +849,7 @@ namespace scopeone::core
         void handleProcessedFrame(const ImageFrame& frame);
         void recordLayerFrame(const QString& layerKey, quint64 count = 1);
         void updateLayerFrameRates();
+        void zeroStoppedLayerFrameRates();
         void flushProcessedFrames();
         void queuePreviewRawFrame(const ImageFrame& frame);
         void schedulePreviewFlush();

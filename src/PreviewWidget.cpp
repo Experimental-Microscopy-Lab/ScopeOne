@@ -237,7 +237,6 @@ namespace scopeone::ui
                 {
                     emit availableLayerKeysChanged(availableLayerKeys());
                     emit visibleLayerKeysChanged(visibleLayerKeys());
-                    updateLayerInfoDisplay();
                     updateImageDisplay();
                 });
         connect(m_sceneModel, &ImageSceneModel::layerDisplayChanged,
@@ -255,6 +254,12 @@ namespace scopeone::ui
                 this, [this]()
                 {
                     update();
+                });
+        connect(m_sceneModel, &ImageSceneModel::layerLayoutChanged,
+                this, [this](ImageSceneModel::LayerLayout)
+                {
+                    updateSliceBar();
+                    updateImageDisplay();
                 });
 
         setMinimumSize(256, 256);
@@ -397,16 +402,6 @@ namespace scopeone::ui
         return hadFrame;
     }
 
-    // Initializes display statistics for one layer
-    void PreviewWidget::initializeLayerInfo(const QString& layerKey)
-    {
-        if (!m_layerFps.contains(layerKey))
-        {
-            m_layerFps.insert(layerKey, 0.0);
-            updateLayerInfoDisplay();
-        }
-    }
-
     // Stores one graph processed frame and updates layer statistics
     void PreviewWidget::setGraphProcessedFrame(const ImageFrame& frame)
     {
@@ -416,7 +411,6 @@ namespace scopeone::ui
             return;
         }
         const bool hadProcessedFrame = storeSourceFrame(sourceId, FrameRole::Processed, frame);
-        initializeLayerInfo(previewLayerKey(sourceId, true));
 
         const bool registeredCamera = registerAvailableCamera(sourceId);
         if (!hadProcessedFrame)
@@ -440,49 +434,11 @@ namespace scopeone::ui
             return;
         }
         storeSourceFrame(sourceId, FrameRole::Raw, frame);
-        initializeLayerInfo(previewLayerKey(sourceId, false));
         if (registerAvailableCamera(sourceId))
         {
             return;
         }
         update();
-    }
-
-    // Clears live throughput windows when preview stops
-    void PreviewWidget::resetLiveFrameRates()
-    {
-        for (auto it = m_layerFps.begin(); it != m_layerFps.end(); ++it)
-        {
-            if (ScopeOneCore::isRawLayerKey(it.key()) || ScopeOneCore::isProcessedLayerKey(it.key()))
-            {
-                it.value() = 0.0;
-            }
-        }
-        updateLayerInfoDisplay();
-    }
-
-    void PreviewWidget::setLayerFrameRates(const QMap<QString, double>& frameRates)
-    {
-        m_layerFps = frameRates;
-        updateLayerInfoDisplay();
-    }
-
-    // Changes how multiple preview layers are laid out
-    void PreviewWidget::setLayerLayoutMode(LayerLayoutMode mode)
-    {
-        if (m_layerLayoutMode == mode)
-        {
-            return;
-        }
-        m_layerLayoutMode = mode;
-        updateSliceBar();
-        updateImageDisplay();
-        emit layerLayoutModeChanged(m_layerLayoutMode);
-    }
-
-    PreviewWidget::LayerLayoutMode PreviewWidget::layerLayoutMode() const
-    {
-        return m_layerLayoutMode;
     }
 
     void PreviewWidget::setViewLinked(bool linked)
@@ -540,9 +496,7 @@ namespace scopeone::ui
         m_staticSourceIds.insert(sourceId);
 
         storeSourceFrame(sourceId, FrameRole::Raw, frame);
-        initializeLayerInfo(layerKey);
 
-        updateLayerInfoDisplay();
         if (!hadStaticLayer)
         {
             emit availableLayerKeysChanged(availableLayerKeys());
@@ -673,7 +627,7 @@ namespace scopeone::ui
     // each axis that both have
     void PreviewWidget::followActiveSlice()
     {
-        if (!m_viewLinked || m_layerLayoutMode != LayerLayoutMode::SideBySide)
+        if (!m_viewLinked || m_sceneModel->layerLayout() != ImageSceneModel::LayerLayout::SideBySide)
         {
             return;
         }
@@ -755,8 +709,6 @@ namespace scopeone::ui
         const bool newLayer = !m_toolSourceIds.contains(sourceId);
         m_toolSourceIds.insert(sourceId);
         storeSourceFrame(sourceId, FrameRole::Raw, frame);
-        initializeLayerInfo(layerKey);
-        updateLayerInfoDisplay();
         updateImageDisplay();
         if (newLayer)
         {
@@ -776,7 +728,6 @@ namespace scopeone::ui
         }
 
         removeStaticLayerData(sourceId);
-        updateLayerInfoDisplay();
         emit visibleLayerKeysChanged(visibleLayerKeys());
         emit availableLayerKeysChanged(availableLayerKeys());
         updateSliceBar();
@@ -803,7 +754,6 @@ namespace scopeone::ui
             removeStaticLayerData(sourceId);
         }
 
-        updateLayerInfoDisplay();
         emit visibleLayerKeysChanged(visibleLayerKeys());
         emit availableLayerKeysChanged(availableLayerKeys());
         updateSliceBar();
@@ -918,40 +868,10 @@ namespace scopeone::ui
                    : QStringLiteral("%1 Raw").arg(cameraId);
     }
 
-    QString PreviewWidget::layerInfoText(const QString& layerKey) const
-    {
-        if (!m_layerFps.contains(layerKey))
-        {
-            return {};
-        }
-
-        scopeone::core::DocumentLayer layer;
-        if (!m_sceneModel->findLayer(layerKey, layer) || layer.width <= 0 || layer.height <= 0)
-        {
-            return {};
-        }
-
-        const QString sourceId = ScopeOneCore::sourceIdFromLayerKey(layerKey);
-        if (m_staticSourceIds.contains(sourceId))
-        {
-            return QStringLiteral("%1x%2")
-                .arg(layer.width)
-                .arg(layer.height);
-        }
-
-        return QStringLiteral("%1x%2 @ %3 FPS")
-            .arg(layer.width)
-            .arg(layer.height)
-            .arg(m_layerFps.value(layerKey), 0, 'f', 1);
-    }
-
     // Clears preview state for one source
     void PreviewWidget::clearSourceFrames(const QString& sourceId)
     {
         const QString normalizedId = normalizedSourceId(sourceId);
-        m_layerFps.remove(previewLayerKey(normalizedId, false));
-        m_layerFps.remove(previewLayerKey(normalizedId, true));
-        updateLayerInfoDisplay();
 
         QMutexLocker lock(&m_mutex);
         if (m_frameSources.contains(normalizedId))
@@ -971,12 +891,6 @@ namespace scopeone::ui
     // Clears all processed preview frame caches
     void PreviewWidget::clearProcessedFrames()
     {
-        for (const QString& cameraId : m_availableCameraIds)
-        {
-            m_layerFps.remove(previewLayerKey(cameraId, true));
-        }
-        updateLayerInfoDisplay();
-
         {
             QMutexLocker lock(&m_mutex);
             for (auto it = m_frameSources.begin(); it != m_frameSources.end(); ++it)
@@ -1063,7 +977,6 @@ namespace scopeone::ui
         m_staticSourceIds.remove(sourceId);
         m_layerSliceCounts.remove(layerKey);
         m_layerSliceIndices.remove(layerKey);
-        m_layerFps.remove(layerKey);
 
         {
             QMutexLocker lock(&m_mutex);
@@ -1103,7 +1016,7 @@ namespace scopeone::ui
     // Returns the viewport state used by one layer or by the overlay
     PreviewWidget::ViewportState& PreviewWidget::viewportStateForLayer(const QString& layerKey)
     {
-        if (m_layerLayoutMode == LayerLayoutMode::Overlay)
+        if (m_sceneModel->layerLayout() == ImageSceneModel::LayerLayout::Overlay)
         {
             return m_overlayViewportState;
         }
@@ -1116,7 +1029,7 @@ namespace scopeone::ui
 
     PreviewWidget::ViewportState PreviewWidget::viewportStateForLayer(const QString& layerKey) const
     {
-        if (m_layerLayoutMode == LayerLayoutMode::Overlay)
+        if (m_sceneModel->layerLayout() == ImageSceneModel::LayerLayout::Overlay)
         {
             return m_overlayViewportState;
         }
@@ -1245,9 +1158,9 @@ namespace scopeone::ui
         m_surfaceLayerKey.clear();
         restoreToolCursor();
         // Layers shown in different ways each need a place of their own
-        if (m_layerLayoutMode == LayerLayoutMode::Overlay && visibleLayerKeys().size() > 1)
+        if (m_sceneModel->layerLayout() == ImageSceneModel::LayerLayout::Overlay && visibleLayerKeys().size() > 1)
         {
-            setLayerLayoutMode(LayerLayoutMode::SideBySide);
+            m_sceneModel->setLayerLayout(ImageSceneModel::LayerLayout::SideBySide);
         }
         if (layerKey == m_activeLayerKey)
         {
@@ -2007,7 +1920,7 @@ namespace scopeone::ui
     // Marks, in the other linked tiles, the image pixel under the cursor
     void PreviewWidget::drawLinkedCursor(QPainter& painter, const std::vector<RenderItem>& renderItems) const
     {
-        if (!m_viewLinked || m_layerLayoutMode != LayerLayoutMode::SideBySide || !underMouse())
+        if (!m_viewLinked || m_sceneModel->layerLayout() != ImageSceneModel::LayerLayout::SideBySide || !underMouse())
         {
             return;
         }
@@ -2087,7 +2000,7 @@ namespace scopeone::ui
         font.setPointSize(9);
         painter.setFont(font);
         const QFontMetrics fm(font);
-        const bool overlay = m_layerLayoutMode == LayerLayoutMode::Overlay
+        const bool overlay = m_sceneModel->layerLayout() == ImageSceneModel::LayerLayout::Overlay
                              && renderItems.size() > 1;
         bool overlayBadgeDrawn = false;
         // The overlay is labeled by one layer. When the active layer is hidden it is not among the
@@ -2115,7 +2028,7 @@ namespace scopeone::ui
                 painter.drawRect(item.area.adjusted(1, 1, -1, -1));
             }
 
-            if (m_layerLayoutMode == LayerLayoutMode::SideBySide || renderItems.size() > 1)
+            if (m_sceneModel->layerLayout() == ImageSceneModel::LayerLayout::SideBySide || renderItems.size() > 1)
             {
                 const QString name = layerName(item.layerKey);
                 const int frameW = item.processed ? item.info->frameState->processedFrame.width : item.info->frameState->rawFrame.width;
@@ -2600,63 +2513,6 @@ namespace scopeone::ui
         return fallback;
     }
 
-    // Updates the layer info summary text
-    void PreviewWidget::updateLayerInfoDisplay()
-    {
-        if (m_layerFps.isEmpty())
-        {
-            emit layerInfoTextChanged(QStringLiteral("No image loaded"));
-            return;
-        }
-
-        QStringList lines;
-        QSet<QString> appendedKeys;
-        const auto appendInfoLine = [this, &lines, &appendedKeys](const QString& key)
-        {
-            if (appendedKeys.contains(key))
-            {
-                return;
-            }
-            if (!m_layerFps.contains(key))
-            {
-                return;
-            }
-            scopeone::core::DocumentLayer layer;
-            if (!m_sceneModel->findLayer(key, layer) || layer.width <= 0 || layer.height <= 0)
-            {
-                return;
-            }
-            appendedKeys.insert(key);
-            const QString sourceId = ScopeOneCore::sourceIdFromLayerKey(key);
-            if (m_staticSourceIds.contains(sourceId))
-            {
-                lines.append(QString("%1: %2×%3")
-                             .arg(layerName(key))
-                             .arg(layer.width)
-                             .arg(layer.height));
-                return;
-            }
-
-            lines.append(QString("%1: %2×%3 @ %4 FPS")
-                         .arg(layerName(key))
-                         .arg(layer.width)
-                         .arg(layer.height)
-                         .arg(m_layerFps.value(key), 0, 'f', 1));
-        };
-
-        for (const QString& cameraId : m_availableCameraIds)
-        {
-            appendInfoLine(previewLayerKey(cameraId, false));
-            appendInfoLine(previewLayerKey(cameraId, true));
-        }
-        for (auto it = m_layerFps.constBegin(); it != m_layerFps.constEnd(); ++it)
-        {
-            appendInfoLine(it.key());
-        }
-
-        emit layerInfoTextChanged(lines.join(QStringLiteral("\n")));
-    }
-
     // Resolves one widget point to the topmost matching preview item
     bool PreviewWidget::resolveInteractionTarget(const QPoint& widgetPos,
                                                  PreviewInteractionTarget& outTarget,
@@ -3038,7 +2894,7 @@ namespace scopeone::ui
 
         for (const QString& layerKey : m_sceneModel->layerIds())
         {
-            if (m_layerLayoutMode == LayerLayoutMode::SideBySide && layers.size() >= 4)
+            if (m_sceneModel->layerLayout() == ImageSceneModel::LayerLayout::SideBySide && layers.size() >= 4)
             {
                 break;
             }
@@ -3073,7 +2929,7 @@ namespace scopeone::ui
             return items;
         }
 
-        if (m_layerLayoutMode == LayerLayoutMode::SideBySide)
+        if (m_sceneModel->layerLayout() == ImageSceneModel::LayerLayout::SideBySide)
         {
             const auto areas = computeLayout(static_cast<int>(layers.size()));
             const size_t limit = std::min<size_t>(layers.size(), areas.size());
@@ -3166,7 +3022,7 @@ namespace scopeone::ui
             }
             if (flatItems.empty())
             {
-                if (m_layerLayoutMode == LayerLayoutMode::SideBySide)
+                if (m_sceneModel->layerLayout() == ImageSceneModel::LayerLayout::SideBySide)
                 {
                     drawSurfaceTiles(renderItems);
 
@@ -4254,7 +4110,7 @@ namespace scopeone::ui
                     return;
                 }
             }
-            else if (m_layerLayoutMode == LayerLayoutMode::SideBySide)
+            else if (m_sceneModel->layerLayout() == ImageSceneModel::LayerLayout::SideBySide)
             {
                 QMap<QString, FrameSourceState> frameSources;
                 std::vector<FrameSourceRenderInfo> frameSourceRenderInfos;

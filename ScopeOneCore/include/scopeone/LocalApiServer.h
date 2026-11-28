@@ -31,13 +31,10 @@ namespace scopeone::core
         // Answers one request, at once or later, through finish
         using RequestHandler = std::function<void(const QJsonObject& request, const ResponseCallback& finish)>;
 
-        // What the frontend shows, which status, state_snapshot and list_layers report. It is
-        // empty without a frontend.
+        // What the frontend shows, which list_layers reports. It is empty without a frontend.
         struct View
         {
             std::function<QString()> activeDocumentId = [] { return QString(); };
-            std::function<QString()> layerLayout = [] { return QString(); };
-            std::function<QString(const QString& layerKey)> layerInfo = [](const QString&) { return QString(); };
         };
 
         explicit LocalApiServer(ScopeOneCore* core, QObject* parent = nullptr);

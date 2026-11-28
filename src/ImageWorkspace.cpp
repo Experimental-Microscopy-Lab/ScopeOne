@@ -320,9 +320,9 @@ namespace scopeone::ui
         connect(m_layoutCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
                 [this](int index)
                 {
-                    m_livePreviewWidget->setLayerLayoutMode(
-                        index == 1 ? PreviewWidget::LayerLayoutMode::Overlay
-                                   : PreviewWidget::LayerLayoutMode::SideBySide);
+                    m_core->imageSceneModel()->setLayerLayout(
+                        index == 1 ? scopeone::core::ImageSceneModel::LayerLayout::Overlay
+                                   : scopeone::core::ImageSceneModel::LayerLayout::SideBySide);
                 });
         m_linkAction = m_viewerToolbar->addAction(tr("Link"));
         m_linkAction->setCheckable(true);
@@ -361,6 +361,7 @@ namespace scopeone::ui
     void ImageWorkspace::updateViewerToolbar()
     {
         const PreviewWidget* preview = m_livePreviewWidget;
+        const auto layout = m_core->imageSceneModel()->layerLayout();
         const bool threeDimensional =
             preview->viewDimensionMode() == PreviewWidget::ViewDimensionMode::ThreeDimensional;
         m_reset3dAction->setEnabled(threeDimensional);
@@ -378,13 +379,13 @@ namespace scopeone::ui
         {
             const QSignalBlocker blocker(m_layoutCombo);
             m_layoutCombo->setCurrentIndex(
-                preview->layerLayoutMode() == PreviewWidget::LayerLayoutMode::Overlay ? 1 : 0);
+                layout == scopeone::core::ImageSceneModel::LayerLayout::Overlay ? 1 : 0);
         }
         {
             const QSignalBlocker blocker(m_linkAction);
             m_linkAction->setChecked(preview->isViewLinked());
             m_linkAction->setEnabled(
-                preview->layerLayoutMode() == PreviewWidget::LayerLayoutMode::SideBySide);
+                layout == scopeone::core::ImageSceneModel::LayerLayout::SideBySide);
         }
         {
             const QSignalBlocker blocker(m_dimensionAction);
@@ -498,9 +499,9 @@ namespace scopeone::ui
 
         m_core->imageSceneModel()->setVisibleLayers(layerKeys);
         syncActiveLayer();
-        m_livePreviewWidget->setLayerLayoutMode(sideBySide
-                                        ? PreviewWidget::LayerLayoutMode::SideBySide
-                                        : PreviewWidget::LayerLayoutMode::Overlay);
+        m_core->imageSceneModel()->setLayerLayout(sideBySide
+                                        ? scopeone::core::ImageSceneModel::LayerLayout::SideBySide
+                                        : scopeone::core::ImageSceneModel::LayerLayout::Overlay);
     }
 
     void ImageWorkspace::setLayerSliceIndex(const QString& layerKey, int sliceIndex)
@@ -800,10 +801,10 @@ namespace scopeone::ui
                     }
                     return existing;
                 }());
-            m_livePreviewWidget->setLayerLayoutMode(
+            m_core->imageSceneModel()->setLayerLayout(
                 layerKeys.size() > 1
-                    ? PreviewWidget::LayerLayoutMode::SideBySide
-                    : PreviewWidget::LayerLayoutMode::Overlay);
+                    ? scopeone::core::ImageSceneModel::LayerLayout::SideBySide
+                    : scopeone::core::ImageSceneModel::LayerLayout::Overlay);
             setActiveDocument(openedIds.constLast());
         }
         return openedIds;
@@ -1258,8 +1259,8 @@ namespace scopeone::ui
                 this, [this](int) { updateViewerToolbar(); });
         connect(preview, &PreviewWidget::fitToWindowChanged,
                 this, [this](bool) { updateViewerToolbar(); });
-        connect(preview, &PreviewWidget::layerLayoutModeChanged,
-                this, [this](PreviewWidget::LayerLayoutMode) { updateViewerToolbar(); });
+        connect(scene, &scopeone::core::ImageSceneModel::layerLayoutChanged,
+                this, [this](scopeone::core::ImageSceneModel::LayerLayout) { updateViewerToolbar(); });
         connect(preview, &PreviewWidget::viewDimensionModeChanged,
                 this, [this](PreviewWidget::ViewDimensionMode)
                 {

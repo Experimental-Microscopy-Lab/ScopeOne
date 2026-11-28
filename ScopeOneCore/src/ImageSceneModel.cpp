@@ -904,6 +904,47 @@ namespace scopeone::core
         return documentMarkupRoleName(role);
     }
 
+    ImageSceneModel::LayerLayout ImageSceneModel::layerLayout() const
+    {
+        return m_layerLayout;
+    }
+
+    bool ImageSceneModel::setLayerLayout(LayerLayout layout)
+    {
+        if (m_layerLayout == layout)
+        {
+            return false;
+        }
+        m_layerLayout = layout;
+        emit layerLayoutChanged(m_layerLayout);
+        return true;
+    }
+
+    QString ImageSceneModel::layerLayoutName(LayerLayout layout)
+    {
+        return layout == LayerLayout::Overlay ? QStringLiteral("overlay")
+                                              : QStringLiteral("side_by_side");
+    }
+
+    bool ImageSceneModel::layerLayoutFromName(const QString& name, LayerLayout& layout)
+    {
+        QString normalized = name.trimmed().toLower();
+        normalized.remove(QLatin1Char('_'));
+        normalized.remove(QLatin1Char('-'));
+        normalized.remove(QLatin1Char(' '));
+        if (normalized == QStringLiteral("overlay"))
+        {
+            layout = LayerLayout::Overlay;
+            return true;
+        }
+        if (normalized == QStringLiteral("sidebyside"))
+        {
+            layout = LayerLayout::SideBySide;
+            return true;
+        }
+        return false;
+    }
+
     QString ImageSceneModel::layerKindName(LayerKind layerKind)
     {
         return documentLayerKindName(layerKind);

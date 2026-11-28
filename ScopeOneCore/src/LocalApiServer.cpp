@@ -77,8 +77,7 @@ namespace scopeone::core
             QStringLiteral("image_windows"), QStringLiteral("open_image_window"),
             QStringLiteral("activate_image_window"), QStringLiteral("close_image_window"),
             QStringLiteral("process_image_window"), QStringLiteral("save_image_window"),
-            QStringLiteral("set_layer_layout"), QStringLiteral("remove_static_layer"),
-            QStringLiteral("clear_static_layers"), QStringLiteral("detect_particles")
+            QStringLiteral("detect_particles")
         };
         const QStringList kFilesystemMutationOperations{
             QStringLiteral("save_experiment"), QStringLiteral("start_experiment"),
@@ -630,8 +629,7 @@ namespace scopeone::core
             object.insert(QStringLiteral("autoStretch"), autoStretch);
         }
 
-        QJsonArray layersToJson(const ImageSceneModel* sceneModel,
-                                const LocalApiServer::View& view)
+        QJsonArray layersToJson(const ScopeOneCore* core, const ImageSceneModel* sceneModel)
         {
             QJsonArray layers;
             for (const QString& layerKey : sceneModel->layerIds())
@@ -645,7 +643,7 @@ namespace scopeone::core
                 layer.insert(QStringLiteral("layerKey"), layerKey);
                 layer.insert(QStringLiteral("sourceId"), documentLayer.sourceId);
                 layer.insert(QStringLiteral("name"), documentLayer.name);
-                layer.insert(QStringLiteral("info"), view.layerInfo(layerKey));
+                layer.insert(QStringLiteral("info"), core->layerInfo(layerKey));
                 insertLayerDisplayFields(
                     layer, documentLayer, sceneModel->layerAutoStretchEnabled(layerKey));
                 layer.insert(QStringLiteral("kind"), ImageSceneModel::layerKindName(documentLayer.kind));
@@ -2450,7 +2448,7 @@ namespace scopeone::core
             response.insert(QStringLiteral("visibleLayers"),
                             QJsonArray::fromStringList(m_sceneModel->visibleLayerIds()));
             response.insert(QStringLiteral("layerLayout"),
-                            m_view.layerLayout());
+                            ImageSceneModel::layerLayoutName(m_sceneModel->layerLayout()));
             response.insert(QStringLiteral("stageMosaic"),
                             stageMosaicStatusToJson(m_scopeonecore->stageMosaicStatus()));
             response.insert(QStringLiteral("recordingProgress"),
@@ -2507,12 +2505,12 @@ namespace scopeone::core
             QJsonObject preview;
             preview.insert(QStringLiteral("runningCameraIds"),
                            QJsonArray::fromStringList(m_scopeonecore->runningPreviewCameraIds()));
-            preview.insert(QStringLiteral("layout"), m_view.layerLayout());
+            preview.insert(QStringLiteral("layout"), ImageSceneModel::layerLayoutName(m_sceneModel->layerLayout()));
             preview.insert(QStringLiteral("visibleLayerKeys"),
                            QJsonArray::fromStringList(m_sceneModel->visibleLayerIds()));
 
             QJsonObject scene;
-            scene.insert(QStringLiteral("layers"), layersToJson(m_sceneModel, m_view));
+            scene.insert(QStringLiteral("layers"), layersToJson(m_scopeonecore, m_sceneModel));
             scene.insert(QStringLiteral("markups"), markupsToJson(m_sceneModel));
 
             QJsonObject acquisition;
@@ -2645,7 +2643,7 @@ namespace scopeone::core
             QJsonObject response = makeResponse(type, true);
             response.insert(QStringLiteral("activeDocumentId"),
                             m_view.activeDocumentId());
-            response.insert(QStringLiteral("layers"), layersToJson(m_sceneModel, m_view));
+            response.insert(QStringLiteral("layers"), layersToJson(m_scopeonecore, m_sceneModel));
             return response;
         }
 
@@ -2808,6 +2806,45 @@ namespace scopeone::core
             response.insert(QStringLiteral("visibleLayers"),
                             QJsonArray::fromStringList(m_sceneModel->visibleLayerIds()));
             return response;
+        }
+
+        if (type == QStringLiteral("set_layer_layout"))
+        {
+            ImageSceneModel::LayerLayout layout = ImageSceneModel::LayerLayout::SideBySide;
+            if (!ImageSceneModel::layerLayoutFromName(request.value(QStringLiteral("layout")).toString(), layout))
+            {
+                return errorResponse(type, QStringLiteral("Unknown layer layout"));
+            }
+            m_sceneModel->setLayerLayout(layout);
+            QJsonObject response = makeResponse(type, true);
+            response.insert(QStringLiteral("layout"), ImageSceneModel::layerLayoutName(m_sceneModel->layerLayout()));
+            return response;
+        }
+
+        if (type == QStringLiteral("remove_static_layer"))
+        {
+            const QString layerKey = request.value(QStringLiteral("layerKey")).toString().trimmed();
+            scopeone::core::DocumentLayer layer;
+            if (!m_sceneModel->findLayer(layerKey, layer))
+            {
+                return errorResponse(type, QStringLiteral("Missing or unknown static layerKey"));
+            }
+            if (layer.kind == DocumentLayerKind::Gallery)
+            {
+                return errorResponse(type, QStringLiteral("This layer belongs to an image window, close it with close_image_window"));
+            }
+            if (layer.kind != DocumentLayerKind::Static)
+            {
+                return errorResponse(type, QStringLiteral("Missing or unknown static layerKey"));
+            }
+            m_scopeonecore->removeStaticFrame(layer.sourceId);
+            return makeResponse(type, true);
+        }
+
+        if (type == QStringLiteral("clear_static_layers"))
+        {
+            m_scopeonecore->clearStaticFrames();
+            return makeResponse(type, true);
         }
 
         if (type == QStringLiteral("get_source_display_transform"))

@@ -1,6 +1,5 @@
 #include "MainWindow.h"
 #include "ImageWorkspace.h"
-#include "PreviewWidget.h"
 
 #include "scopeone/ImageSceneModel.h"
 #include "scopeone/LocalApiServer.h"
@@ -73,32 +72,6 @@ namespace scopeone::ui
             object.insert(QStringLiteral("centroid"), centroid);
             return object;
         }
-
-        QString layerLayoutModeName(PreviewWidget::LayerLayoutMode mode)
-        {
-            return mode == PreviewWidget::LayerLayoutMode::Overlay
-                       ? QStringLiteral("overlay")
-                       : QStringLiteral("side_by_side");
-        }
-
-        bool layerLayoutModeFromName(const QString& name, PreviewWidget::LayerLayoutMode& mode)
-        {
-            QString normalized = name.trimmed().toLower();
-            normalized.remove(QLatin1Char('_'));
-            normalized.remove(QLatin1Char('-'));
-            normalized.remove(QLatin1Char(' '));
-            if (normalized == QStringLiteral("overlay"))
-            {
-                mode = PreviewWidget::LayerLayoutMode::Overlay;
-                return true;
-            }
-            if (normalized == QStringLiteral("sidebyside"))
-            {
-                mode = PreviewWidget::LayerLayoutMode::SideBySide;
-                return true;
-            }
-            return false;
-        }
     } // namespace
 
     void MainWindow::setupLocalApi()
@@ -106,8 +79,6 @@ namespace scopeone::ui
         m_localApiServer = new LocalApiServer(m_scopeonecore, this);
         LocalApiServer::View view;
         view.activeDocumentId = [this] { return m_imageWorkspace->activeDocumentId(); };
-        view.layerLayout = [this] { return layerLayoutModeName(m_previewWidget->layerLayoutMode()); };
-        view.layerInfo = [this](const QString& layerKey) { return m_previewWidget->layerInfoText(layerKey); };
         m_localApiServer->setView(std::move(view));
         m_localApiServer->setViewRequestHandler(
             [this](const QJsonObject& request, const LocalApiServer::ResponseCallback& finish)
@@ -312,7 +283,6 @@ namespace scopeone::ui
             threshold = qMin(threshold, frame.maxValue());
             const bool sourceWasLive = m_imageWorkspace->isLiveViewerActive();
             const QPointer<scopeone::core::ImageSceneModel> sourceScene = m_imageSceneModel;
-            const QPointer<PreviewWidget> sourcePreview = m_previewWidget;
             const quint64 analysisId = m_scopeonecore->detectParticles(
                 frame, layerKey, threshold, minArea, maxArea, maxParticles);
             if (analysisId == 0)
@@ -325,7 +295,7 @@ namespace scopeone::ui
             connect(m_scopeonecore, &scopeone::core::ScopeOneCore::particleDetectionFinished,
                     context,
                     [this, context, finish, type, analysisId, threshold, minArea, maxArea,
-                     sourceWasLive, sourceScene, sourcePreview,
+                     sourceWasLive, sourceScene,
                      publishMask = publishMaskValue.toBool(false),
                      exportMask = exportMaskValue.toBool(false)](
                         quint64 completedId,
@@ -375,7 +345,7 @@ namespace scopeone::ui
                                     response.insert(QStringLiteral("maskDocumentId"), documentId);
                                 }
                             }
-                            else if (!sourceScene || !sourcePreview)
+                            else if (!sourceScene)
                             {
                                 response = makeResponse(type, false);
                                 response.insert(QStringLiteral("error"),
@@ -403,7 +373,7 @@ namespace scopeone::ui
                                     if (!visibleLayers.contains(resultLayerKey)) visibleLayers.append(resultLayerKey);
                                     if (!visibleLayers.contains(maskLayerKey)) visibleLayers.append(maskLayerKey);
                                     sourceScene->setVisibleLayers(visibleLayers);
-                                    sourcePreview->setLayerLayoutMode(PreviewWidget::LayerLayoutMode::Overlay);
+                                    sourceScene->setLayerLayout(scopeone::core::ImageSceneModel::LayerLayout::Overlay);
                                     response.insert(QStringLiteral("maskLayerKey"), maskLayerKey);
                                 }
                             }
@@ -465,53 +435,6 @@ namespace scopeone::ui
             const bool ok = m_imageWorkspace->closeDocument(
                 request.value(QStringLiteral("documentId")).toString());
             finish(ok ? makeResponse(type, true) : errorResponse(type, QStringLiteral("Unknown image window")));
-            return;
-        }
-
-        if (type == QStringLiteral("set_layer_layout"))
-        {
-            PreviewWidget::LayerLayoutMode mode = PreviewWidget::LayerLayoutMode::SideBySide;
-            if (!layerLayoutModeFromName(request.value(QStringLiteral("layout")).toString(), mode))
-            {
-                finish(errorResponse(type, QStringLiteral("Unknown layer layout")));
-                return;
-            }
-
-            m_previewWidget->setLayerLayoutMode(mode);
-            QJsonObject response = makeResponse(type, true);
-            response.insert(QStringLiteral("layout"), layerLayoutModeName(m_previewWidget->layerLayoutMode()));
-            finish(response);
-            return;
-        }
-
-        if (type == QStringLiteral("remove_static_layer"))
-        {
-            const QString layerKey = request.value(QStringLiteral("layerKey")).toString().trimmed();
-            const QString sourceId = scopeone::core::ScopeOneCore::sourceIdFromLayerKey(layerKey).trimmed();
-            if (!m_imageWorkspace->isLiveViewerActive()
-                || !scopeone::core::ScopeOneCore::isStaticLayerKey(layerKey)
-                || sourceId.isEmpty()
-                || !m_previewWidget->availableLayerKeys().contains(layerKey))
-            {
-                finish(errorResponse(type, QStringLiteral("Missing or unknown static layerKey")));
-                return;
-            }
-
-            m_scopeonecore->removeStaticFrame(sourceId);
-            finish(makeResponse(type, true));
-            return;
-        }
-
-        if (type == QStringLiteral("clear_static_layers"))
-        {
-            if (!m_imageWorkspace->isLiveViewerActive())
-            {
-                finish(errorResponse(type,
-                                     QStringLiteral("Static preview layers belong to the live viewer")));
-                return;
-            }
-            m_scopeonecore->clearStaticFrames();
-            finish(makeResponse(type, true));
             return;
         }
     }

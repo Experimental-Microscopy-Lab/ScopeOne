@@ -51,7 +51,6 @@ namespace scopeone::ui
         Q_OBJECT
 
     public:
-        enum class LayerLayoutMode { SideBySide, Overlay };
         enum class ViewDimensionMode { TwoDimensional, ThreeDimensional };
         enum class AnalysisTool { Select, Rectangle, Ellipse, Polygon, Freehand, Line, Point, Wand };
 
@@ -71,10 +70,6 @@ namespace scopeone::ui
 
         void setGraphProcessedFrame(const scopeone::core::ImageFrame& frame);
         void setGraphRawFrame(const scopeone::core::ImageFrame& frame);
-        void resetLiveFrameRates();
-        void setLayerFrameRates(const QMap<QString, double>& frameRates);
-        void setLayerLayoutMode(LayerLayoutMode mode);
-        LayerLayoutMode layerLayoutMode() const;
         // In Grid View, linked tiles share one zoom, position and slice and show the cursor of each other
         void setViewLinked(bool linked);
         bool isViewLinked() const { return m_viewLinked; }
@@ -97,7 +92,6 @@ namespace scopeone::ui
         QStringList supportedLayerColormaps() const;
         QStringList supportedLayerBlendingModes() const;
         QString layerName(const QString& layerKey) const;
-        QString layerInfoText(const QString& layerKey) const;
         void clearSourceFrames(const QString& sourceId);
         void clearProcessedFrames();
         void setZoomPercent(int percent);
@@ -140,8 +134,6 @@ signals:
         void availableCameraIdsChanged(const QStringList& cameraIds);
         void availableLayerKeysChanged(const QStringList& layerKeys);
         void visibleLayerKeysChanged(const QStringList& layerKeys);
-        void layerLayoutModeChanged(LayerLayoutMode mode);
-        void layerInfoTextChanged(const QString& text);
         void zoomLevelChanged(int zoomPercent);
         void fitToWindowChanged(bool enabled);
         void scaleBarVisibilityChanged(bool visible);
@@ -286,10 +278,8 @@ signals:
         QStringList m_availableCameraIds;
         QSet<QString> m_staticSourceIds;
         QSet<QString> m_toolSourceIds;
-        LayerLayoutMode m_layerLayoutMode{LayerLayoutMode::SideBySide};
         bool m_viewLinked{false};
         ViewportState m_linkedViewportState;
-        QMap<QString, double> m_layerFps;
         QTimer m_sliceTimer;
         ImageSceneModel* m_sceneModel{nullptr};
         QLabel* m_placeholderLabel{nullptr};
@@ -385,8 +375,6 @@ signals:
                               FrameRole role,
                               const scopeone::core::ImageFrame& frame);
         void releaseLayerTexture(const QString& layerKey);
-        void initializeLayerInfo(const QString& layerKey);
-        void updateLayerInfoDisplay();
         bool registerAvailableCamera(const QString& cameraId);
         LayerDisplaySettings defaultLayerDisplaySettings() const;
         LayerDisplaySettings layerDisplaySettings(const QString& layerKey) const;
