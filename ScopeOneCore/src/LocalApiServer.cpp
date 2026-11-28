@@ -1,9 +1,7 @@
-#include "ScopeOneLocalApiServer.h"
+#include "scopeone/LocalApiServer.h"
 #include "scopeone/SharedFrame.h"
 
 #include "scopeone/ImageSceneModel.h"
-#include "PreviewWidget.h"
-#include "ImageWorkspace.h"
 #include "scopeone/Log.h"
 #include "scopeone/ScopeOneCore.h"
 
@@ -36,9 +34,8 @@
 #include <unistd.h>
 #endif
 
-namespace scopeone::ui
+namespace scopeone::core
 {
-    using ImageSceneModel = scopeone::core::ImageSceneModel;
 
     namespace
     {
@@ -74,6 +71,14 @@ namespace scopeone::ui
             QStringLiteral("cancel_experiment"), QStringLiteral("record"),
             QStringLiteral("start_stage_mosaic"), QStringLiteral("cancel_stage_mosaic"),
             QStringLiteral("set_triggers"), QStringLiteral("set_hooks"), QStringLiteral("hook_reply")
+        };
+        // The requests that need the image windows of the app, which its view request handler answers
+        const QStringList kViewRequests{
+            QStringLiteral("image_windows"), QStringLiteral("open_image_window"),
+            QStringLiteral("activate_image_window"), QStringLiteral("close_image_window"),
+            QStringLiteral("process_image_window"), QStringLiteral("save_image_window"),
+            QStringLiteral("set_layer_layout"), QStringLiteral("remove_static_layer"),
+            QStringLiteral("clear_static_layers"), QStringLiteral("detect_particles")
         };
         const QStringList kFilesystemMutationOperations{
             QStringLiteral("save_experiment"), QStringLiteral("start_experiment"),
@@ -170,30 +175,6 @@ namespace scopeone::ui
             QJsonObject response = makeResponse(type, false);
             response.insert(QStringLiteral("error"), message);
             return response;
-        }
-
-        QJsonObject imageDocumentToJson(const ImageDocumentInfo& document)
-        {
-            QJsonObject object;
-            object.insert(QStringLiteral("documentId"), document.id);
-            object.insert(QStringLiteral("title"), document.title);
-            object.insert(QStringLiteral("sessionId"), document.sessionId);
-            object.insert(QStringLiteral("cameraId"), document.cameraId);
-            object.insert(QStringLiteral("frameIndex"), document.frameIndex);
-            object.insert(QStringLiteral("frameCount"), document.frameCount);
-            object.insert(QStringLiteral("ready"), document.ready);
-            object.insert(QStringLiteral("active"), document.active);
-            return object;
-        }
-
-        QJsonArray imageDocumentsToJson(const QList<ImageDocumentInfo>& documents)
-        {
-            QJsonArray array;
-            for (const ImageDocumentInfo& document : documents)
-            {
-                array.append(imageDocumentToJson(document));
-            }
-            return array;
         }
 
         // Converts one markup to local API JSON
@@ -456,24 +437,6 @@ namespace scopeone::ui
             return object;
         }
 
-        QJsonObject particleMeasurementToJson(
-            const scopeone::core::ScopeOneCore::ParticleMeasurement& particle)
-        {
-            QJsonObject bounds;
-            bounds.insert(QStringLiteral("x"), particle.bounds.x());
-            bounds.insert(QStringLiteral("y"), particle.bounds.y());
-            bounds.insert(QStringLiteral("width"), particle.bounds.width());
-            bounds.insert(QStringLiteral("height"), particle.bounds.height());
-            QJsonObject centroid;
-            centroid.insert(QStringLiteral("x"), particle.centroid.x());
-            centroid.insert(QStringLiteral("y"), particle.centroid.y());
-            QJsonObject object;
-            object.insert(QStringLiteral("area"), particle.area);
-            object.insert(QStringLiteral("bounds"), bounds);
-            object.insert(QStringLiteral("centroid"), centroid);
-            return object;
-        }
-
         // Converts one supported axis name into a recording axis
         bool axisFromName(const QString& name, scopeone::core::RecordingAxis& axis)
         {
@@ -652,13 +615,6 @@ namespace scopeone::ui
             return values;
         }
 
-        QString layerLayoutModeName(PreviewWidget::LayerLayoutMode mode)
-        {
-            return mode == PreviewWidget::LayerLayoutMode::Overlay
-                       ? QStringLiteral("overlay")
-                       : QStringLiteral("side_by_side");
-        }
-
         void insertLayerDisplayFields(QJsonObject& object,
                                       const scopeone::core::DocumentLayer& layer,
                                       bool autoStretch)
@@ -675,7 +631,7 @@ namespace scopeone::ui
         }
 
         QJsonArray layersToJson(const ImageSceneModel* sceneModel,
-                                const PreviewWidget* previewWidget)
+                                const LocalApiServer::View& view)
         {
             QJsonArray layers;
             for (const QString& layerKey : sceneModel->layerIds())
@@ -689,7 +645,7 @@ namespace scopeone::ui
                 layer.insert(QStringLiteral("layerKey"), layerKey);
                 layer.insert(QStringLiteral("sourceId"), documentLayer.sourceId);
                 layer.insert(QStringLiteral("name"), documentLayer.name);
-                layer.insert(QStringLiteral("info"), previewWidget->layerInfoText(layerKey));
+                layer.insert(QStringLiteral("info"), view.layerInfo(layerKey));
                 insertLayerDisplayFields(
                     layer, documentLayer, sceneModel->layerAutoStretchEnabled(layerKey));
                 layer.insert(QStringLiteral("kind"), ImageSceneModel::layerKindName(documentLayer.kind));
@@ -846,45 +802,6 @@ namespace scopeone::ui
             object.insert(QStringLiteral("frameTransport"), QStringLiteral("shared_memory"));
             object.insert(QStringLiteral("events"), QJsonArray::fromStringList(kEventNames));
             return object;
-        }
-
-        bool layerLayoutModeFromName(const QString& name, PreviewWidget::LayerLayoutMode& mode)
-        {
-            QString normalized = name.trimmed().toLower();
-            normalized.remove(QLatin1Char('_'));
-            normalized.remove(QLatin1Char('-'));
-            normalized.remove(QLatin1Char(' '));
-            if (normalized == QStringLiteral("overlay"))
-            {
-                mode = PreviewWidget::LayerLayoutMode::Overlay;
-                return true;
-            }
-            if (normalized == QStringLiteral("sidebyside"))
-            {
-                mode = PreviewWidget::LayerLayoutMode::SideBySide;
-                return true;
-            }
-            return false;
-        }
-
-        // Reads one required integer field
-        bool intField(const QJsonObject& object, const QString& key, int& value)
-        {
-            const QJsonValue field = object.value(key);
-            if (!field.isDouble())
-            {
-                return false;
-            }
-            const double number = field.toDouble();
-            if (!std::isfinite(number)
-                || std::trunc(number) != number
-                || number < static_cast<double>((std::numeric_limits<int>::min)())
-                || number > static_cast<double>((std::numeric_limits<int>::max)()))
-            {
-                return false;
-            }
-            value = static_cast<int>(number);
-            return true;
         }
 
         QString saveRequestError(const QJsonObject& request)
@@ -1251,21 +1168,16 @@ namespace scopeone::ui
     } // namespace
 
     // Starts the local API pipe server and frame mapping
-    ScopeOneLocalApiServer::ScopeOneLocalApiServer(scopeone::core::ScopeOneCore* core,
-                                                   PreviewWidget* previewWidget,
-                                                   ImageWorkspace* imageWorkspace,
-                                                   QObject* parent)
+    LocalApiServer::LocalApiServer(scopeone::core::ScopeOneCore* core, QObject* parent)
         : QObject(parent)
           , m_scopeonecore(core)
-          , m_previewWidget(previewWidget)
-          , m_imageWorkspace(imageWorkspace)
           , m_sceneModel(core->imageSceneModel())
           , m_server(new QLocalServer(this))
     {
         m_taskPool.setMaxThreadCount(1);
         QLocalServer::removeServer(kServerName);
         connect(m_server, &QLocalServer::newConnection,
-                this, &ScopeOneLocalApiServer::handleNewConnection);
+                this, &LocalApiServer::handleNewConnection);
 
         connect(core, &scopeone::core::ScopeOneCore::configurationLoadFinished,
                 this, [this](bool success,
@@ -1363,7 +1275,7 @@ namespace scopeone::ui
                     publishEvent(QStringLiteral("recording_saved"), data);
                 });
         connect(core, &scopeone::core::ScopeOneCore::measurementsReady,
-                this, &ScopeOneLocalApiServer::publishMeasurement);
+                this, &LocalApiServer::publishMeasurement);
         // Queued, as an entry can be written on any thread, and a write that fails on a socket
         // logs again
         connect(scopeone::core::Log::instance(), &scopeone::core::Log::entryAdded,
@@ -1473,7 +1385,7 @@ namespace scopeone::ui
     }
 
     // Releases local API shared frame resources
-    ScopeOneLocalApiServer::~ScopeOneLocalApiServer()
+    LocalApiServer::~LocalApiServer()
     {
         m_taskPool.waitForDone();
 #if defined(_WIN32)
@@ -1505,7 +1417,7 @@ namespace scopeone::ui
     }
 
     // Accepts pending local API socket connections
-    void ScopeOneLocalApiServer::handleNewConnection()
+    void LocalApiServer::handleNewConnection()
     {
         while (QLocalSocket* socket = m_server->nextPendingConnection())
         {
@@ -1522,7 +1434,7 @@ namespace scopeone::ui
     }
 
     // Reads and dispatches framed JSON messages from one socket
-    void ScopeOneLocalApiServer::handleSocketReadyRead(QLocalSocket* socket)
+    void LocalApiServer::handleSocketReadyRead(QLocalSocket* socket)
     {
         m_readBuffers[socket] += socket->readAll();
 
@@ -1611,7 +1523,7 @@ namespace scopeone::ui
     }
 
     // Cleans up socket state after disconnect
-    void ScopeOneLocalApiServer::handleSocketDisconnected(QLocalSocket* socket)
+    void LocalApiServer::handleSocketDisconnected(QLocalSocket* socket)
     {
         m_subscriptions.remove(socket);
         // Nobody is left to answer, so the experiment runs on without hooks
@@ -1624,7 +1536,7 @@ namespace scopeone::ui
     }
 
     // Gives the hooks to the socket, or turns them off with an empty list
-    QJsonObject ScopeOneLocalApiServer::setHooks(QLocalSocket* socket, const QJsonObject& request)
+    QJsonObject LocalApiServer::setHooks(QLocalSocket* socket, const QJsonObject& request)
     {
         const QString type = request.value(QStringLiteral("type")).toString().trimmed();
         // A second connection silently took the hooks, and the client that set them stopped being
@@ -1660,7 +1572,7 @@ namespace scopeone::ui
     }
 
     // Answers the hook request an event waits on
-    QJsonObject ScopeOneLocalApiServer::replyHook(QLocalSocket* socket, const QJsonObject& request)
+    QJsonObject LocalApiServer::replyHook(QLocalSocket* socket, const QJsonObject& request)
     {
         const QString type = request.value(QStringLiteral("type")).toString().trimmed();
         // Any connection could answer, and so skip, stop or move the experiment of the client
@@ -1721,8 +1633,8 @@ namespace scopeone::ui
 
     // Adds or removes events of one socket's subscription. No names subscribes to all events but
     // the log, and unsubscribes from all of them.
-    QJsonObject ScopeOneLocalApiServer::updateSubscription(QLocalSocket* socket,
-                                                           const QJsonObject& request)
+    QJsonObject LocalApiServer::updateSubscription(QLocalSocket* socket,
+                                                   const QJsonObject& request)
     {
         const QString type = request.value(QStringLiteral("type")).toString().trimmed();
         QSet<QString> names;
@@ -1766,7 +1678,7 @@ namespace scopeone::ui
         return response;
     }
 
-    bool ScopeOneLocalApiServer::hasSubscriber(const QString& event) const
+    bool LocalApiServer::hasSubscriber(const QString& event) const
     {
         for (const QSet<QString>& events : m_subscriptions)
         {
@@ -1779,7 +1691,7 @@ namespace scopeone::ui
     }
 
     // Writes one event message to every socket subscribed to it
-    void ScopeOneLocalApiServer::publishEvent(const QString& event, const QJsonObject& data)
+    void LocalApiServer::publishEvent(const QString& event, const QJsonObject& data)
     {
         if (!hasSubscriber(event))
         {
@@ -1808,10 +1720,10 @@ namespace scopeone::ui
         }
     }
 
-    void ScopeOneLocalApiServer::publishMeasurement(const QString& cameraId,
-                                                    const QString& moduleId,
-                                                    qint64 frameIndex,
-                                                    const QVariantList& measurements)
+    void LocalApiServer::publishMeasurement(const QString& cameraId,
+                                            const QString& moduleId,
+                                            qint64 frameIndex,
+                                            const QVariantList& measurements)
     {
         if (!hasSubscriber(QStringLiteral("measurement")))
         {
@@ -1826,7 +1738,7 @@ namespace scopeone::ui
     }
 
     // Writes one framed JSON response to a socket
-    void ScopeOneLocalApiServer::sendResponse(QLocalSocket* socket, const QJsonObject& response)
+    void LocalApiServer::sendResponse(QLocalSocket* socket, const QJsonObject& response)
     {
         QByteArray message = encodeMessage(response);
         if (message.isEmpty())
@@ -1843,9 +1755,9 @@ namespace scopeone::ui
     }
 
     // Restores request correlation before sending a deferred response
-    void ScopeOneLocalApiServer::sendRequestResponse(QLocalSocket* socket,
-                                                     QJsonObject response,
-                                                     const QJsonValue& requestId)
+    void LocalApiServer::sendRequestResponse(QLocalSocket* socket,
+                                             QJsonObject response,
+                                             const QJsonValue& requestId)
     {
         if (!requestId.isUndefined())
         {
@@ -1855,10 +1767,22 @@ namespace scopeone::ui
     }
 
     // Starts Local API operations that must not run in the socket callback
-    bool ScopeOneLocalApiServer::processAsyncRequest(const QJsonObject& request,
-                                                     const ResponseCallback& finish)
+    bool LocalApiServer::processAsyncRequest(const QJsonObject& request,
+                                             const ResponseCallback& finish)
     {
         const QString type = request.value(QStringLiteral("type")).toString().trimmed();
+        if (kViewRequests.contains(type))
+        {
+            if (m_viewRequestHandler)
+            {
+                m_viewRequestHandler(request, finish);
+            }
+            else
+            {
+                finish(errorResponse(type, QStringLiteral("This request needs the image windows of the ScopeOne app")));
+            }
+            return true;
+        }
         // Loads one frame of a recording session for onFrame, or answers with the error
         const auto requestSessionFrame =
             [this, &request, type, finish](std::function<void(const scopeone::core::ImageFrame&)> onFrame)
@@ -1900,167 +1824,6 @@ namespace scopeone::ui
                         context->deleteLater();
                     });
         };
-
-        if (type == QStringLiteral("open_image_window"))
-        {
-            const QString sessionId = request.value(QStringLiteral("sessionId")).toString().trimmed();
-            const auto session = m_scopeonecore->recordingSession(sessionId);
-            if (!session)
-            {
-                finish(errorResponse(type, QStringLiteral("Unknown session")));
-                return true;
-            }
-
-            auto* context = new QObject(this);
-            auto documentIds = std::make_shared<QStringList>();
-            auto completed = std::make_shared<bool>(false);
-            const auto respondWhenReady = [this, context, finish, type, documentIds, completed]()
-            {
-                if (*completed || documentIds->isEmpty())
-                {
-                    return;
-                }
-                for (const QString& documentId : *documentIds)
-                {
-                    const ImageDocumentInfo document = m_imageWorkspace->document(documentId);
-                    if (!document.isValid())
-                    {
-                        *completed = true;
-                        finish(errorResponse(type, QStringLiteral("Image window closed before its first frame loaded")));
-                        context->deleteLater();
-                        return;
-                    }
-                    if (!document.ready)
-                    {
-                        return;
-                    }
-                }
-                *completed = true;
-                QJsonObject response = makeResponse(type, true);
-                response.insert(QStringLiteral("documentIds"),
-                                QJsonArray::fromStringList(*documentIds));
-                response.insert(QStringLiteral("activeDocumentId"),
-                                m_imageWorkspace->activeDocumentId());
-                finish(std::move(response));
-                context->deleteLater();
-            };
-            connect(m_imageWorkspace, &ImageWorkspace::documentsChanged,
-                    context, respondWhenReady);
-            *documentIds = m_imageWorkspace->openSession(
-                session,
-                request.value(QStringLiteral("title")).toString(),
-                request.value(QStringLiteral("cameraId")).toString());
-            if (documentIds->isEmpty())
-            {
-                *completed = true;
-                delete context;
-                finish(errorResponse(type, QStringLiteral("Session has no matching image data")));
-            }
-            else
-            {
-                respondWhenReady();
-            }
-            return true;
-        }
-
-        if (type == QStringLiteral("process_image_window"))
-        {
-            const QJsonValue completeStackValue = request.value(QStringLiteral("completeStack"));
-            const ImageDocumentInfo source = m_imageWorkspace->document(
-                request.value(QStringLiteral("documentId")).toString());
-            if (!source.isValid()
-                || (!completeStackValue.isUndefined() && !completeStackValue.isBool()))
-            {
-                finish(errorResponse(type, source.isValid() ? QStringLiteral("completeStack must be a boolean")
-                                                            : QStringLiteral("Unknown image window")));
-                return true;
-            }
-
-            auto* context = new QObject(this);
-            auto operationId = std::make_shared<quint64>(0);
-            connect(m_imageWorkspace, &ImageWorkspace::documentProcessingFinished,
-                    context,
-                    [this, context, finish, type, operationId](
-                        quint64 completedId,
-                        const QString& outputDocumentId,
-                        const QString& errorMessage)
-                    {
-                        if (completedId != *operationId)
-                        {
-                            return;
-                        }
-                        const bool success = errorMessage.isEmpty() && !outputDocumentId.isEmpty();
-                        QJsonObject response = makeResponse(type, success);
-                        if (success)
-                        {
-                            response.insert(QStringLiteral("document"),
-                                            imageDocumentToJson(
-                                                m_imageWorkspace->document(outputDocumentId)));
-                        }
-                        else
-                        {
-                            response.insert(QStringLiteral("error"),
-                                            errorMessage.isEmpty()
-                                                ? QStringLiteral("Image processing failed")
-                                                : errorMessage);
-                        }
-                        finish(std::move(response));
-                        context->deleteLater();
-                    });
-            *operationId = m_imageWorkspace->processDocument(
-                source.id, completeStackValue.toBool(false));
-            if (*operationId == 0)
-            {
-                delete context;
-                finish(errorResponse(type, QStringLiteral("No image data or processing modules are available")));
-            }
-            return true;
-        }
-
-        if (type == QStringLiteral("save_image_window"))
-        {
-            const ImageDocumentInfo document = m_imageWorkspace->document(
-                request.value(QStringLiteral("documentId")).toString());
-            const QString saveError = saveRequestError(request);
-            if (!document.isValid() || !saveError.isEmpty())
-            {
-                finish(errorResponse(type, document.isValid() ? saveError : QStringLiteral("Unknown image window")));
-                return true;
-            }
-
-            scopeone::core::ScopeOneCore::RecordingSaveOptions options;
-            applySaveRequest(request, options);
-            auto* context = new QObject(this);
-            connect(m_imageWorkspace, &ImageWorkspace::documentSaveFinished,
-                    context,
-                    [context, finish, type, document](const QString& completedDocumentId,
-                                                      bool success,
-                                                      const QString& message)
-                    {
-                        if (completedDocumentId != document.id)
-                        {
-                            return;
-                        }
-                        QJsonObject response = makeResponse(type, success);
-                        response.insert(QStringLiteral("documentId"), document.id);
-                        if (success)
-                        {
-                            response.insert(QStringLiteral("message"), message);
-                        }
-                        else
-                        {
-                            response.insert(QStringLiteral("error"), message);
-                        }
-                        finish(std::move(response));
-                        context->deleteLater();
-                    });
-            if (!m_imageWorkspace->saveDocument(document.id, options))
-            {
-                delete context;
-                finish(errorResponse(type, QStringLiteral("Failed to start image window save")));
-            }
-            return true;
-        }
 
         if (type == QStringLiteral("load_config"))
         {
@@ -2206,163 +1969,6 @@ namespace scopeone::ui
                                             errorMessage.isEmpty()
                                                 ? QStringLiteral("Stage move failed")
                                                 : errorMessage);
-                        }
-                        finish(std::move(response));
-                        context->deleteLater();
-                    });
-            return true;
-        }
-
-        if (type == QStringLiteral("detect_particles"))
-        {
-            const QString layerKey = request.value(QStringLiteral("layerKey")).toString().trimmed();
-            int threshold = 0;
-            int minArea = 0;
-            int maxArea = 0;
-            int maxParticles = 1000;
-            const QJsonValue exportMaskValue = request.value(QStringLiteral("exportMask"));
-            const QJsonValue publishMaskValue = request.value(QStringLiteral("publishMask"));
-            const scopeone::core::ImageFrame frame = m_imageWorkspace->frameForLayer(layerKey);
-            if (layerKey.isEmpty()
-                || !intField(request, QStringLiteral("threshold"), threshold)
-                || !intField(request, QStringLiteral("minArea"), minArea)
-                || !intField(request, QStringLiteral("maxArea"), maxArea)
-                || (request.contains(QStringLiteral("maxParticles"))
-                    && !intField(request, QStringLiteral("maxParticles"), maxParticles))
-                || threshold < 0
-                || minArea <= 0
-                || maxArea < minArea
-                || maxParticles <= 0
-                || maxParticles > 10000
-                || (!exportMaskValue.isUndefined() && !exportMaskValue.isBool())
-                || (!publishMaskValue.isUndefined() && !publishMaskValue.isBool())
-                || !frame.isValid()
-                || (!frame.isMono8() && !frame.isMono16()))
-            {
-                finish(errorResponse(type, QStringLiteral("Invalid particle detection request")));
-                return true;
-            }
-            threshold = qMin(threshold, frame.maxValue());
-            const bool sourceWasLive = m_imageWorkspace->isLiveViewerActive();
-            const QPointer<ImageSceneModel> sourceScene = m_sceneModel;
-            const QPointer<PreviewWidget> sourcePreview = m_previewWidget;
-            const quint64 analysisId = m_scopeonecore->detectParticles(
-                frame, layerKey, threshold, minArea, maxArea, maxParticles);
-            if (analysisId == 0)
-            {
-                finish(errorResponse(type, QStringLiteral("Failed to queue particle detection")));
-                return true;
-            }
-
-            auto* context = new QObject(this);
-            connect(m_scopeonecore, &scopeone::core::ScopeOneCore::particleDetectionFinished,
-                    context,
-                    [this, context, finish, type, analysisId, threshold, minArea, maxArea,
-                     sourceWasLive, sourceScene, sourcePreview,
-                     publishMask = publishMaskValue.toBool(false),
-                     exportMask = exportMaskValue.toBool(false)](
-                        quint64 completedId,
-                        const QString& resultLayerKey,
-                        const scopeone::core::ScopeOneCore::ParticleDetectionResult& result,
-                        const QString& errorMessage)
-                    {
-                        if (completedId != analysisId)
-                        {
-                            return;
-                        }
-                        if (!errorMessage.isEmpty())
-                        {
-                            finish(errorResponse(type, errorMessage));
-                            context->deleteLater();
-                            return;
-                        }
-
-                        QJsonArray particles;
-                        for (const auto& particle : result.particles)
-                        {
-                            particles.append(particleMeasurementToJson(particle));
-                        }
-                        QJsonObject response = makeResponse(type, true);
-                        response.insert(QStringLiteral("layerKey"), resultLayerKey);
-                        response.insert(QStringLiteral("threshold"), threshold);
-                        response.insert(QStringLiteral("minArea"), minArea);
-                        response.insert(QStringLiteral("maxArea"), maxArea);
-                        response.insert(QStringLiteral("particleCount"), particles.size());
-                        response.insert(QStringLiteral("truncated"), result.truncated);
-                        response.insert(QStringLiteral("particles"), particles);
-
-                        if (publishMask)
-                        {
-                            if (!sourceWasLive)
-                            {
-                                const QString documentId = m_imageWorkspace->openFrame(
-                                    result.mask, QStringLiteral("Particle Mask"));
-                                if (documentId.isEmpty())
-                                {
-                                    response = makeResponse(type, false);
-                                    response.insert(QStringLiteral("error"),
-                                                    QStringLiteral("Failed to open particle mask"));
-                                }
-                                else
-                                {
-                                    response.insert(QStringLiteral("maskDocumentId"), documentId);
-                                }
-                            }
-                            else if (!sourceScene || !sourcePreview)
-                            {
-                                response = makeResponse(type, false);
-                                response.insert(QStringLiteral("error"),
-                                                QStringLiteral("Source viewer was closed"));
-                            }
-                            else
-                            {
-                                const QString maskLayerId = QStringLiteral("particle_mask");
-                                const auto publishedMask = m_scopeonecore->publishStaticFrame(
-                                    maskLayerId, result.mask, QStringLiteral("Particle Mask"));
-                                if (!publishedMask.isValid())
-                                {
-                                    response = makeResponse(type, false);
-                                    response.insert(QStringLiteral("error"),
-                                                    QStringLiteral("Failed to publish particle mask"));
-                                }
-                                else
-                                {
-                                    const QString maskLayerKey =
-                                        scopeone::core::ScopeOneCore::staticLayerKey(maskLayerId);
-                                    sourceScene->setLayerColormap(maskLayerKey, QStringLiteral("Magenta"));
-                                    sourceScene->setLayerOpacityPercent(maskLayerKey, 70);
-                                    sourceScene->setLayerBlending(maskLayerKey, QStringLiteral("Additive"));
-                                    QStringList visibleLayers = sourceScene->visibleLayerIds();
-                                    if (!visibleLayers.contains(resultLayerKey)) visibleLayers.append(resultLayerKey);
-                                    if (!visibleLayers.contains(maskLayerKey)) visibleLayers.append(maskLayerKey);
-                                    sourceScene->setVisibleLayers(visibleLayers);
-                                    sourcePreview->setLayerLayoutMode(PreviewWidget::LayerLayoutMode::Overlay);
-                                    response.insert(QStringLiteral("maskLayerKey"), maskLayerKey);
-                                }
-                            }
-                        }
-                        if (response.value(QStringLiteral("ok")).toBool() && exportMask)
-                        {
-                            QString exportError;
-                            scopeone::core::ImageFrame exportedMask;
-                            if (!exportFrameToSharedMemory(result.mask, exportedMask, exportError))
-                            {
-                                response = makeResponse(type, false);
-                                response.insert(QStringLiteral("error"),
-                                                exportError.isEmpty()
-                                                    ? QStringLiteral("Failed to export particle mask")
-                                                    : exportError);
-                            }
-                            else
-                            {
-                                QJsonObject mask;
-                                mask.insert(QStringLiteral("mappingName"), kFrameMappingName);
-                                mask.insert(QStringLiteral("mappingSize"),
-                                            static_cast<int>(scopeone::core::kSharedFrameHeaderSize
-                                                + scopeone::core::kSharedFrameMaxBytes));
-                                addFrameMetadata(mask, exportedMask);
-                                response.insert(QStringLiteral("mask"), mask);
-                            }
                         }
                         finish(std::move(response));
                         context->deleteLater();
@@ -2691,8 +2297,8 @@ namespace scopeone::ui
     }
 
     // Dispatch one request through the same synchronous or asynchronous path as the local socket
-    void ScopeOneLocalApiServer::dispatchRequest(const QJsonObject& request,
-                                                 ResponseCallback callback)
+    void LocalApiServer::dispatchRequest(const QJsonObject& request,
+                                         ResponseCallback callback)
     {
         const ResponseCallback finish = [this, request, callback](QJsonObject response)
         {
@@ -2718,9 +2324,9 @@ namespace scopeone::ui
     }
 
     // Adds a finished hardware or file changing request to the Core action log
-    void ScopeOneLocalApiServer::logRequest(const QString& origin,
-                                            const QJsonObject& request,
-                                            const QJsonObject& response)
+    void LocalApiServer::logRequest(const QString& origin,
+                                    const QJsonObject& request,
+                                    const QJsonObject& response)
     {
         const QString type = request.value(QStringLiteral("type")).toString().trimmed();
         // Hook replies are left out, as the session records the events they changed and a long
@@ -2742,7 +2348,7 @@ namespace scopeone::ui
     }
 
     // Dispatches one local API request object
-    QJsonObject ScopeOneLocalApiServer::processRequest(const QJsonObject& request)
+    QJsonObject LocalApiServer::processRequest(const QJsonObject& request)
     {
         const QString type = request.value(QStringLiteral("type")).toString().trimmed();
         if (type.isEmpty())
@@ -2795,40 +2401,6 @@ namespace scopeone::ui
             return response;
         }
 
-        if (type == QStringLiteral("image_windows"))
-        {
-            QJsonObject response = makeResponse(type, true);
-            response.insert(QStringLiteral("activeDocumentId"),
-                            m_imageWorkspace->activeDocumentId());
-            response.insert(QStringLiteral("documents"),
-                            imageDocumentsToJson(m_imageWorkspace->documents()));
-            return response;
-        }
-
-        if (type == QStringLiteral("activate_image_window"))
-        {
-            const QString documentId = request.value(QStringLiteral("documentId")).toString();
-            const bool ok = m_imageWorkspace->activateDocument(documentId);
-            QJsonObject response = makeResponse(type, ok);
-            if (ok)
-            {
-                response.insert(QStringLiteral("document"),
-                                imageDocumentToJson(m_imageWorkspace->document(documentId)));
-            }
-            else
-            {
-                response.insert(QStringLiteral("error"), QStringLiteral("Unknown image window"));
-            }
-            return response;
-        }
-
-        if (type == QStringLiteral("close_image_window"))
-        {
-            const bool ok = m_imageWorkspace->closeDocument(
-                request.value(QStringLiteral("documentId")).toString());
-            return ok ? makeResponse(type, true) : errorResponse(type, QStringLiteral("Unknown image window"));
-        }
-
         if (type == QStringLiteral("version"))
         {
             QJsonObject response = makeResponse(type, true);
@@ -2878,7 +2450,7 @@ namespace scopeone::ui
             response.insert(QStringLiteral("visibleLayers"),
                             QJsonArray::fromStringList(m_sceneModel->visibleLayerIds()));
             response.insert(QStringLiteral("layerLayout"),
-                            layerLayoutModeName(m_previewWidget->layerLayoutMode()));
+                            m_view.layerLayout());
             response.insert(QStringLiteral("stageMosaic"),
                             stageMosaicStatusToJson(m_scopeonecore->stageMosaicStatus()));
             response.insert(QStringLiteral("recordingProgress"),
@@ -2935,12 +2507,12 @@ namespace scopeone::ui
             QJsonObject preview;
             preview.insert(QStringLiteral("runningCameraIds"),
                            QJsonArray::fromStringList(m_scopeonecore->runningPreviewCameraIds()));
-            preview.insert(QStringLiteral("layout"), layerLayoutModeName(m_previewWidget->layerLayoutMode()));
+            preview.insert(QStringLiteral("layout"), m_view.layerLayout());
             preview.insert(QStringLiteral("visibleLayerKeys"),
                            QJsonArray::fromStringList(m_sceneModel->visibleLayerIds()));
 
             QJsonObject scene;
-            scene.insert(QStringLiteral("layers"), layersToJson(m_sceneModel, m_previewWidget));
+            scene.insert(QStringLiteral("layers"), layersToJson(m_sceneModel, m_view));
             scene.insert(QStringLiteral("markups"), markupsToJson(m_sceneModel));
 
             QJsonObject acquisition;
@@ -3072,8 +2644,8 @@ namespace scopeone::ui
         {
             QJsonObject response = makeResponse(type, true);
             response.insert(QStringLiteral("activeDocumentId"),
-                            m_imageWorkspace->activeDocumentId());
-            response.insert(QStringLiteral("layers"), layersToJson(m_sceneModel, m_previewWidget));
+                            m_view.activeDocumentId());
+            response.insert(QStringLiteral("layers"), layersToJson(m_sceneModel, m_view));
             return response;
         }
 
@@ -3083,7 +2655,7 @@ namespace scopeone::ui
             scopeone::core::ScopeOneCore::HistogramStats stats;
             QJsonObject response = makeResponse(
                 type,
-                !layerKey.isEmpty() && m_imageWorkspace->histogram(layerKey, stats));
+                !layerKey.isEmpty() && m_scopeonecore->getLayerHistogram(layerKey, stats));
             if (!response.value(QStringLiteral("ok")).toBool())
             {
                 response.insert(QStringLiteral("error"), QStringLiteral("Layer has no current frame"));
@@ -3103,7 +2675,7 @@ namespace scopeone::ui
             if (layerKey.isEmpty()
                 || !intField(request, QStringLiteral("x"), x)
                 || !intField(request, QStringLiteral("y"), y)
-                || !m_imageWorkspace->pixelValue(layerKey, QPoint(x, y), value))
+                || !m_scopeonecore->graphPixelValue(layerKey, QPoint(x, y), value))
             {
                 return errorResponse(type,
                                 QStringLiteral("Layer has no current frame or position is outside the image"));
@@ -3126,8 +2698,8 @@ namespace scopeone::ui
                 return errorResponse(type, QStringLiteral("Missing or unknown layerKey"));
             }
             const bool ok = type == QStringLiteral("auto_layer_levels")
-                                ? m_imageWorkspace->autoLayerLevels(layerKey)
-                                : m_imageWorkspace->fullLayerLevels(layerKey);
+                                ? m_scopeonecore->autoLayerLevels(layerKey)
+                                : m_scopeonecore->fullLayerLevels(layerKey);
             if (!ok)
             {
                 return errorResponse(type, QStringLiteral("Layer has no current frame"));
@@ -3136,7 +2708,7 @@ namespace scopeone::ui
             QJsonObject response = makeResponse(type, true);
             response.insert(QStringLiteral("layerKey"), layerKey);
             insertLayerDisplayFields(
-                response, layer, m_imageWorkspace->layerAutoStretchEnabled(layerKey));
+                response, layer, m_sceneModel->layerAutoStretchEnabled(layerKey));
             return response;
         }
 
@@ -3153,12 +2725,12 @@ namespace scopeone::ui
             {
                 return errorResponse(type, QStringLiteral("Missing enabled value"));
             }
-            m_imageWorkspace->setLayerAutoStretchEnabled(layerKey, enabledValue.toBool());
+            m_scopeonecore->setLayerAutoStretchEnabled(layerKey, enabledValue.toBool());
             m_sceneModel->findLayer(layerKey, layer);
             QJsonObject response = makeResponse(type, true);
             response.insert(QStringLiteral("layerKey"), layerKey);
             insertLayerDisplayFields(
-                response, layer, m_imageWorkspace->layerAutoStretchEnabled(layerKey));
+                response, layer, m_sceneModel->layerAutoStretchEnabled(layerKey));
             return response;
         }
 
@@ -3180,10 +2752,10 @@ namespace scopeone::ui
             }
 
             QVector<int> values;
-            if (!m_imageWorkspace->lineProfile(layerKey,
-                                               QPoint(x1, y1),
-                                               QPoint(x2, y2),
-                                               values))
+            if (!m_scopeonecore->getLineProfile(layerKey,
+                                                QPoint(x1, y1),
+                                                QPoint(x2, y2),
+                                                values))
             {
                 return errorResponse(type,
                                 QStringLiteral("Layer has no current frame or line is outside the image"));
@@ -3208,23 +2780,9 @@ namespace scopeone::ui
                                 QStringLiteral("overlay"),
                             }));
             response.insert(QStringLiteral("colormaps"),
-                            QJsonArray::fromStringList(m_previewWidget->supportedLayerColormaps()));
+                            QJsonArray::fromStringList(ImageSceneModel::supportedColormaps()));
             response.insert(QStringLiteral("blendingModes"),
-                            QJsonArray::fromStringList(m_previewWidget->supportedLayerBlendingModes()));
-            return response;
-        }
-
-        if (type == QStringLiteral("set_layer_layout"))
-        {
-            PreviewWidget::LayerLayoutMode mode = PreviewWidget::LayerLayoutMode::SideBySide;
-            if (!layerLayoutModeFromName(request.value(QStringLiteral("layout")).toString(), mode))
-            {
-                return errorResponse(type, QStringLiteral("Unknown layer layout"));
-            }
-
-            m_previewWidget->setLayerLayoutMode(mode);
-            QJsonObject response = makeResponse(type, true);
-            response.insert(QStringLiteral("layout"), layerLayoutModeName(m_previewWidget->layerLayoutMode()));
+                            QJsonArray::fromStringList(ImageSceneModel::supportedBlendingModes()));
             return response;
         }
 
@@ -3368,14 +2926,14 @@ namespace scopeone::ui
 
             if (hasColormap)
             {
-                if (!m_previewWidget->supportedLayerColormaps().contains(colormap, Qt::CaseInsensitive))
+                if (!ImageSceneModel::supportedColormaps().contains(colormap, Qt::CaseInsensitive))
                 {
                     return errorResponse(type, QStringLiteral("Unsupported colormap"));
                 }
             }
             if (hasBlending)
             {
-                if (!m_previewWidget->supportedLayerBlendingModes().contains(blending, Qt::CaseInsensitive))
+                if (!ImageSceneModel::supportedBlendingModes().contains(blending, Qt::CaseInsensitive))
                 {
                     return errorResponse(type, QStringLiteral("Unsupported blending mode"));
                 }
@@ -3412,7 +2970,7 @@ namespace scopeone::ui
             }
             if (hasLevels)
             {
-                m_imageWorkspace->setLayerAutoStretchEnabled(layerKey, false);
+                m_scopeonecore->setLayerAutoStretchEnabled(layerKey, false);
                 m_sceneModel->setLayerDisplayLevels(layerKey, minLevel, maxLevel, maxPossible);
             }
 
@@ -3420,7 +2978,7 @@ namespace scopeone::ui
             QJsonObject response = makeResponse(type, true);
             response.insert(QStringLiteral("layerKey"), layerKey);
             insertLayerDisplayFields(
-                response, layer, m_imageWorkspace->layerAutoStretchEnabled(layerKey));
+                response, layer, m_sceneModel->layerAutoStretchEnabled(layerKey));
             return response;
         }
 
@@ -3579,33 +3137,6 @@ namespace scopeone::ui
             source.readingProperty = request.value(QStringLiteral("readingProperty")).toString();
             QString errorMessage;
             if (!m_scopeonecore->setLightSource(source, &errorMessage)) return errorResponse(type, errorMessage);
-            return makeResponse(type, true);
-        }
-
-        if (type == QStringLiteral("remove_static_layer"))
-        {
-            const QString layerKey = request.value(QStringLiteral("layerKey")).toString().trimmed();
-            const QString sourceId = scopeone::core::ScopeOneCore::sourceIdFromLayerKey(layerKey).trimmed();
-            if (!m_imageWorkspace->isLiveViewerActive()
-                || !scopeone::core::ScopeOneCore::isStaticLayerKey(layerKey)
-                || sourceId.isEmpty()
-                || !m_previewWidget->availableLayerKeys().contains(layerKey))
-            {
-                return errorResponse(type, QStringLiteral("Missing or unknown static layerKey"));
-            }
-
-            m_scopeonecore->removeStaticFrame(sourceId);
-            return makeResponse(type, true);
-        }
-
-        if (type == QStringLiteral("clear_static_layers"))
-        {
-            if (!m_imageWorkspace->isLiveViewerActive())
-            {
-                return errorResponse(type,
-                                QStringLiteral("Static preview layers belong to the live viewer"));
-            }
-            m_scopeonecore->clearStaticFrames();
             return makeResponse(type, true);
         }
 
@@ -3914,6 +3445,29 @@ namespace scopeone::ui
         if (type == QStringLiteral("read_exposure"))
         {
             const QString camera = request.value(QStringLiteral("camera")).toString(QStringLiteral("All"));
+            // All failed as soon as the cameras had different exposures, so it answers each camera,
+            // and exposureMs only when they agree
+            if (camera.compare(QStringLiteral("All"), Qt::CaseInsensitive) == 0)
+            {
+                QJsonObject exposures;
+                for (const QString& cameraId : m_scopeonecore->cameraIds())
+                {
+                    double exposureMs = 0.0;
+                    if (!m_scopeonecore->readExposure(cameraId, exposureMs))
+                    {
+                        return errorResponse(type, QStringLiteral("Failed to read the exposure of %1").arg(cameraId));
+                    }
+                    exposures.insert(cameraId, exposureMs);
+                }
+                QJsonObject response = makeResponse(type, true);
+                response.insert(QStringLiteral("cameras"), exposures);
+                double exposureMs = 0.0;
+                if (m_scopeonecore->readExposure(camera, exposureMs))
+                {
+                    response.insert(QStringLiteral("exposureMs"), exposureMs);
+                }
+                return response;
+            }
             double exposureMs = 0.0;
             QJsonObject response = makeResponse(type, m_scopeonecore->readExposure(camera, exposureMs));
             if (response.value(QStringLiteral("ok")).toBool())
@@ -4556,9 +4110,7 @@ namespace scopeone::ui
                                                 : QStringLiteral("Missing layerKey"));
             }
 
-            const scopeone::core::ImageFrame frame = rawFrameRequest
-                                                         ? m_scopeonecore->graphFrame(layerKey)
-                                                         : m_imageWorkspace->frameForLayer(layerKey);
+            const scopeone::core::ImageFrame frame = m_scopeonecore->graphFrame(layerKey);
             if (!frame.isValid())
             {
                 return errorResponse(type,
@@ -4636,8 +4188,67 @@ namespace scopeone::ui
         return errorResponse(type, QStringLiteral("Unknown request type"));
     }
 
+    void LocalApiServer::setViewRequestHandler(RequestHandler handler)
+    {
+        m_viewRequestHandler = std::move(handler);
+    }
+
+    void LocalApiServer::setView(View view)
+    {
+        m_view = std::move(view);
+    }
+
+    // Exports one frame and adds the mapping and the frame metadata to the response
+    bool LocalApiServer::exportFrame(const scopeone::core::ImageFrame& frame,
+                                     QJsonObject& response,
+                                     QString& errorMessage)
+    {
+        scopeone::core::ImageFrame exportedFrame;
+        if (!exportFrameToSharedMemory(frame, exportedFrame, errorMessage))
+        {
+            return false;
+        }
+        response.insert(QStringLiteral("mappingName"), kFrameMappingName);
+        response.insert(QStringLiteral("mappingSize"),
+                        static_cast<int>(scopeone::core::kSharedFrameHeaderSize
+                            + scopeone::core::kSharedFrameMaxBytes));
+        addFrameMetadata(response, exportedFrame);
+        return true;
+    }
+
+    // Reads one required integer field
+    bool LocalApiServer::intField(const QJsonObject& object, const QString& key, int& value)
+    {
+        const QJsonValue field = object.value(key);
+        if (!field.isDouble())
+        {
+            return false;
+        }
+        const double number = field.toDouble();
+        if (!std::isfinite(number)
+            || std::trunc(number) != number
+            || number < static_cast<double>((std::numeric_limits<int>::min)())
+            || number > static_cast<double>((std::numeric_limits<int>::max)()))
+        {
+            return false;
+        }
+        value = static_cast<int>(number);
+        return true;
+    }
+
+    QString LocalApiServer::saveOptionsFromRequest(const QJsonObject& request,
+                                                   ScopeOneCore::RecordingSaveOptions& options)
+    {
+        const QString error = saveRequestError(request);
+        if (error.isEmpty())
+        {
+            applySaveRequest(request, options);
+        }
+        return error;
+    }
+
     // Returns the shared document or initializes a new draft
-    scopeone::core::ExperimentDocument ScopeOneLocalApiServer::createExperimentDocument()
+    scopeone::core::ExperimentDocument LocalApiServer::createExperimentDocument()
     {
         const scopeone::core::ExperimentDocument currentDocument = m_sceneModel->document();
         if (scopeone::core::validateExperimentDocument(currentDocument)
@@ -4661,7 +4272,7 @@ namespace scopeone::ui
     }
 
     // Builds one experiment status response from retained run state
-    QJsonObject ScopeOneLocalApiServer::experimentStatusResponse(
+    QJsonObject LocalApiServer::experimentStatusResponse(
         const QString& type,
         const QString& experimentId) const
     {
@@ -4706,7 +4317,7 @@ namespace scopeone::ui
     }
 
     // Exports one captured frame to the shared frame mapping
-    bool ScopeOneLocalApiServer::exportFrameToSharedMemory(
+    bool LocalApiServer::exportFrameToSharedMemory(
         const scopeone::core::ImageFrame& frame,
         scopeone::core::ImageFrame& exportedFrame,
         QString& errorMessage)
@@ -4746,9 +4357,9 @@ namespace scopeone::ui
     }
 
     // Imports the current shared frame mapping as an ImageFrame
-    bool ScopeOneLocalApiServer::importFrameFromSharedMemory(const QString& cameraId,
-                                                             scopeone::core::ImageFrame& frame,
-                                                             QString& errorMessage)
+    bool LocalApiServer::importFrameFromSharedMemory(const QString& cameraId,
+                                                     scopeone::core::ImageFrame& frame,
+                                                     QString& errorMessage)
     {
 #if defined(_WIN32)
         if (!m_frameMappingHandle || !m_frameMappingView)
@@ -4795,4 +4406,4 @@ namespace scopeone::ui
         m_frameMappingCameraId = frame.cameraId.trimmed();
         return true;
     }
-} // namespace scopeone::ui
+} // namespace scopeone::core

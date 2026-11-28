@@ -30,6 +30,7 @@ namespace scopeone::ui
 namespace scopeone::core
 {
     class ImageSceneModel;
+    class LocalApiServer;
     class ScopeOneCore;
 }
 
@@ -45,7 +46,6 @@ namespace scopeone::ui
     class ConsoleWidget;
     class DeviceControlWidget;
     class RecordingWidget;
-    class ScopeOneLocalApiServer;
     class MainWindow : public QMainWindow, public ToolContext
     {
         Q_OBJECT
@@ -72,6 +72,11 @@ namespace scopeone::ui
         void setupSignalWiring();
         void setupStatusBar();
         void setupTools();
+        // Starts the Local API, which reads the view of this window and sends the requests
+        // that need the image windows to answerViewRequest
+        void setupLocalApi();
+        void answerViewRequest(const QJsonObject& request,
+                               const std::function<void(QJsonObject)>& finish);
 
         void setupMenuBar();
         void setupDeviceControl();
@@ -147,7 +152,7 @@ namespace scopeone::ui
         scopeone::core::ImageSceneModel* m_imageSceneModel{nullptr};
         PreviewWidget* m_previewWidget{nullptr};
         ConsoleWidget* m_consoleWidget{nullptr};
-        ScopeOneLocalApiServer* m_localApiServer{nullptr};
+        scopeone::core::LocalApiServer* m_localApiServer{nullptr};
 
         QDockWidget* m_propertyDockWidget{nullptr};
         QDockWidget* m_configPresetDockWidget{nullptr};

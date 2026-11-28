@@ -22,7 +22,7 @@
 #include "RecordingWidget.h"
 #include "SettingsDialog.h"
 #include "DriversDialog.h"
-#include "ScopeOneLocalApiServer.h"
+#include "scopeone/LocalApiServer.h"
 
 #include <QAction>
 #include <QVBoxLayout>
@@ -196,8 +196,7 @@ namespace scopeone::ui
         setupUI();
         m_imageWorkspace->setLiveViewer(m_previewWidget);
         setupSignalWiring();
-        m_localApiServer = new ScopeOneLocalApiServer(
-            m_scopeonecore, m_previewWidget, m_imageWorkspace, this);
+        setupLocalApi();
         m_consoleWidget->setApiDispatcher(
             [this](const QJsonObject& request,
                    std::function<void(const QJsonObject&)> callback)
