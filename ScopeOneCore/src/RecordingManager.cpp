@@ -1383,7 +1383,7 @@ namespace scopeone::core::internal
                                                                              channel.preset);
         }
 
-        const bool usesMda = planNeedsMdaEvents(plan);
+        const bool usesMda = planNeedsMdaEvents(plan, static_cast<bool>(m_mdaHook));
         // A single camera without MDA events records preview frames at the requested interval
         const bool streamsMda = plan.cameraIds.size() == 1 && !usesMda;
         if (m_mdaState.manager && m_mdaState.manager->isRunning())

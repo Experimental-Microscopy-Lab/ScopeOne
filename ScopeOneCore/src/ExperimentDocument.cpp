@@ -3924,10 +3924,11 @@ namespace scopeone::core
         return shape;
     }
 
-    bool planNeedsMdaEvents(const ExperimentPlan& plan)
+    bool planNeedsMdaEvents(const ExperimentPlan& plan, bool hooked)
     {
+        // A series timed by mdaIntervalMs alone streamed preview frames, so its hooks never ran
         return !plan.positions.empty() || !plan.zPositions.empty() || !plan.channels.empty()
-            || !plan.timeIntervalsMs.empty();
+            || !plan.timeIntervalsMs.empty() || (hooked && plan.mdaIntervalMs > 0.0);
     }
 
     quint64 omePlaneIndex(const ExperimentPlan& plan, const AcquisitionEvent& event)

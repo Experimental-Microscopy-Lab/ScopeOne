@@ -4029,7 +4029,7 @@ namespace scopeone::core
     bool ScopeOneCore::checkPlanLimits(const ExperimentPlan& plan, QString* errorMessage) const
     {
         // A plan without events streams preview frames and sets no hardware
-        return !planNeedsMdaEvents(plan) || m_managers->hardwareRuntime->checkPlanLimits(plan, errorMessage);
+        return !planNeedsMdaEvents(plan, !hooks().isEmpty()) || m_managers->hardwareRuntime->checkPlanLimits(plan, errorMessage);
     }
 
     bool ScopeOneCore::reloadRoles(QString* errorMessage)
@@ -5777,7 +5777,7 @@ namespace scopeone::core
             return false;
         }
 
-        const bool useMda = planNeedsMdaEvents(planSnapshot);
+        const bool useMda = planNeedsMdaEvents(planSnapshot, !hooks().isEmpty());
         QStringList suspendedPreviewIds;
         if (useMda)
         {
@@ -5968,7 +5968,7 @@ namespace scopeone::core
         }
 
         QStringList startedPreviewCameraIds;
-        const bool useMda = planNeedsMdaEvents(document.plan);
+        const bool useMda = planNeedsMdaEvents(document.plan, !hooks().isEmpty());
         if (!useMda)
         {
             const QStringList runningCameraIds = runningPreviewCameraIds();

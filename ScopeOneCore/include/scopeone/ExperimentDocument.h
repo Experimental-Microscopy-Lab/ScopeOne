@@ -391,8 +391,9 @@ namespace scopeone::core
     SCOPEONE_CORE_EXPORT StackShape stackShapeOf(const ExperimentPlan& plan, int planeCount);
 
     // Whether the plan needs an event for every image rather than a stream of preview frames.
-    // Anything that sets up the hardware between images needs an event for every image.
-    SCOPEONE_CORE_EXPORT bool planNeedsMdaEvents(const ExperimentPlan& plan);
+    // Anything that sets up the hardware between images needs an event for every image, and so
+    // does a timed series while hooks are set, as hooks run only at events.
+    SCOPEONE_CORE_EXPORT bool planNeedsMdaEvents(const ExperimentPlan& plan, bool hooked);
 
     // Position of an event among the planes of one OME image, counting from zero
     SCOPEONE_CORE_EXPORT quint64 omePlaneIndex(const ExperimentPlan& plan, const AcquisitionEvent& event);

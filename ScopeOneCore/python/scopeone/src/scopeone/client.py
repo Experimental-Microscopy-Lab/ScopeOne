@@ -911,13 +911,17 @@ class ScopeOne:
             }
         )
 
-    def read_exposure(self, camera: str = "All") -> float:
+    def read_exposure(self, camera: str = "All") -> float | dict[str, float]:
+        """Exposure in milliseconds. For "All", the common exposure, or one per camera
+        when they differ."""
         response = self._request(
             {
                 "type": "read_exposure",
                 "camera": camera,
             }
         )
+        if "exposureMs" not in response:
+            return {camera_id: float(value) for camera_id, value in response["cameras"].items()}
         return float(response["exposureMs"])
 
     def set_exposure(self, exposure_ms: float, camera: str = "All") -> float | None:

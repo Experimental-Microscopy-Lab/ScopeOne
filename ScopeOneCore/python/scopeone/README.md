@@ -531,7 +531,7 @@ and the [action log](#action-log) instead, which say the same in fields.
 - `device_properties`: fields `device`, `fromCache`; response `properties`.
 - `get_property`: fields `device`, `property`, `fromCache`; response `value`.
 - `set_property`: fields `device`, `property`, `value`.
-- `read_exposure`: optional field `camera`; response `exposureMs`.
+- `read_exposure`: optional field `camera`; response `exposureMs`. For `All` the response also has `cameras`, the exposure of each camera, and `exposureMs` only when they are equal.
 - `set_exposure`: fields `exposureMs`, optional field `camera`; response may include the read-back `exposureMs`.
 - `get_roi`: fields `camera`; response `x`, `y`, `width`, `height`.
 - `set_roi`: fields `camera`, `x`, `y`, `width`, `height`; response may include read-back ROI geometry.
