@@ -51,7 +51,9 @@ namespace scopeone::ui
         Q_OBJECT
 
     public:
-        explicit MainWindow(scopeone::core::ScopeOneCore* core, QWidget* parent = nullptr);
+        MainWindow(scopeone::core::ScopeOneCore* core,
+                   scopeone::core::LocalApiServer* localApiServer,
+                   QWidget* parent = nullptr);
         ~MainWindow() override = default;
 
         scopeone::core::ScopeOneCore& core() const override;
@@ -72,12 +74,6 @@ namespace scopeone::ui
         void setupSignalWiring();
         void setupStatusBar();
         void setupTools();
-        // Starts the Local API, which reads the view of this window and sends the requests
-        // that need the image windows to answerViewRequest
-        void setupLocalApi();
-        void answerViewRequest(const QJsonObject& request,
-                               const std::function<void(QJsonObject)>& finish);
-
         void setupMenuBar();
         void setupDeviceControl();
         void setupInspect();

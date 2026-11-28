@@ -2,6 +2,7 @@
 #include "scopeone/SharedFrame.h"
 
 #include "scopeone/ImageSceneModel.h"
+#include "scopeone/ImageWorkspace.h"
 #include "scopeone/Log.h"
 #include "scopeone/ScopeOneCore.h"
 
@@ -71,13 +72,6 @@ namespace scopeone::core
             QStringLiteral("cancel_experiment"), QStringLiteral("record"),
             QStringLiteral("start_stage_mosaic"), QStringLiteral("cancel_stage_mosaic"),
             QStringLiteral("set_triggers"), QStringLiteral("set_hooks"), QStringLiteral("hook_reply")
-        };
-        // The requests that need the image windows of the app, which its view request handler answers
-        const QStringList kViewRequests{
-            QStringLiteral("image_windows"), QStringLiteral("open_image_window"),
-            QStringLiteral("activate_image_window"), QStringLiteral("close_image_window"),
-            QStringLiteral("process_image_window"), QStringLiteral("save_image_window"),
-            QStringLiteral("detect_particles")
         };
         const QStringList kFilesystemMutationOperations{
             QStringLiteral("save_experiment"), QStringLiteral("start_experiment"),
@@ -174,6 +168,38 @@ namespace scopeone::core
             QJsonObject response = makeResponse(type, false);
             response.insert(QStringLiteral("error"), message);
             return response;
+        }
+
+        // Converts one image window to local API JSON
+        QJsonObject imageDocumentToJson(const ImageDocumentInfo& document)
+        {
+            QJsonObject object;
+            object.insert(QStringLiteral("documentId"), document.id);
+            object.insert(QStringLiteral("title"), document.title);
+            object.insert(QStringLiteral("sessionId"), document.sessionId);
+            object.insert(QStringLiteral("cameraId"), document.cameraId);
+            object.insert(QStringLiteral("frameIndex"), document.frameIndex);
+            object.insert(QStringLiteral("frameCount"), document.frameCount);
+            object.insert(QStringLiteral("ready"), document.ready);
+            object.insert(QStringLiteral("active"), document.active);
+            return object;
+        }
+
+        QJsonObject particleMeasurementToJson(const ScopeOneCore::ParticleMeasurement& particle)
+        {
+            QJsonObject bounds;
+            bounds.insert(QStringLiteral("x"), particle.bounds.x());
+            bounds.insert(QStringLiteral("y"), particle.bounds.y());
+            bounds.insert(QStringLiteral("width"), particle.bounds.width());
+            bounds.insert(QStringLiteral("height"), particle.bounds.height());
+            QJsonObject centroid;
+            centroid.insert(QStringLiteral("x"), particle.centroid.x());
+            centroid.insert(QStringLiteral("y"), particle.centroid.y());
+            QJsonObject object;
+            object.insert(QStringLiteral("area"), particle.area);
+            object.insert(QStringLiteral("bounds"), bounds);
+            object.insert(QStringLiteral("centroid"), centroid);
+            return object;
         }
 
         // Converts one markup to local API JSON
@@ -1769,18 +1795,6 @@ namespace scopeone::core
                                              const ResponseCallback& finish)
     {
         const QString type = request.value(QStringLiteral("type")).toString().trimmed();
-        if (kViewRequests.contains(type))
-        {
-            if (m_viewRequestHandler)
-            {
-                m_viewRequestHandler(request, finish);
-            }
-            else
-            {
-                finish(errorResponse(type, QStringLiteral("This request needs the image windows of the ScopeOne app")));
-            }
-            return true;
-        }
         // Loads one frame of a recording session for onFrame, or answers with the error
         const auto requestSessionFrame =
             [this, &request, type, finish](std::function<void(const scopeone::core::ImageFrame&)> onFrame)
@@ -2291,6 +2305,293 @@ namespace scopeone::core
             return true;
         }
 
+        if (type == QStringLiteral("open_image_window"))
+        {
+            const auto session = m_scopeonecore->recordingSession(
+                request.value(QStringLiteral("sessionId")).toString().trimmed());
+            if (!session)
+            {
+                finish(errorResponse(type, QStringLiteral("Unknown session")));
+                return true;
+            }
+
+            ImageWorkspace* workspace = m_scopeonecore->imageWorkspace();
+            auto* context = new QObject(this);
+            auto documentIds = std::make_shared<QStringList>();
+            auto completed = std::make_shared<bool>(false);
+            // Answers once every opened window shows its first frame
+            const auto respondWhenReady = [workspace, context, finish, type, documentIds, completed]()
+            {
+                if (*completed || documentIds->isEmpty())
+                {
+                    return;
+                }
+                for (const QString& documentId : *documentIds)
+                {
+                    const ImageDocumentInfo document = workspace->document(documentId);
+                    if (!document.isValid())
+                    {
+                        *completed = true;
+                        finish(errorResponse(type, QStringLiteral("Image window closed before its first frame loaded")));
+                        context->deleteLater();
+                        return;
+                    }
+                    if (!document.ready)
+                    {
+                        return;
+                    }
+                }
+                *completed = true;
+                QJsonObject response = makeResponse(type, true);
+                response.insert(QStringLiteral("documentIds"), QJsonArray::fromStringList(*documentIds));
+                response.insert(QStringLiteral("activeDocumentId"), workspace->activeDocumentId());
+                finish(std::move(response));
+                context->deleteLater();
+            };
+            connect(workspace, &ImageWorkspace::documentsChanged, context, respondWhenReady);
+            *documentIds = workspace->openSession(
+                session,
+                request.value(QStringLiteral("title")).toString(),
+                request.value(QStringLiteral("cameraId")).toString());
+            if (documentIds->isEmpty())
+            {
+                *completed = true;
+                delete context;
+                finish(errorResponse(type, QStringLiteral("Session has no matching image data")));
+            }
+            else
+            {
+                respondWhenReady();
+            }
+            return true;
+        }
+
+        if (type == QStringLiteral("process_image_window"))
+        {
+            ImageWorkspace* workspace = m_scopeonecore->imageWorkspace();
+            const QJsonValue completeStackValue = request.value(QStringLiteral("completeStack"));
+            const ImageDocumentInfo source = workspace->document(
+                request.value(QStringLiteral("documentId")).toString());
+            if (!source.isValid()
+                || (!completeStackValue.isUndefined() && !completeStackValue.isBool()))
+            {
+                finish(errorResponse(type, source.isValid() ? QStringLiteral("completeStack must be a boolean")
+                                                            : QStringLiteral("Unknown image window")));
+                return true;
+            }
+
+            auto* context = new QObject(this);
+            auto operationId = std::make_shared<quint64>(0);
+            connect(workspace, &ImageWorkspace::documentProcessingFinished,
+                    context,
+                    [workspace, context, finish, type, operationId](
+                        quint64 completedId,
+                        const QString& outputDocumentId,
+                        const QString& errorMessage)
+                    {
+                        if (completedId != *operationId)
+                        {
+                            return;
+                        }
+                        const bool success = errorMessage.isEmpty() && !outputDocumentId.isEmpty();
+                        QJsonObject response = makeResponse(type, success);
+                        if (success)
+                        {
+                            response.insert(QStringLiteral("document"),
+                                            imageDocumentToJson(workspace->document(outputDocumentId)));
+                        }
+                        else
+                        {
+                            response.insert(QStringLiteral("error"),
+                                            errorMessage.isEmpty()
+                                                ? QStringLiteral("Image processing failed")
+                                                : errorMessage);
+                        }
+                        finish(std::move(response));
+                        context->deleteLater();
+                    });
+            *operationId = workspace->processDocument(source.id, completeStackValue.toBool(false));
+            if (*operationId == 0)
+            {
+                delete context;
+                finish(errorResponse(type, QStringLiteral("No image data or processing modules are available")));
+            }
+            return true;
+        }
+
+        if (type == QStringLiteral("save_image_window"))
+        {
+            ImageWorkspace* workspace = m_scopeonecore->imageWorkspace();
+            const ImageDocumentInfo document = workspace->document(
+                request.value(QStringLiteral("documentId")).toString());
+            const QString saveError = saveRequestError(request);
+            if (!document.isValid() || !saveError.isEmpty())
+            {
+                finish(errorResponse(type, document.isValid() ? saveError : QStringLiteral("Unknown image window")));
+                return true;
+            }
+            ScopeOneCore::RecordingSaveOptions options;
+            applySaveRequest(request, options);
+
+            auto* context = new QObject(this);
+            connect(workspace, &ImageWorkspace::documentSaveFinished,
+                    context,
+                    [context, finish, type, documentId = document.id](const QString& completedDocumentId,
+                                                                      bool success,
+                                                                      const QString& message)
+                    {
+                        if (completedDocumentId != documentId)
+                        {
+                            return;
+                        }
+                        QJsonObject response = makeResponse(type, success);
+                        response.insert(QStringLiteral("documentId"), documentId);
+                        response.insert(success ? QStringLiteral("message") : QStringLiteral("error"), message);
+                        finish(std::move(response));
+                        context->deleteLater();
+                    });
+            if (!workspace->saveDocument(document.id, options))
+            {
+                delete context;
+                finish(errorResponse(type, QStringLiteral("Failed to start image window save")));
+            }
+            return true;
+        }
+
+        if (type == QStringLiteral("detect_particles"))
+        {
+            const QString layerKey = request.value(QStringLiteral("layerKey")).toString().trimmed();
+            int threshold = 0;
+            int minArea = 0;
+            int maxArea = 0;
+            int maxParticles = 1000;
+            const QJsonValue exportMaskValue = request.value(QStringLiteral("exportMask"));
+            const QJsonValue publishMaskValue = request.value(QStringLiteral("publishMask"));
+            const scopeone::core::ImageFrame frame = m_scopeonecore->graphFrame(layerKey);
+            if (layerKey.isEmpty()
+                || !intField(request, QStringLiteral("threshold"), threshold)
+                || !intField(request, QStringLiteral("minArea"), minArea)
+                || !intField(request, QStringLiteral("maxArea"), maxArea)
+                || (request.contains(QStringLiteral("maxParticles"))
+                    && !intField(request, QStringLiteral("maxParticles"), maxParticles))
+                || threshold < 0
+                || minArea <= 0
+                || maxArea < minArea
+                || maxParticles <= 0
+                || maxParticles > 10000
+                || (!exportMaskValue.isUndefined() && !exportMaskValue.isBool())
+                || (!publishMaskValue.isUndefined() && !publishMaskValue.isBool())
+                || !frame.isValid()
+                || (!frame.isMono8() && !frame.isMono16()))
+            {
+                finish(errorResponse(type, QStringLiteral("Invalid particle detection request")));
+                return true;
+            }
+            threshold = qMin(threshold, frame.maxValue());
+            // The mask of a window layer opens as a new window, the mask of any other layer is
+            // drawn over it as a static layer
+            const bool sourceIsWindow = m_scopeonecore->imageWorkspace()->documentForLayer(layerKey).isValid();
+            const quint64 analysisId = m_scopeonecore->detectParticles(
+                frame, layerKey, threshold, minArea, maxArea, maxParticles);
+            if (analysisId == 0)
+            {
+                finish(errorResponse(type, QStringLiteral("Failed to queue particle detection")));
+                return true;
+            }
+
+            auto* context = new QObject(this);
+            connect(m_scopeonecore, &scopeone::core::ScopeOneCore::particleDetectionFinished,
+                    context,
+                    [this, context, finish, type, analysisId, threshold, minArea, maxArea, sourceIsWindow,
+                     publishMask = publishMaskValue.toBool(false),
+                     exportMask = exportMaskValue.toBool(false)](
+                        quint64 completedId,
+                        const QString& resultLayerKey,
+                        const scopeone::core::ScopeOneCore::ParticleDetectionResult& result,
+                        const QString& errorMessage)
+                    {
+                        if (completedId != analysisId)
+                        {
+                            return;
+                        }
+                        context->deleteLater();
+                        if (!errorMessage.isEmpty())
+                        {
+                            finish(errorResponse(type, errorMessage));
+                            return;
+                        }
+
+                        QJsonArray particles;
+                        for (const auto& particle : result.particles)
+                        {
+                            particles.append(particleMeasurementToJson(particle));
+                        }
+                        QJsonObject response = makeResponse(type, true);
+                        response.insert(QStringLiteral("layerKey"), resultLayerKey);
+                        response.insert(QStringLiteral("threshold"), threshold);
+                        response.insert(QStringLiteral("minArea"), minArea);
+                        response.insert(QStringLiteral("maxArea"), maxArea);
+                        response.insert(QStringLiteral("particleCount"), particles.size());
+                        response.insert(QStringLiteral("truncated"), result.truncated);
+                        response.insert(QStringLiteral("particles"), particles);
+
+                        if (publishMask && sourceIsWindow)
+                        {
+                            const QString documentId = m_scopeonecore->imageWorkspace()->openFrame(
+                                result.mask, QStringLiteral("Particle Mask"));
+                            if (documentId.isEmpty())
+                            {
+                                finish(errorResponse(type, QStringLiteral("Failed to open particle mask")));
+                                return;
+                            }
+                            response.insert(QStringLiteral("maskDocumentId"), documentId);
+                        }
+                        else if (publishMask)
+                        {
+                            const QString maskLayerId = QStringLiteral("particle_mask");
+                            if (!m_scopeonecore->publishStaticFrame(
+                                    maskLayerId, result.mask, QStringLiteral("Particle Mask")).isValid())
+                            {
+                                finish(errorResponse(type, QStringLiteral("Failed to publish particle mask")));
+                                return;
+                            }
+                            const QString maskLayerKey = ScopeOneCore::staticLayerKey(maskLayerId);
+                            m_sceneModel->setLayerColormap(maskLayerKey, QStringLiteral("Magenta"));
+                            m_sceneModel->setLayerOpacityPercent(maskLayerKey, 70);
+                            m_sceneModel->setLayerBlending(maskLayerKey, QStringLiteral("Additive"));
+                            QStringList visibleLayers = m_sceneModel->visibleLayerIds();
+                            // A live overlay over an active window mixed in the window's layer and left
+                            // the window marked active, so the viewer leaves the window first
+                            const ImageDocumentInfo activeDocument = m_scopeonecore->imageWorkspace()->document();
+                            if (activeDocument.isValid())
+                            {
+                                visibleLayers.removeAll(activeDocument.layerKey);
+                                m_scopeonecore->imageWorkspace()->setActiveDocument({});
+                            }
+                            if (!visibleLayers.contains(resultLayerKey)) visibleLayers.append(resultLayerKey);
+                            if (!visibleLayers.contains(maskLayerKey)) visibleLayers.append(maskLayerKey);
+                            m_sceneModel->setVisibleLayers(visibleLayers);
+                            m_sceneModel->setLayerLayout(ImageSceneModel::LayerLayout::Overlay);
+                            response.insert(QStringLiteral("maskLayerKey"), maskLayerKey);
+                        }
+                        if (exportMask)
+                        {
+                            QString exportError;
+                            QJsonObject mask;
+                            if (!exportFrame(result.mask, mask, exportError))
+                            {
+                                finish(errorResponse(type, exportError.isEmpty()
+                                                               ? QStringLiteral("Failed to export particle mask")
+                                                               : exportError));
+                                return;
+                            }
+                            response.insert(QStringLiteral("mask"), mask);
+                        }
+                        finish(std::move(response));
+                    });
+            return true;
+        }
+
         return false;
     }
 
@@ -2638,11 +2939,45 @@ namespace scopeone::core
                       : errorResponse(type, error.isEmpty() ? QStringLiteral("Failed to stop preview") : error);
         }
 
+        if (type == QStringLiteral("image_windows"))
+        {
+            ImageWorkspace* workspace = m_scopeonecore->imageWorkspace();
+            QJsonArray documents;
+            for (const ImageDocumentInfo& document : workspace->documents())
+            {
+                documents.append(imageDocumentToJson(document));
+            }
+            QJsonObject response = makeResponse(type, true);
+            response.insert(QStringLiteral("activeDocumentId"), workspace->activeDocumentId());
+            response.insert(QStringLiteral("documents"), documents);
+            return response;
+        }
+
+        if (type == QStringLiteral("activate_image_window"))
+        {
+            const QString documentId = request.value(QStringLiteral("documentId")).toString();
+            ImageWorkspace* workspace = m_scopeonecore->imageWorkspace();
+            if (!workspace->activateDocument(documentId))
+            {
+                return errorResponse(type, QStringLiteral("Unknown image window"));
+            }
+            QJsonObject response = makeResponse(type, true);
+            response.insert(QStringLiteral("document"), imageDocumentToJson(workspace->document(documentId)));
+            return response;
+        }
+
+        if (type == QStringLiteral("close_image_window"))
+        {
+            const bool ok = m_scopeonecore->imageWorkspace()->closeDocument(
+                request.value(QStringLiteral("documentId")).toString());
+            return ok ? makeResponse(type, true) : errorResponse(type, QStringLiteral("Unknown image window"));
+        }
+
         if (type == QStringLiteral("list_layers"))
         {
             QJsonObject response = makeResponse(type, true);
             response.insert(QStringLiteral("activeDocumentId"),
-                            m_view.activeDocumentId());
+                            m_scopeonecore->imageWorkspace()->activeDocumentId());
             response.insert(QStringLiteral("layers"), layersToJson(m_scopeonecore, m_sceneModel));
             return response;
         }
@@ -4225,16 +4560,6 @@ namespace scopeone::core
         return errorResponse(type, QStringLiteral("Unknown request type"));
     }
 
-    void LocalApiServer::setViewRequestHandler(RequestHandler handler)
-    {
-        m_viewRequestHandler = std::move(handler);
-    }
-
-    void LocalApiServer::setView(View view)
-    {
-        m_view = std::move(view);
-    }
-
     // Exports one frame and adds the mapping and the frame metadata to the response
     bool LocalApiServer::exportFrame(const scopeone::core::ImageFrame& frame,
                                      QJsonObject& response,
@@ -4271,17 +4596,6 @@ namespace scopeone::core
         }
         value = static_cast<int>(number);
         return true;
-    }
-
-    QString LocalApiServer::saveOptionsFromRequest(const QJsonObject& request,
-                                                   ScopeOneCore::RecordingSaveOptions& options)
-    {
-        const QString error = saveRequestError(request);
-        if (error.isEmpty())
-        {
-            applySaveRequest(request, options);
-        }
-        return error;
     }
 
     // Returns the shared document or initializes a new draft

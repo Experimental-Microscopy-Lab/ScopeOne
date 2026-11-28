@@ -5,6 +5,7 @@
 #include <QSurfaceFormat>
 #include <memory>
 #include "AppVersion.h"
+#include "scopeone/LocalApiServer.h"
 #include "scopeone/Log.h"
 #include "scopeone/ScopeOneCore.h"
 #include "Appearance.h"
@@ -30,7 +31,8 @@ int main(int argc, char *argv[])
         QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(QStringLiteral("logs")));
 
     auto scopeOneCore = std::make_unique<scopeone::core::ScopeOneCore>();
-    scopeone::ui::MainWindow window(scopeOneCore.get());
+    scopeone::core::LocalApiServer localApiServer(scopeOneCore.get());
+    scopeone::ui::MainWindow window(scopeOneCore.get(), &localApiServer);
     window.show();
     return app.exec();
 }

@@ -187,9 +187,12 @@ namespace scopeone::ui
     }
 
     // Build the main shell around the shared core facade
-    MainWindow::MainWindow(scopeone::core::ScopeOneCore* core, QWidget* parent)
+    MainWindow::MainWindow(scopeone::core::ScopeOneCore* core,
+                           scopeone::core::LocalApiServer* localApiServer,
+                           QWidget* parent)
         : QMainWindow(parent)
           , m_imageSceneModel(core ? core->imageSceneModel() : nullptr)
+          , m_localApiServer(localApiServer)
           , m_scopeonecore(core)
     {
         applyStoredApplicationSettings();
@@ -197,7 +200,6 @@ namespace scopeone::ui
         setupUI();
         m_imageWorkspace->setLiveViewer(m_previewWidget);
         setupSignalWiring();
-        setupLocalApi();
         m_consoleWidget->setApiDispatcher(
             [this](const QJsonObject& request,
                    std::function<void(const QJsonObject&)> callback)

@@ -20,39 +20,23 @@ namespace scopeone::core
     class ImageSceneModel;
 
     // The Local API: answers framed JSON requests on a local socket, sends the events of Core to
-    // the sockets subscribed to them and hands frames over in shared memory. The requests that
-    // need the image windows of the app go to the view request handler the app sets.
+    // the sockets subscribed to them and hands frames over in shared memory.
     class SCOPEONE_CORE_EXPORT LocalApiServer : public QObject
     {
         Q_OBJECT
 
     public:
         using ResponseCallback = std::function<void(QJsonObject)>;
-        // Answers one request, at once or later, through finish
-        using RequestHandler = std::function<void(const QJsonObject& request, const ResponseCallback& finish)>;
-
-        // What the frontend shows, which list_layers reports. It is empty without a frontend.
-        struct View
-        {
-            std::function<QString()> activeDocumentId = [] { return QString(); };
-        };
 
         explicit LocalApiServer(ScopeOneCore* core, QObject* parent = nullptr);
         ~LocalApiServer() override;
 
         void dispatchRequest(const QJsonObject& request, ResponseCallback callback);
-        void setViewRequestHandler(RequestHandler handler);
-        void setView(View view);
-
-        // Writes one frame to the shared frame mapping and adds the mapping fields to response
-        bool exportFrame(const ImageFrame& frame, QJsonObject& response, QString& errorMessage);
-
-        static bool intField(const QJsonObject& object, const QString& key, int& value);
-        // Fills the save options of a request, or returns why they are invalid
-        static QString saveOptionsFromRequest(const QJsonObject& request,
-                                              ScopeOneCore::RecordingSaveOptions& options);
 
     private:
+        // Writes one frame to the shared frame mapping and adds the mapping fields to response
+        bool exportFrame(const ImageFrame& frame, QJsonObject& response, QString& errorMessage);
+        static bool intField(const QJsonObject& object, const QString& key, int& value);
         QJsonObject processRequest(const QJsonObject& request);
         void handleNewConnection();
         void handleSocketReadyRead(QLocalSocket* socket);
@@ -84,8 +68,6 @@ namespace scopeone::core
 
         ScopeOneCore* m_scopeonecore{nullptr};
         ImageSceneModel* m_sceneModel{nullptr};
-        View m_view;
-        RequestHandler m_viewRequestHandler;
         QLocalServer* m_server{nullptr};
         QHash<QLocalSocket*, QByteArray> m_readBuffers;
         // The events each subscribed socket receives
