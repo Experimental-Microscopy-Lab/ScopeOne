@@ -53,7 +53,8 @@ namespace scopeone::core::internal
         m_tickPeriodSeconds = 0.0;
         if (isValid())
         {
-            m_framePixels.resize(m_config.width * m_config.height);
+            // The int product overflowed for frames above 2^31 pixels before it was widened
+            m_framePixels.resize(static_cast<qsizetype>(m_config.width) * m_config.height);
         }
     }
 

@@ -103,7 +103,7 @@ namespace scopeone::core::internal
                            input.cols,
                            type,
                            bytes.data(),
-                           input.cols * reference.bytesPerPixel());
+                           static_cast<size_t>(input.cols) * reference.bytesPerPixel());
             cv::normalize(input,
                           output,
                           0.0,
