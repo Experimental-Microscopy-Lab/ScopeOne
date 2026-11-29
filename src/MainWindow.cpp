@@ -387,9 +387,11 @@ namespace scopeone::ui
         connect(m_scopeonecore, &scopeone::core::ScopeOneCore::deviceStateChanged,
                 this, [this]()
                 {
+                    // Every write emits this, and reading all properties from the hardware here
+                    // blocked the window for each step of a slider. The cache holds the written value.
                     if (!m_scopeonecore->configurationOperationRunning())
                     {
-                        refreshDevicePanels(false);
+                        refreshDevicePanels(true);
                     }
                 },
                 Qt::QueuedConnection);
