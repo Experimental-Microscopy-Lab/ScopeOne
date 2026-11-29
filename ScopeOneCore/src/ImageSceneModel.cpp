@@ -148,11 +148,42 @@ namespace scopeone::core
         const scopeone::core::ExperimentDocument& document)
     {
         m_document = document;
-        m_sourceDisplayTransforms.clear();
-        m_autoStretchLayerIds.clear();
+        // Clearing every flip, rotation and auto stretch here dropped the user's display settings
+        // whenever a recording or an experiment replaced the document; only those of sources and
+        // layers the new document no longer has go
+        QStringList droppedSourceIds;
+        for (auto it = m_sourceDisplayTransforms.begin(); it != m_sourceDisplayTransforms.end();)
+        {
+            if (hasSource(it.key()))
+            {
+                ++it;
+                continue;
+            }
+            droppedSourceIds.append(it.key());
+            it = m_sourceDisplayTransforms.erase(it);
+        }
+        QStringList droppedLayerIds;
+        for (auto it = m_autoStretchLayerIds.begin(); it != m_autoStretchLayerIds.end();)
+        {
+            if (layerIndex(*it) >= 0)
+            {
+                ++it;
+                continue;
+            }
+            droppedLayerIds.append(*it);
+            it = m_autoStretchLayerIds.erase(it);
+        }
         m_nextMarkupId = 1;
         emit layersChanged();
         emit markupsChanged();
+        for (const QString& sourceId : std::as_const(droppedSourceIds))
+        {
+            emit sourceDisplayTransformChanged(sourceId);
+        }
+        for (const QString& layerId : std::as_const(droppedLayerIds))
+        {
+            emit layerAutoStretchChanged(layerId, false);
+        }
     }
 
     QStringList ImageSceneModel::layerIds() const

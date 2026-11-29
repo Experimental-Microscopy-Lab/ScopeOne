@@ -150,19 +150,6 @@ namespace scopeone::ui
             dock->show();
             dock->raise();
         }
-
-        void updateSessionPresentation(
-            scopeone::core::ScopeOneCore& core,
-            const scopeone::core::ImageSceneModel& sceneModel,
-            const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session)
-        {
-            QString errorMessage;
-            if (!core.setRecordingSessionPresentation(session, sceneModel.document(), &errorMessage))
-            {
-                qWarning().noquote() << QStringLiteral("Failed to persist image presentation: %1")
-                                          .arg(errorMessage);
-            }
-        }
     }
 
     // Build the main shell around the shared core facade
@@ -342,7 +329,6 @@ namespace scopeone::ui
             m_closeSaveProgress->show();
             for (const auto& session : unsavedSessions)
             {
-                updateSessionPresentation(*m_scopeonecore, *m_imageSceneModel, session);
                 m_scopeonecore->saveRecordingSession(session);
             }
             return;
@@ -695,7 +681,6 @@ namespace scopeone::ui
                 this,
                 [this](const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session)
                 {
-                    updateSessionPresentation(*m_scopeonecore, *m_imageSceneModel, session);
                     m_imageGalleryWidget->addSession(session);
                     showDock(m_imageGalleryDockWidget);
                 });
@@ -769,7 +754,6 @@ namespace scopeone::ui
                 {
                     for (const auto& session : sessions)
                     {
-                        updateSessionPresentation(*m_scopeonecore, *m_imageSceneModel, session);
                         m_scopeonecore->saveRecordingSession(session);
                     }
                 });
@@ -782,7 +766,6 @@ namespace scopeone::ui
                     {
                         return;
                     }
-                    updateSessionPresentation(*m_scopeonecore, *m_imageSceneModel, session);
                     if (!m_scopeonecore->saveRecordingSession(session, options))
                     {
                         showStatusMessage(tr("Could not start saving the selected session"), 5000);

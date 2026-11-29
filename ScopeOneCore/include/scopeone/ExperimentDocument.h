@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
+#include <QMap>
 #include <QPointF>
 #include <QRectF>
 #include <QString>
@@ -112,12 +113,16 @@ namespace scopeone::core
         QString script;
         int schemaVersion{kProcessingModuleSchemaVersion};
         QVariantMap parameters;
+        bool enabled{true};
     };
 
     struct ProcessingRecipe
     {
         ProcessingBitDepth bitDepth{ProcessingBitDepth::Bit16};
+        // The shared pipeline, which every camera without a pipeline of its own runs
         QList<ProcessingModuleRecipe> modules;
+        // The pipelines of the cameras that have their own, by camera
+        QMap<QString, QList<ProcessingModuleRecipe>> cameraPipelines;
     };
 
     struct ExperimentPlan
@@ -358,6 +363,11 @@ namespace scopeone::core
     SCOPEONE_CORE_EXPORT bool validateExperimentPlan(const ExperimentPlan& plan, QString* errorMessage = nullptr);
     SCOPEONE_CORE_EXPORT bool validateExperimentDocument(const ExperimentDocument& document,
                                                          QString* errorMessage = nullptr);
+    // The layers of presentation that hold an image and the markups on them, which is the
+    // display state an experiment or a recording keeps
+    SCOPEONE_CORE_EXPORT void filterRecordingPresentation(const ExperimentDocument& presentation,
+                                                          QList<DocumentLayer>& layers,
+                                                          QList<DocumentMarkup>& markups);
     // Name of a position as it appears in the output and the OME metadata
     SCOPEONE_CORE_EXPORT QString positionName(const ExperimentPlan& plan, int positionIndex);
 
@@ -430,6 +440,11 @@ namespace scopeone::core
     SCOPEONE_CORE_EXPORT FrameRecord frameRecordFromImageFrame(const ImageFrame& frame);
     SCOPEONE_CORE_EXPORT ImageTransform2D imagePixelToSensorTransform(const ImageFrame& frame);
 
+    // A recipe as it appears in the processing field of a plan, which is also how presets keep it
+    SCOPEONE_CORE_EXPORT QJsonObject processingRecipeToJson(const ProcessingRecipe& recipe);
+    SCOPEONE_CORE_EXPORT bool processingRecipeFromJson(const QJsonObject& object,
+                                                       ProcessingRecipe& recipe,
+                                                       QString* errorMessage = nullptr);
     SCOPEONE_CORE_EXPORT QJsonObject experimentDocumentToJson(const ExperimentDocument& document);
     SCOPEONE_CORE_EXPORT bool experimentDocumentFromJson(const QJsonObject& object,
                                                          ExperimentDocument& document,

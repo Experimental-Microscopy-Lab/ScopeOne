@@ -426,8 +426,11 @@ scope.set_hooks([])
 ### Action log
 
 Core logs every request listed under `hardwareMutationOperations` or
-`filesystemMutationOperations` in `capabilities` when it finishes, and every trigger action. An
-entry is
+`filesystemMutationOperations` in `capabilities` and every processing pipeline edit
+(`add_processing_module`, `remove_processing_module`, `set_processing_module_parameters`,
+`reset_processing_module_state`, `set_processing_bit_depth`, `set_realtime_processing`,
+`add_python_script`, `remove_python_script`) when it finishes, every trigger action, and the
+same kinds of change made in the app window. An entry is
 
 ```json
 {"time": "2026-11-13T09:41:07.312Z", "origin": "api", "operation": "set_exposure",
@@ -436,8 +439,15 @@ entry is
 
 `origin` is `api` for a Local API request, which covers the MCP server, `console` for a command
 typed in the app console, and `trigger` for a trigger action, whose `operation` is the action and
-whose `parameters` hold the trigger `index` and the `measurement` that fired it. `parameters` are
-the request fields without `type`, `requestId` and `confirm`. Core keeps the last 10000 entries.
+whose `parameters` hold the trigger `index` and the `measurement` that fired it, and `gui` for a
+change made in the app. `parameters` are the request fields without `type`, `requestId` and
+`confirm`. A `gui` entry uses the name and fields of the matching request, and a name of the same
+form for a change without one, such as `move_processing_module` or `snap`. Each change
+is logged once, by the request, trigger or control that started it, not by the steps it runs. A
+stage move is logged when it finishes. Repeated `gui` changes of one value within a second, such
+as dragging a slider, make one entry with the last value, repeated relative moves of one stage
+make one entry with their sum, and a `gui` property or processing change that keeps the value is
+not logged. Core keeps the last 10000 entries.
 
 When a recording ends, its metadata file (`<baseName>_metadata.json`, the experiment document
 written beside the data) gets the entries from the last configuration load before the recording

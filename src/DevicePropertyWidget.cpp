@@ -566,6 +566,12 @@ namespace scopeone::ui
                              lowerLimit = propertyInfo.lowerLimit(),
                              upperLimit = propertyInfo.upperLimit()]()
                             {
+                                // editingFinished also fires on focus out, which wrote the unchanged
+                                // value to the device. setText clears the modified flag.
+                                if (!lineEdit->isModified())
+                                {
+                                    return;
+                                }
                                 QString newValue = lineEdit->text().trimmed();
                                 bool ok = false;
                                 double numericValue = newValue.toDouble(&ok);

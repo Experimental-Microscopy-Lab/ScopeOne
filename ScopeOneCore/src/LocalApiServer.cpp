@@ -79,6 +79,12 @@ namespace scopeone::core
             QStringLiteral("save_image_window"), QStringLiteral("set_config_preset"),
             QStringLiteral("remove_config_preset"), QStringLiteral("set_light_source")
         };
+        const QStringList kProcessingMutationOperations{
+            QStringLiteral("add_processing_module"), QStringLiteral("remove_processing_module"),
+            QStringLiteral("set_processing_module_parameters"), QStringLiteral("reset_processing_module_state"),
+            QStringLiteral("set_processing_bit_depth"), QStringLiteral("set_realtime_processing"),
+            QStringLiteral("add_python_script"), QStringLiteral("remove_python_script")
+        };
 
         // Encodes one JSON object with a little endian size prefix
         QByteArray encodeMessage(const QJsonObject& message)
@@ -593,29 +599,6 @@ namespace scopeone::core
                 return false;
             }
             return scopeone::core::experimentDocumentFromJson(value.toObject(), document, &errorMessage);
-        }
-
-        void copyValidPresentation(const scopeone::core::ExperimentDocument& source,
-                                   scopeone::core::ExperimentDocument& destination)
-        {
-            destination.layers.clear();
-            destination.markups.clear();
-            QSet<QString> layerIds;
-            for (const scopeone::core::DocumentLayer& layer : source.layers)
-            {
-                if (layer.width > 0 && layer.height > 0)
-                {
-                    destination.layers.append(layer);
-                    layerIds.insert(layer.id);
-                }
-            }
-            for (const scopeone::core::DocumentMarkup& markup : source.markups)
-            {
-                if (layerIds.contains(markup.layerId))
-                {
-                    destination.markups.append(markup);
-                }
-            }
         }
 
         // Reads a string field or returns the requested default value
@@ -1491,6 +1474,8 @@ namespace scopeone::core
                     sendRequestResponse(guardedSocket, std::move(response), requestId);
                 }
             };
+            // The request is logged by logRequest, so the Core methods it calls log nothing
+            const scopeone::core::ScopeOneCore::ActionScope scope;
             QJsonObject response;
             if (!requestId.isUndefined() && !requestId.isString() && !requestId.isDouble())
             {
@@ -2160,6 +2145,7 @@ namespace scopeone::core
                         }
                         *completed = true;
                         QString ignoredError;
+                        const scopeone::core::ScopeOneCore::ActionScope scope;
                         m_scopeonecore->cancelExperiment(experimentId, &ignoredError);
                         QJsonObject response = makeResponse(type, false);
                         response.insert(
@@ -2171,7 +2157,7 @@ namespace scopeone::core
 
             scopeone::core::ExperimentDocument document;
             document.plan = plan;
-            copyValidPresentation(m_sceneModel->document(), document);
+            scopeone::core::filterRecordingPresentation(m_sceneModel->document(), document.layers, document.markups);
             if (!m_scopeonecore->startExperiment(document, &errorMessage))
             {
                 if (!*completed)
@@ -2198,18 +2184,6 @@ namespace scopeone::core
             {
                 finish(errorResponse(type, session ? saveError : QStringLiteral("Unknown session")));
                 return true;
-            }
-
-            const scopeone::core::ExperimentDocument& presentation = m_sceneModel->document();
-            if (presentation.plan.experimentId == sessionId)
-            {
-                QString presentationError;
-                if (!m_scopeonecore->setRecordingSessionPresentation(
-                        session, presentation, &presentationError))
-                {
-                    finish(errorResponse(type, presentationError));
-                    return true;
-                }
             }
 
             scopeone::core::ScopeOneCore::RecordingSaveOptions saveOptions;
@@ -2265,11 +2239,8 @@ namespace scopeone::core
                 return true;
             }
 
+            // The session takes its ID, camera and processing from the frame and Core
             scopeone::core::ExperimentPlan capturePlan;
-            capturePlan.experimentId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-            capturePlan.cameraIds.append(frame.cameraId);
-            capturePlan.streamToDisk = false;
-            capturePlan.processing = m_scopeonecore->processingRecipe();
             applySaveRequest(request, capturePlan);
             const auto session = m_scopeonecore->createFrameSession({frame}, capturePlan);
             if (!session)
@@ -2604,6 +2575,7 @@ namespace scopeone::core
             logRequest(QStringLiteral("console"), request, response);
             callback(std::move(response));
         };
+        const scopeone::core::ScopeOneCore::ActionScope scope;
         // These were only routed for socket connections, so the console called them unknown
         const QString type = request.value(QStringLiteral("type")).toString().trimmed();
         if (type == QStringLiteral("subscribe") || type == QStringLiteral("unsubscribe")
@@ -2622,7 +2594,7 @@ namespace scopeone::core
         finish(processRequest(request));
     }
 
-    // Adds a finished hardware or file changing request to the Core action log
+    // Adds a finished request that changes the hardware, files or processing pipeline to the Core action log
     void LocalApiServer::logRequest(const QString& origin,
                                     const QJsonObject& request,
                                     const QJsonObject& response)
@@ -2630,7 +2602,8 @@ namespace scopeone::core
         const QString type = request.value(QStringLiteral("type")).toString().trimmed();
         // Hook replies are left out, as the session records the events they changed and a long
         // hooked run filled the log with them and pushed out the settings before it
-        if ((!kHardwareMutationOperations.contains(type) && !kFilesystemMutationOperations.contains(type))
+        if ((!kHardwareMutationOperations.contains(type) && !kFilesystemMutationOperations.contains(type)
+             && !kProcessingMutationOperations.contains(type))
             || type == QStringLiteral("hook_reply"))
         {
             return;
@@ -4617,7 +4590,7 @@ namespace scopeone::core
         document.plan.configSha256 = m_scopeonecore->loadedConfigurationSha256();
         document.plan.processing = m_scopeonecore->processingRecipe();
 
-        copyValidPresentation(currentDocument, document);
+        scopeone::core::filterRecordingPresentation(currentDocument, document.layers, document.markups);
         m_sceneModel->setDocument(document);
         return document;
     }

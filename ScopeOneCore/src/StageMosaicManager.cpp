@@ -150,7 +150,11 @@ namespace scopeone::core::internal
                        QStringLiteral("Moving to tile %1 of %2")
                            .arg(m_currentTile + 1)
                            .arg(totalTiles));
-        m_pendingMoveCommandId = m_core->moveXYTo(m_plan.xyStageId, x, y);
+        {
+            // The tile moves belong to the mosaic, which is logged when it starts
+            const ScopeOneCore::ActionScope scope;
+            m_pendingMoveCommandId = m_core->moveXYTo(m_plan.xyStageId, x, y);
+        }
         if (m_pendingMoveCommandId == 0)
         {
             finish(false, false, QStringLiteral("Stage move failed"));
@@ -398,13 +402,16 @@ namespace scopeone::core::internal
             }
         }
 
-        if (m_plan.returnToStart)
         {
-            m_core->moveXYTo(m_plan.xyStageId, m_originX, m_originY);
-        }
-        if (m_startedPreview)
-        {
-            m_core->stopPreview(m_plan.cameraId);
+            const ScopeOneCore::ActionScope scope;
+            if (m_plan.returnToStart)
+            {
+                m_core->moveXYTo(m_plan.xyStageId, m_originX, m_originY);
+            }
+            if (m_startedPreview)
+            {
+                m_core->stopPreview(m_plan.cameraId);
+            }
         }
         m_startedPreview = false;
         reportProgress(m_currentTile, m_plan.rows * m_plan.columns, finalMessage);

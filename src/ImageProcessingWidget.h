@@ -2,7 +2,7 @@
 
 #include "scopeone/ScopeOneCore.h"
 
-#include <QJsonArray>
+#include <QJsonValue>
 #include <QWidget>
 #include <memory>
 
@@ -53,8 +53,7 @@ namespace scopeone::ui
         void fillPythonMenu();
         void fillModuleTypes();
         void savePreset();
-        void applyPipeline(const QJsonArray& steps);
-        QJsonArray currentPipeline() const;
+        void applyPreset(const QJsonValue& preset);
         void onRemoveModuleClicked();
         void onMoveModuleUpClicked();
         void onMoveModuleDownClicked();

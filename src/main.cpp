@@ -120,9 +120,14 @@ int main(int argc, char *argv[])
         quitOnSignals(*app);
     }
 #endif
-    if (parser.isSet(configOption) && !scopeOneCore->loadConfiguration(parser.value(configOption)))
+    if (parser.isSet(configOption))
     {
-        qWarning().noquote() << scopeOneCore->configurationError();
+        // The configuration given on the command line is not an operation of the window
+        const scopeone::core::ScopeOneCore::ActionScope startupScope;
+        if (!scopeOneCore->loadConfiguration(parser.value(configOption)))
+        {
+            qWarning().noquote() << scopeOneCore->configurationError();
+        }
     }
     return app->exec();
 }
