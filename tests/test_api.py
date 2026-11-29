@@ -27,6 +27,16 @@ def fresh_frame(scope, camera, timeout_s=10.0):
         time.sleep(0.02)
 
 
+# The share of the power above a tenth of a cycle per pixel, without the mean, which measures the detail
+# at the scale of the blur of the tests whatever the scale the processing bit depth gives the values.
+# A Gaussian of sigma 2 pixels keeps a fifth of the power at that frequency and less above it.
+def high_frequency_share(image):
+    power = np.abs(np.fft.fft2(image - image.mean())) ** 2
+    fy = np.fft.fftfreq(image.shape[0])[:, None]
+    fx = np.fft.fftfreq(image.shape[1])[None, :]
+    return power[np.hypot(fx, fy) > 0.1].sum() / power.sum()
+
+
 def full_roi(scope, camera):
     scope.clear_roi(camera)
     return scope.get_roi(camera)
@@ -88,6 +98,33 @@ def test_experiment_writes_ome_tiff(scope, camera, tmp_path):
         assert tif.is_ome
         assert tif.series[0].axes == "TYX"
         assert tif.series[0].shape == (3, height, width)
+
+
+# A scene with fine detail on each camera, which a blur visibly removes
+SHARP_SCENE = {"Camera": ("Mode", "Fluorescent Beads"), MICROSCOPE_CAMERA: ("Pattern", "3D Beads")}
+
+
+def test_live_processing_smooths_the_camera_frames(scope, camera):
+    scope.set_property(camera, *SHARP_SCENE[camera])
+    index = scope.add_processing_module("gaussian_blur", {"kernel_size": 9, "sigma": 2.0})
+    scope.start_processing(camera)
+    scope.start_preview(camera)
+    try:
+        raw = fresh_frame(scope, camera).image.astype(np.float64)
+        deadline = time.monotonic() + 10
+        processed = None
+        while processed is None:
+            assert time.monotonic() < deadline, f"no processed frame from {camera}"
+            try:
+                processed = scope.layer_frame(f"proc:{camera}").image.astype(np.float64)
+            except RuntimeError:
+                time.sleep(0.05)
+    finally:
+        scope.stop_preview(camera)
+        scope.stop_processing()
+        scope.remove_processing_module(index)
+    assert processed.shape == raw.shape
+    assert high_frequency_share(processed) < 0.5 * high_frequency_share(raw)
 
 
 def test_microscope_focus_changes_the_image(scope):
