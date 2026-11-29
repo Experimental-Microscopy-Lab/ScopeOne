@@ -323,7 +323,8 @@ namespace scopeone::core
         // Held while a Local API request, a console command, a trigger action or an operation
         // Core runs on its own calls into Core. The entry point that holds it logs the change,
         // so the Core methods called inside record nothing. It counts per thread.
-        class ActionScope
+        // MSVC does not export a nested class with its enclosing class, so main.cpp failed to link.
+        class SCOPEONE_CORE_EXPORT ActionScope
         {
         public:
             ActionScope();
