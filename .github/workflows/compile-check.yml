@@ -65,6 +65,18 @@ jobs:
         shell: bash
         run: ./scripts/build.sh
 
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      # The tests start a headless ScopeOne with the example camera and drive it through the Local API
+      - name: Test the Local API
+        shell: bash
+        run: |
+          pip install numpy tifffile pytest
+          PYTHONPATH=ScopeOneCore/python/scopeone/src pytest tests -q
+
   compile-installed-qt:
     name: Compile (Linux, installed Qt 6.8)
     runs-on: ubuntu-24.04

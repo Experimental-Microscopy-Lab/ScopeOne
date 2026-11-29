@@ -16,6 +16,8 @@
 /ScopeOneCore/python/napari-scopeone/src/*.egg-info/
 !/scripts/
 !/scripts/**
+!/tests/
+!/tests/**
 
 !/.github/
 !/.github/**
