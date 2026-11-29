@@ -24,9 +24,13 @@ namespace example_camera
 {
     using scopeone::core::Camera;
     using scopeone::core::Device;
+    using scopeone::core::HardwareDeviceDescriptor;
+    using scopeone::core::HardwareDeviceKind;
     using scopeone::core::HardwareProviderDescriptor;
+    using scopeone::core::Hub;
     using scopeone::core::ImageFrame;
     using scopeone::core::ImagePixelFormat;
+    using scopeone::core::ZStage;
 
     constexpr int kBitsPerSample = 12;
     constexpr double kMinimumExposureMs = 1.0;
@@ -36,9 +40,12 @@ namespace example_camera
     class ExampleCamera
     {
     public:
-        ExampleCamera(QString id, std::shared_ptr<const TestPatterns> patterns, int sensorWidth, int sensorHeight)
+        // focusUm is the position of the focus the camera looks at, or null for a camera without one
+        ExampleCamera(QString id, std::shared_ptr<const TestPatterns> patterns, int sensorWidth, int sensorHeight,
+                      const std::atomic<double>* focusUm)
             : m_id(std::move(id))
               , m_patterns(std::move(patterns))
+              , m_focusUm(focusUm)
               , m_sensorWidth(sensorWidth)
               , m_sensorHeight(sensorHeight)
               , m_roiWidth(sensorWidth)
@@ -240,7 +247,8 @@ namespace example_camera
             // the pattern at the default exposure, and the shot noise of the sensor is drawn around it. A binned
             // pixel sums the light of binning x binning sensor pixels.
             const int sensorWidth = roiWidth * binning;
-            m_patterns->render(pattern, frame.frameIndex, roiX * binning, roiY * binning,
+            m_patterns->render(pattern, frame.frameIndex, m_focusUm ? m_focusUm->load() : 0.0,
+                               roiX * binning, roiY * binning,
                                sensorWidth, roiHeight * binning, m_intensities);
             const double scale = 16.0 * gain * exposureMs / 10.0;
             const double maximum = static_cast<double>((1 << kBitsPerSample) - 1);
@@ -275,6 +283,7 @@ namespace example_camera
 
         const QString m_id;
         const std::shared_ptr<const TestPatterns> m_patterns;
+        const std::atomic<double>* const m_focusUm;
         const int m_sensorWidth;
         const int m_sensorHeight;
         mutable QMutex m_mutex;
@@ -295,21 +304,74 @@ namespace example_camera
         std::thread m_thread;
     };
 
-    // One camera per device, and a second camera is a second device line of the cfg. A device
-    // without peripherals is addressed with an empty device id, so the ids of the calls are not
-    // looked at.
-    class ExampleCameraDevice final : public Device, public Camera
+    constexpr auto kCameraId = "camera";
+    constexpr auto kFocusId = "focus";
+
+    // One camera per device, and a second camera is a second device line of the cfg. The Example
+    // Camera has no peripherals and is addressed with an empty device id. The Example Microscope is
+    // a hub of the camera and a focus drive, which the camera reads to see a scene in three
+    // dimensions; its calls name the camera or the focus. There is one camera either way, so the
+    // camera calls do not look at the id.
+    class ExampleCameraDevice final : public Device, public Camera, public ZStage, public Hub
     {
     public:
-        ExampleCameraDevice(const QString& driverId, int width, int height)
+        ExampleCameraDevice(const QString& driverId, const QString& name, int width, int height, bool withFocus)
             : m_driverId(driverId)
-              , m_camera(QString{}, std::make_shared<const TestPatterns>(width, height), width, height)
+              , m_name(name)
+              , m_withFocus(withFocus)
+              , m_camera(withFocus ? QString::fromLatin1(kCameraId) : QString{},
+                         std::make_shared<const TestPatterns>(width, height), width, height,
+                         withFocus ? &m_focusUm : nullptr)
         {
         }
 
         HardwareProviderDescriptor descriptor() const override
         {
-            return {m_driverId, QStringLiteral("Example Camera"), QStringLiteral("1")};
+            return {m_driverId, m_name, QStringLiteral("1")};
+        }
+
+        QList<HardwareDeviceDescriptor> peripherals() const override
+        {
+            if (!m_withFocus)
+            {
+                return {};
+            }
+            HardwareDeviceDescriptor camera;
+            camera.logicalId = QString::fromLatin1(kCameraId);
+            camera.name = QStringLiteral("Camera");
+            camera.kind = HardwareDeviceKind::Camera;
+            HardwareDeviceDescriptor focus;
+            focus.logicalId = QString::fromLatin1(kFocusId);
+            focus.name = QStringLiteral("Focus");
+            focus.kind = HardwareDeviceKind::ZStage;
+            return {camera, focus};
+        }
+
+        // The focus moves at once
+        bool getZPosition(const QString&, double& z, QString* errorMessage) const override
+        {
+            z = m_focusUm.load();
+            return focusAvailable(errorMessage);
+        }
+
+        bool setRelativeZPosition(const QString&, double dz, QString* errorMessage) override
+        {
+            if (!focusAvailable(errorMessage))
+            {
+                return false;
+            }
+            m_focusUm.store(m_focusUm.load() + dz);
+            return true;
+        }
+
+        bool setZPosition(const QString&, double z, QString* errorMessage) override
+        {
+            if (!focusAvailable(errorMessage))
+            {
+                return false;
+            }
+            m_focusUm.store(z);
+            return true;
         }
 
         void setFrameSink(FrameSink sink) override
@@ -394,14 +456,22 @@ namespace example_camera
 
         // The camera has a binning, a gain and a test pattern the user can set, and a sensor temperature it
         // reports
-        QStringList listProperties(const QString&) override
+        QStringList listProperties(const QString& deviceId) override
         {
+            if (deviceId == QLatin1String(kFocusId))
+            {
+                return {};
+            }
             return {QStringLiteral("Binning"), QStringLiteral("Gain"), QStringLiteral("Pattern"),
                     QStringLiteral("SensorTemperature")};
         }
 
-        QString getProperty(const QString&, const QString& name, bool) override
+        QString getProperty(const QString& deviceId, const QString& name, bool) override
         {
+            if (deviceId == QLatin1String(kFocusId))
+            {
+                return {};
+            }
             if (name == QStringLiteral("Binning"))
             {
                 return QString::number(m_camera.binning());
@@ -421,12 +491,20 @@ namespace example_camera
             return {};
         }
 
-        bool setProperty(const QString&,
+        bool setProperty(const QString& deviceId,
                          const QString& name,
                          const QString& value,
                          QString* errorMessage) override
         {
             TestPattern pattern = TestPattern::MovingSpot;
+            if (deviceId == QLatin1String(kFocusId))
+            {
+                if (errorMessage)
+                {
+                    *errorMessage = QStringLiteral("The focus has no properties");
+                }
+                return false;
+            }
             if (name == QStringLiteral("Pattern") && testPatternFromName(value, pattern))
             {
                 m_camera.setPattern(pattern);
@@ -492,6 +570,15 @@ namespace example_camera
         }
 
     private:
+        bool focusAvailable(QString* errorMessage) const
+        {
+            if (!m_withFocus && errorMessage)
+            {
+                *errorMessage = QStringLiteral("The Example Camera has no focus");
+            }
+            return m_withFocus;
+        }
+
         void reportPreviewState()
         {
             const bool running = m_camera.isRunning();
@@ -512,6 +599,9 @@ namespace example_camera
         }
 
         QString m_driverId;
+        QString m_name;
+        const bool m_withFocus;
+        std::atomic<double> m_focusUm{0.0};
         ExampleCamera m_camera;
         QMutex m_mutex;
         PreviewStateSink m_previewStateSink;
@@ -533,7 +623,7 @@ namespace example_camera
 
         QStringList deviceNames() const override
         {
-            return {QStringLiteral("Example Camera")};
+            return {QStringLiteral("Example Camera"), QStringLiteral("Example Microscope")};
         }
 
         // Pre-init properties: width and height of the sensor
@@ -547,7 +637,7 @@ namespace example_camera
             }
             const int width = preInitProperties.value(QStringLiteral("width"), 512).toInt();
             const int height = preInitProperties.value(QStringLiteral("height"), 512).toInt();
-            if (name != deviceNames().first() || width <= 0 || height <= 0)
+            if (!deviceNames().contains(name) || width <= 0 || height <= 0)
             {
                 if (errorMessage)
                 {
@@ -555,7 +645,8 @@ namespace example_camera
                 }
                 return {};
             }
-            return std::make_shared<ExampleCameraDevice>(driverId(), width, height);
+            return std::make_shared<ExampleCameraDevice>(driverId(), name, width, height,
+                                                         name == QStringLiteral("Example Microscope"));
         }
     };
 }

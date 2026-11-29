@@ -15,7 +15,9 @@ namespace example_camera
         Hologram,
         RedBloodCells,
         FluorescentBeads,
-        IscatLanding
+        IscatLanding,
+        BrownianParticles,
+        Beads3D
     };
 
     QStringList testPatternNames();
@@ -30,9 +32,11 @@ namespace example_camera
         TestPatterns(int sensorWidth, int sensorHeight);
 
         // The light on each pixel of the region, on a scale where 255 fills an 8-bit camera at the
-        // default exposure. Moving scenes advance with the frame index.
+        // default exposure. Moving scenes advance with the frame index, and a scene in three
+        // dimensions is seen at the focus position in micrometers.
         void render(TestPattern pattern,
                     quint64 frameIndex,
+                    double focusUm,
                     int roiX,
                     int roiY,
                     int roiWidth,
@@ -43,7 +47,13 @@ namespace example_camera
         void layOutBloodCells();
         void layOutBeads();
         void layOutLanding();
+        void layOutBrownian();
+        void layOutBeads3D();
         void renderLanding(quint64 frameIndex, int roiX, int roiY, int roiWidth, int roiHeight,
+                           std::vector<double>& intensities) const;
+        void renderBrownian(quint64 frameIndex, int roiX, int roiY, int roiWidth, int roiHeight,
+                            std::vector<double>& intensities) const;
+        void renderBeads3D(double focusUm, int roiX, int roiY, int roiWidth, int roiHeight,
                            std::vector<double>& intensities) const;
 
         struct Landing
@@ -62,5 +72,16 @@ namespace example_camera
         std::vector<float> m_beads;
         std::vector<float> m_glass;
         std::vector<Landing> m_landings;
+        // The positions of each diffusing particle at every frame of one period, x and y in turn
+        std::vector<float> m_walks;
+        std::vector<float> m_walkBrightness;
+        struct Bead3D
+        {
+            double x;
+            double y;
+            double z;
+            double brightness;
+        };
+        std::vector<Bead3D> m_beads3D;
     };
 }

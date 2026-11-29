@@ -97,7 +97,9 @@ namespace example_camera
                 QStringLiteral("Hologram"),
                 QStringLiteral("Red Blood Cells"),
                 QStringLiteral("Fluorescent Beads"),
-                QStringLiteral("iSCAT Landing")};
+                QStringLiteral("iSCAT Landing"),
+                QStringLiteral("Brownian Particles"),
+                QStringLiteral("3D Beads")};
     }
 
     QString testPatternName(TestPattern pattern)
@@ -123,10 +125,13 @@ namespace example_camera
         layOutBloodCells();
         layOutBeads();
         layOutLanding();
+        layOutBrownian();
+        layOutBeads3D();
     }
 
     void TestPatterns::render(TestPattern pattern,
                               quint64 frameIndex,
+                              double focusUm,
                               int roiX,
                               int roiY,
                               int roiWidth,
@@ -137,6 +142,16 @@ namespace example_camera
         if (pattern == TestPattern::IscatLanding)
         {
             renderLanding(frameIndex, roiX, roiY, roiWidth, roiHeight, intensities);
+            return;
+        }
+        if (pattern == TestPattern::BrownianParticles)
+        {
+            renderBrownian(frameIndex, roiX, roiY, roiWidth, roiHeight, intensities);
+            return;
+        }
+        if (pattern == TestPattern::Beads3D)
+        {
+            renderBeads3D(focusUm, roiX, roiY, roiWidth, roiHeight, intensities);
             return;
         }
         const double angle = kTwoPi * static_cast<double>(frameIndex % 200) / 200.0;
@@ -196,6 +211,8 @@ namespace example_camera
                     intensity = m_beads[sensorIndex];
                     break;
                 case TestPattern::IscatLanding:
+                case TestPattern::BrownianParticles:
+                case TestPattern::Beads3D:
                     break;
                 }
                 intensities[static_cast<std::size_t>(y) * roiWidth + x] = intensity;
@@ -439,6 +456,150 @@ namespace example_camera
         for (double& intensity : intensities)
         {
             intensity *= kLandingBackground;
+        }
+    }
+
+    namespace
+    {
+        constexpr int kBrownianParticles = 40;
+        // The walks repeat after this many frames
+        constexpr int kBrownianPeriod = 10000;
+        // Each coordinate moves by a normal step of this standard deviation per frame, in pixels at 256 pixels,
+        // so the mean squared displacement grows by 2 * 1.2^2 pixels^2 per frame in each axis
+        constexpr double kBrownianStep = 1.2;
+
+        // A coordinate walked past an edge comes back as from a mirror, so a track never jumps across the field
+        double reflect(double value, double size)
+        {
+            const double period = 2.0 * size;
+            double folded = std::fmod(value, period);
+            if (folded < 0.0)
+            {
+                folded += period;
+            }
+            return folded < size ? folded : period - folded;
+        }
+    }
+
+    // Lays out fluorescent particles that diffuse freely, each a random walk, for trying out tracking and the
+    // mean squared displacement on a known diffusion
+    void TestPatterns::layOutBrownian()
+    {
+        std::mt19937 layout(20261129u);
+        std::uniform_real_distribution<double> unit(0.0, 1.0);
+        const double resolutionScale = std::min(m_sensorWidth, m_sensorHeight) / 256.0;
+        std::normal_distribution<double> step(0.0, kBrownianStep * resolutionScale);
+        m_walks.resize(static_cast<std::size_t>(kBrownianParticles) * kBrownianPeriod * 2);
+        m_walkBrightness.resize(kBrownianParticles);
+        for (int particle = 0; particle < kBrownianParticles; ++particle)
+        {
+            m_walkBrightness[static_cast<std::size_t>(particle)] = static_cast<float>(0.6 + 0.4 * unit(layout));
+            double x = m_sensorWidth * unit(layout);
+            double y = m_sensorHeight * unit(layout);
+            for (int frame = 0; frame < kBrownianPeriod; ++frame)
+            {
+                const std::size_t index = (static_cast<std::size_t>(particle) * kBrownianPeriod + frame) * 2;
+                m_walks[index] = static_cast<float>(reflect(x, m_sensorWidth));
+                m_walks[index + 1] = static_cast<float>(reflect(y, m_sensorHeight));
+                x += step(layout);
+                y += step(layout);
+            }
+        }
+    }
+
+    // The particles at a frame, each a Gaussian point spread function of about 4 pixels FWHM at 256 pixels on a
+    // dim background
+    void TestPatterns::renderBrownian(quint64 frameIndex, int roiX, int roiY, int roiWidth, int roiHeight,
+                                      std::vector<double>& intensities) const
+    {
+        std::fill(intensities.begin(), intensities.end(), 8.0);
+        const double resolutionScale = std::min(m_sensorWidth, m_sensorHeight) / 256.0;
+        const double sigma = 4.0 * resolutionScale / 2.354820045;
+        const int radius = static_cast<int>(std::ceil(4.0 * sigma));
+        const int frame = static_cast<int>(frameIndex % kBrownianPeriod);
+        for (int particle = 0; particle < kBrownianParticles; ++particle)
+        {
+            const std::size_t index = (static_cast<std::size_t>(particle) * kBrownianPeriod + frame) * 2;
+            const double centerX = m_walks[index];
+            const double centerY = m_walks[index + 1];
+            const double peak = 200.0 * m_walkBrightness[static_cast<std::size_t>(particle)];
+            const int minX = std::max(roiX, static_cast<int>(centerX) - radius);
+            const int maxX = std::min(roiX + roiWidth - 1, static_cast<int>(centerX) + radius);
+            const int minY = std::max(roiY, static_cast<int>(centerY) - radius);
+            const int maxY = std::min(roiY + roiHeight - 1, static_cast<int>(centerY) + radius);
+            for (int y = minY; y <= maxY; ++y)
+            {
+                for (int x = minX; x <= maxX; ++x)
+                {
+                    const double dx = x + 0.5 - centerX;
+                    const double dy = y + 0.5 - centerY;
+                    intensities[static_cast<std::size_t>(y - roiY) * roiWidth + x - roiX]
+                        += peak * std::exp(-(dx * dx + dy * dy) / (2.0 * sigma * sigma));
+                }
+            }
+        }
+    }
+
+    namespace
+    {
+        constexpr int kBeads3D = 500;
+        // The beads fill a layer this deep around the zero of the focus, in micrometers
+        constexpr double kBeads3DDepthUm = 40.0;
+        // The distance from focus at which the spot of a bead has widened by the square root of 2, the
+        // Rayleigh range of a Gaussian beam, in micrometers
+        constexpr double kRayleighRangeUm = 1.5;
+    }
+
+    // Lays out fluorescent beads at random places in a layer of kBeads3DDepthUm, for Z series that
+    // show the depth of a sample
+    void TestPatterns::layOutBeads3D()
+    {
+        std::mt19937 layout(20261130u);
+        std::uniform_real_distribution<double> unit(0.0, 1.0);
+        m_beads3D.reserve(kBeads3D);
+        for (int bead = 0; bead < kBeads3D; ++bead)
+        {
+            m_beads3D.push_back({m_sensorWidth * unit(layout),
+                                 m_sensorHeight * unit(layout),
+                                 kBeads3DDepthUm * (unit(layout) - 0.5),
+                                 0.5 + 0.5 * unit(layout)});
+        }
+    }
+
+    // The beads seen at a focus position. A bead in focus is a spot of about 4 pixels FWHM at 256 pixels; out
+    // of focus its spot widens as a Gaussian beam does, and its light spreads over the wider spot, so the light
+    // of a bead stays the same at every focus.
+    void TestPatterns::renderBeads3D(double focusUm, int roiX, int roiY, int roiWidth, int roiHeight,
+                                     std::vector<double>& intensities) const
+    {
+        std::fill(intensities.begin(), intensities.end(), 4.0);
+        const double resolutionScale = std::min(m_sensorWidth, m_sensorHeight) / 256.0;
+        const double focusSigma = 4.0 * resolutionScale / 2.354820045;
+        for (const Bead3D& bead : m_beads3D)
+        {
+            const double defocus = (bead.z - focusUm) / kRayleighRangeUm;
+            const double sigma = focusSigma * std::sqrt(1.0 + defocus * defocus);
+            const double peak = 240.0 * bead.brightness * (focusSigma * focusSigma) / (sigma * sigma);
+            // A spot that no longer rises above a tenth of a count is left out
+            if (peak < 0.1)
+            {
+                continue;
+            }
+            const int radius = static_cast<int>(std::ceil(3.0 * sigma));
+            const int minX = std::max(roiX, static_cast<int>(bead.x) - radius);
+            const int maxX = std::min(roiX + roiWidth - 1, static_cast<int>(bead.x) + radius);
+            const int minY = std::max(roiY, static_cast<int>(bead.y) - radius);
+            const int maxY = std::min(roiY + roiHeight - 1, static_cast<int>(bead.y) + radius);
+            for (int y = minY; y <= maxY; ++y)
+            {
+                for (int x = minX; x <= maxX; ++x)
+                {
+                    const double dx = x + 0.5 - bead.x;
+                    const double dy = y + 0.5 - bead.y;
+                    intensities[static_cast<std::size_t>(y - roiY) * roiWidth + x - roiX]
+                        += peak * std::exp(-(dx * dx + dy * dy) / (2.0 * sigma * sigma));
+                }
+            }
         }
     }
 }
