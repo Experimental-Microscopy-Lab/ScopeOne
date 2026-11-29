@@ -7,7 +7,6 @@
 
 #include <QAbstractItemView>
 #include <QAction>
-#include <QContextMenuEvent>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDebug>
@@ -51,7 +50,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numeric>
 
 namespace scopeone::ui
 {
@@ -164,63 +162,6 @@ namespace scopeone::ui
         }
 
     protected:
-        // Quick choices of the display range, from the counts of the histogram
-        void contextMenuEvent(QContextMenuEvent* event) override
-        {
-            if (!m_stats.hasData() || m_stats.histogram.empty())
-            {
-                return;
-            }
-            QMenu menu(this);
-            QAction* tenth = menu.addAction(QStringLiteral("Saturate 0.1%"));
-            QAction* one = menu.addAction(QStringLiteral("Saturate 1%"));
-            QAction* extremes = menu.addAction(QStringLiteral("Minimum to Maximum"));
-            QAction* full = menu.addAction(QStringLiteral("Full Range"));
-            QAction* chosen = menu.exec(event->globalPos());
-            if (!chosen)
-            {
-                return;
-            }
-            if (chosen == full)
-            {
-                m_levelsCallback(0, m_domainMax);
-                return;
-            }
-            if (chosen == extremes)
-            {
-                m_levelsCallback(static_cast<int>(m_stats.minVal), static_cast<int>(m_stats.maxVal));
-                return;
-            }
-            const double percent = chosen == tenth ? 0.1 : 1.0;
-            const int size = static_cast<int>(m_stats.histogram.size());
-            const qint64 total = std::accumulate(m_stats.histogram.begin(), m_stats.histogram.end(), qint64{0});
-            const double limit = total * percent / 200.0;
-            qint64 running = 0;
-            int low = 0;
-            for (int i = 0; i < size; ++i)
-            {
-                running += m_stats.histogram[static_cast<size_t>(i)];
-                if (running > limit)
-                {
-                    low = i;
-                    break;
-                }
-            }
-            running = 0;
-            int high = size - 1;
-            for (int i = size - 1; i >= 0; --i)
-            {
-                running += m_stats.histogram[static_cast<size_t>(i)];
-                if (running > limit)
-                {
-                    high = i;
-                    break;
-                }
-            }
-            const auto level = [this, size](int bin) { return size > 1 ? bin * m_domainMax / (size - 1) : 0; };
-            m_levelsCallback(level(low), qMax(level(high), level(low) + 1));
-        }
-
         void paintEvent(QPaintEvent*) override
         {
             QPainter painter(this);

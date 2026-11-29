@@ -215,8 +215,14 @@ A control connection is synchronous and processes one request at a time. Agent a
 - `ScopeOne.configs(group)`
 - `ScopeOne.current_config(group)`
 - `ScopeOne.set_config(group, config)`
+- `ScopeOne.config_preset(group, preset)`
 - `ScopeOne.set_config_preset(group, preset, settings)`
 - `ScopeOne.remove_config_preset(group, preset)`
+- `ScopeOne.rename_config_preset(group, preset, new_name)`
+- `ScopeOne.add_config_group(group, properties)`
+- `ScopeOne.remove_config_group(group)`
+- `ScopeOne.rename_config_group(group, new_name)`
+- `ScopeOne.set_config_group_properties(group, properties)`
 - `ScopeOne.light_sources()`
 - `ScopeOne.set_light_source(name, power_device, power_property, enable_device="", enable_property="", on_value="", off_value="", reading_device="", reading_property="")`
 - `ScopeOne.remove_static_layer(layer_key)`
@@ -235,6 +241,8 @@ Shapes drawn in the Analyze panel can also be ellipses, polygons and points. `li
 - `ScopeOne.set_property(device, property, value)`
 - `ScopeOne.read_exposure(camera="All")`
 - `ScopeOne.set_exposure(exposure_ms, camera="All")`
+- `ScopeOne.camera_pixel_size(camera)`
+- `ScopeOne.set_camera_pixel_size(camera, pixel_size_um)`
 - `ScopeOne.get_roi(camera)`
 - `ScopeOne.set_roi(camera, x, y, width, height)`
 - `ScopeOne.set_half_roi(camera)`
@@ -525,8 +533,14 @@ and the [action log](#action-log) instead, which say the same in fields.
 - `configs`: fields `group`; response `configs`.
 - `current_config`: fields `group`; response `config`.
 - `set_config`: fields `group`, `config`; response `config`.
+- `config_preset`: fields `group`, `preset`; response `settings`, each with `device`, `property` and `value`.
 - `set_config_preset`: fields `group`, `preset`, `settings` as a list of `device`, `property` and `value`; creates or replaces the preset in the loaded configuration.
 - `remove_config_preset`: fields `group`, `preset`.
+- `rename_config_preset`: fields `group`, `preset`, `newName`.
+- `add_config_group`: fields `group`, `properties` as a list of `device`, `property` and `value`; creates the group with one preset `Default` of these properties.
+- `remove_config_group`: fields `group`.
+- `rename_config_group`: fields `group`, `newName`.
+- `set_config_group_properties`: fields `group`, `properties` as in `add_config_group`; every preset of the group then sets these properties, keeping its value of a property it had and taking the given value of a new one.
 - `light_sources`: response `sources`, each with `name`, `enableDevice`, `enableProperty`, `onValue`, `offValue`, `powerDevice`, `powerProperty`, `readingDevice`, `readingProperty`.
 - `set_light_source`: the fields of one source in `light_sources`; `name`, `powerDevice` and `powerProperty` are required, the enable and reading properties are optional and the enable property needs different `onValue` and `offValue`. Adds or replaces the source of that name.
 - `remove_static_layer`: fields `layerKey`.
@@ -543,6 +557,8 @@ and the [action log](#action-log) instead, which say the same in fields.
 - `set_property`: fields `device`, `property`, `value`.
 - `read_exposure`: optional field `camera`; response `exposureMs`. For `All` the response also has `cameras`, the exposure of each camera, and `exposureMs` only when they are equal.
 - `set_exposure`: fields `exposureMs`, optional field `camera`; response may include the read-back `exposureMs`.
+- `camera_pixel_size`: fields `camera`; response `pixelSizeUm`, the size of a camera pixel in the sample in µm, 0 when it is not known.
+- `set_camera_pixel_size`: fields `camera`, `pixelSizeUm`; sets the calibrated pixel size, and 0 returns to the size the hardware configuration gives. Response `pixelSizeUm`, the size in effect.
 - `get_roi`: fields `camera`; response `x`, `y`, `width`, `height`.
 - `set_roi`: fields `camera`, `x`, `y`, `width`, `height`; response may include read-back ROI geometry.
 - `set_half_roi`: fields `camera`; response includes read-back ROI geometry.

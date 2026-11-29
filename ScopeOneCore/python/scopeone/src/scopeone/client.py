@@ -739,6 +739,11 @@ class ScopeOne:
         )
         return str(response.get("config", ""))
 
+    def config_preset(self, group: str, preset: str) -> list[dict]:
+        """The settings of preset of group, each a dict with "device", "property" and "value"."""
+        response = self._request({"type": "config_preset", "group": group, "preset": preset})
+        return list(response.get("settings", []))
+
     def set_config_preset(self, group: str, preset: str, settings: list[dict]) -> None:
         """Create or replace preset of group in the loaded configuration. Each setting is a dict
         with "device", "property" and "value"."""
@@ -747,6 +752,27 @@ class ScopeOne:
 
     def remove_config_preset(self, group: str, preset: str) -> None:
         self._request({"type": "remove_config_preset", "group": group, "preset": preset})
+
+    def rename_config_preset(self, group: str, preset: str, new_name: str) -> None:
+        self._request({"type": "rename_config_preset", "group": group, "preset": preset,
+                       "newName": new_name})
+
+    def add_config_group(self, group: str, properties: list[dict]) -> None:
+        """Create group with one preset Default that sets properties, each a dict with "device",
+        "property" and "value"."""
+        self._request({"type": "add_config_group", "group": group, "properties": list(properties)})
+
+    def remove_config_group(self, group: str) -> None:
+        self._request({"type": "remove_config_group", "group": group})
+
+    def rename_config_group(self, group: str, new_name: str) -> None:
+        self._request({"type": "rename_config_group", "group": group, "newName": new_name})
+
+    def set_config_group_properties(self, group: str, properties: list[dict]) -> None:
+        """Change the properties that the presets of group set. Each property is a dict with
+        "device", "property" and "value", the value a preset without that property takes."""
+        self._request({"type": "set_config_group_properties", "group": group,
+                       "properties": list(properties)})
 
     def light_sources(self) -> list[dict]:
         response = self._request({"type": "light_sources"})
@@ -934,6 +960,18 @@ class ScopeOne:
         )
         value = response.get("exposureMs")
         return None if value is None else float(value)
+
+    def camera_pixel_size(self, camera: str) -> float:
+        """Size of a camera pixel in the sample in µm, 0 when it is not known."""
+        response = self._request({"type": "camera_pixel_size", "camera": camera})
+        return float(response["pixelSizeUm"])
+
+    def set_camera_pixel_size(self, camera: str, pixel_size_um: float) -> float:
+        """Calibrate the pixel size of camera in µm. 0 returns to the size the hardware
+        configuration gives. Returns the size in effect."""
+        response = self._request({"type": "set_camera_pixel_size", "camera": camera,
+                                  "pixelSizeUm": float(pixel_size_um)})
+        return float(response["pixelSizeUm"])
 
     def get_roi(self, camera: str) -> tuple[int, int, int, int]:
         response = self._request(

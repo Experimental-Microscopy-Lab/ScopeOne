@@ -1886,7 +1886,7 @@ namespace scopeone::core
     {
         const QString camera = cameraId.trimmed();
         ActionRecord action(this, QStringLiteral("set_camera_pixel_size"),
-                            {{QStringLiteral("cameraId"), camera}, {QStringLiteral("pixelSizeUm"), pixelSizeUm}});
+                            {{QStringLiteral("camera"), camera}, {QStringLiteral("pixelSizeUm"), pixelSizeUm}});
         if (camera.isEmpty() || !std::isfinite(pixelSizeUm) || pixelSizeUm < 0.0)
         {
             return false;

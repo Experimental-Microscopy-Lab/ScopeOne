@@ -63,9 +63,12 @@ namespace scopeone::core
             QStringLiteral("load_config"), QStringLiteral("unload_config"),
             QStringLiteral("start_preview"), QStringLiteral("stop_preview"),
             QStringLiteral("set_config"), QStringLiteral("set_config_preset"),
-            QStringLiteral("remove_config_preset"), QStringLiteral("set_light_source"),
-            QStringLiteral("set_property"),
-            QStringLiteral("set_exposure"), QStringLiteral("set_roi"), QStringLiteral("set_half_roi"),
+            QStringLiteral("remove_config_preset"), QStringLiteral("rename_config_preset"),
+            QStringLiteral("add_config_group"), QStringLiteral("remove_config_group"),
+            QStringLiteral("rename_config_group"), QStringLiteral("set_config_group_properties"),
+            QStringLiteral("set_light_source"), QStringLiteral("set_property"),
+            QStringLiteral("set_exposure"), QStringLiteral("set_camera_pixel_size"),
+            QStringLiteral("set_roi"), QStringLiteral("set_half_roi"),
             QStringLiteral("clear_roi"), QStringLiteral("move_xy_relative"),
             QStringLiteral("move_z_relative"), QStringLiteral("move_xy_to"),
             QStringLiteral("move_z_to"), QStringLiteral("start_experiment"),
@@ -77,7 +80,10 @@ namespace scopeone::core
             QStringLiteral("save_experiment"), QStringLiteral("start_experiment"),
             QStringLiteral("save_frame_mapping"), QStringLiteral("session_save"),
             QStringLiteral("save_image_window"), QStringLiteral("set_config_preset"),
-            QStringLiteral("remove_config_preset"), QStringLiteral("set_light_source")
+            QStringLiteral("remove_config_preset"), QStringLiteral("rename_config_preset"),
+            QStringLiteral("add_config_group"), QStringLiteral("remove_config_group"),
+            QStringLiteral("rename_config_group"), QStringLiteral("set_config_group_properties"),
+            QStringLiteral("set_light_source")
         };
         const QStringList kProcessingMutationOperations{
             QStringLiteral("add_processing_module"), QStringLiteral("remove_processing_module"),
@@ -708,7 +714,10 @@ namespace scopeone::core
                 QStringLiteral("load_config"), QStringLiteral("unload_config"),
                 QStringLiteral("config_groups"), QStringLiteral("configs"),
                 QStringLiteral("current_config"), QStringLiteral("set_config"),
-                QStringLiteral("set_config_preset"), QStringLiteral("remove_config_preset"),
+                QStringLiteral("config_preset"), QStringLiteral("set_config_preset"),
+                QStringLiteral("remove_config_preset"), QStringLiteral("rename_config_preset"),
+                QStringLiteral("add_config_group"), QStringLiteral("remove_config_group"),
+                QStringLiteral("rename_config_group"), QStringLiteral("set_config_group_properties"),
                 QStringLiteral("set_light_source"), QStringLiteral("light_sources")
             }));
             groups.insert(QStringLiteral("preview"), QJsonArray::fromStringList(QStringList{
@@ -735,6 +744,7 @@ namespace scopeone::core
                 QStringLiteral("device_properties"), QStringLiteral("device_property_names"),
                 QStringLiteral("get_property"), QStringLiteral("set_property"),
                 QStringLiteral("read_exposure"), QStringLiteral("set_exposure"),
+                QStringLiteral("camera_pixel_size"), QStringLiteral("set_camera_pixel_size"),
                 QStringLiteral("get_roi"), QStringLiteral("set_roi"),
                 QStringLiteral("set_half_roi"), QStringLiteral("clear_roi"),
                 QStringLiteral("xy_stage_devices"), QStringLiteral("z_stage_devices"),
@@ -3398,19 +3408,47 @@ namespace scopeone::core
             return response;
         }
 
-        if (type == QStringLiteral("set_config_preset") || type == QStringLiteral("remove_config_preset"))
+        if (type == QStringLiteral("config_preset"))
         {
             const QString group = request.value(QStringLiteral("group")).toString().trimmed();
             const QString preset = request.value(QStringLiteral("preset")).toString().trimmed();
-            if (group.isEmpty() || preset.isEmpty())
-                return errorResponse(type, QStringLiteral("Missing group or preset"));
-            QString errorMessage;
-            bool ok;
-            if (type == QStringLiteral("set_config_preset"))
+            if (!m_scopeonecore->availableConfigs(group).contains(preset))
+                return errorResponse(type, QStringLiteral("Unknown group or preset"));
+            QJsonArray settings;
+            for (const auto& setting : m_scopeonecore->configPresetSettings(group, preset))
             {
-                const QJsonValue values = request.value(QStringLiteral("settings"));
-                if (!values.isArray()) return errorResponse(type, QStringLiteral("Missing settings array"));
-                QList<scopeone::core::ConfigSetting> settings;
+                settings.append(QJsonObject{{QStringLiteral("device"), setting.device},
+                                            {QStringLiteral("property"), setting.property},
+                                            {QStringLiteral("value"), setting.value}});
+            }
+            QJsonObject response = makeResponse(type, true);
+            response.insert(QStringLiteral("settings"), settings);
+            return response;
+        }
+
+        if (type == QStringLiteral("set_config_preset") || type == QStringLiteral("remove_config_preset")
+            || type == QStringLiteral("rename_config_preset") || type == QStringLiteral("add_config_group")
+            || type == QStringLiteral("remove_config_group") || type == QStringLiteral("rename_config_group")
+            || type == QStringLiteral("set_config_group_properties"))
+        {
+            const QString group = request.value(QStringLiteral("group")).toString().trimmed();
+            const QString preset = request.value(QStringLiteral("preset")).toString().trimmed();
+            const QString newName = request.value(QStringLiteral("newName")).toString().trimmed();
+            const bool presetRequest = type.endsWith(QStringLiteral("_config_preset"));
+            if (group.isEmpty() || (presetRequest && preset.isEmpty()))
+                return errorResponse(type, presetRequest ? QStringLiteral("Missing group or preset")
+                                                         : QStringLiteral("Missing group"));
+            if (type.startsWith(QStringLiteral("rename_")) && newName.isEmpty())
+                return errorResponse(type, QStringLiteral("Missing newName"));
+            // set_config_preset takes settings, add_config_group and set_config_group_properties properties
+            const QString listField = type == QStringLiteral("set_config_preset") ? QStringLiteral("settings")
+                                                                                 : QStringLiteral("properties");
+            QList<scopeone::core::ConfigSetting> settings;
+            if (type == QStringLiteral("set_config_preset") || type == QStringLiteral("add_config_group")
+                || type == QStringLiteral("set_config_group_properties"))
+            {
+                const QJsonValue values = request.value(listField);
+                if (!values.isArray()) return errorResponse(type, QStringLiteral("Missing %1 array").arg(listField));
                 for (const auto& value : values.toArray())
                 {
                     const QJsonObject item = value.toObject();
@@ -3418,9 +3456,23 @@ namespace scopeone::core
                                      item.value(QStringLiteral("property")).toString(),
                                      item.value(QStringLiteral("value")).toString()});
                 }
-                ok = m_scopeonecore->setConfigPreset(group, preset, settings, &errorMessage);
             }
-            else ok = m_scopeonecore->removeConfigPreset(group, preset, &errorMessage);
+            QString errorMessage;
+            bool ok = false;
+            if (type == QStringLiteral("set_config_preset"))
+                ok = m_scopeonecore->setConfigPreset(group, preset, settings, &errorMessage);
+            else if (type == QStringLiteral("remove_config_preset"))
+                ok = m_scopeonecore->removeConfigPreset(group, preset, &errorMessage);
+            else if (type == QStringLiteral("rename_config_preset"))
+                ok = m_scopeonecore->renameConfigPreset(group, preset, newName, &errorMessage);
+            else if (type == QStringLiteral("add_config_group"))
+                ok = m_scopeonecore->createConfigGroup(group, settings, &errorMessage);
+            else if (type == QStringLiteral("remove_config_group"))
+                ok = m_scopeonecore->removeConfigGroup(group, &errorMessage);
+            else if (type == QStringLiteral("rename_config_group"))
+                ok = m_scopeonecore->renameConfigGroup(group, newName, &errorMessage);
+            else
+                ok = m_scopeonecore->setConfigGroupProperties(group, settings, &errorMessage);
             if (!ok) return errorResponse(type, errorMessage);
             return makeResponse(type, true);
         }
@@ -3823,6 +3875,21 @@ namespace scopeone::core
             {
                 response.insert(QStringLiteral("error"), QStringLiteral("Failed to read exposure"));
             }
+            return response;
+        }
+
+        if (type == QStringLiteral("camera_pixel_size") || type == QStringLiteral("set_camera_pixel_size"))
+        {
+            const QString camera = request.value(QStringLiteral("camera")).toString().trimmed();
+            if (!m_scopeonecore->cameraIds().contains(camera))
+                return errorResponse(type, QStringLiteral("Missing or unknown camera"));
+            if (type == QStringLiteral("set_camera_pixel_size")
+                && !m_scopeonecore->setCameraPixelSizeUm(camera, request.value(QStringLiteral("pixelSizeUm")).toDouble(-1.0)))
+            {
+                return errorResponse(type, QStringLiteral("pixelSizeUm must be zero or positive"));
+            }
+            QJsonObject response = makeResponse(type, true);
+            response.insert(QStringLiteral("pixelSizeUm"), m_scopeonecore->cameraPixelSizeUm(camera));
             return response;
         }
 
