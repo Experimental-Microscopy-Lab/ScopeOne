@@ -45,6 +45,7 @@ class QTimer;
 namespace scopeone::core
 {
     class ImageSceneModel;
+    class ImageWorkspace;
 
     namespace internal
     {
@@ -306,8 +307,9 @@ namespace scopeone::core
         using HookPoint = scopeone::core::HookPoint;
         using HookReply = scopeone::core::HookReply;
 
-        // One change made to the microscope from outside the user interface: a Local API request
-        // (origin api), a console command (console) or a trigger action (trigger)
+        // One change made to the microscope: a Local API request (origin api), a console command
+        // (console), a trigger action (trigger) or an operation of the app itself, such as the user
+        // interface (gui)
         struct ActionLogEntry
         {
             QDateTime time;
@@ -316,6 +318,20 @@ namespace scopeone::core
             QJsonObject parameters;
             bool success{true};
             QString error;
+        };
+
+        // Held while a Local API request, a console command, a trigger action or an operation
+        // Core runs on its own calls into Core. The entry point that holds it logs the change,
+        // so the Core methods called inside record nothing. It counts per thread.
+        // MSVC does not export a nested class with its enclosing class, so main.cpp failed to link.
+        class SCOPEONE_CORE_EXPORT ActionScope
+        {
+        public:
+            ActionScope();
+            ~ActionScope();
+            ActionScope(const ActionScope&) = delete;
+            ActionScope& operator=(const ActionScope&) = delete;
+            static bool active();
         };
 
         explicit ScopeOneCore(QObject* parent = nullptr);
@@ -342,6 +358,7 @@ namespace scopeone::core
         // time is ISO 8601 UTC with milliseconds
         static QJsonObject actionLogEntryToJson(const ActionLogEntry& entry);
         ImageSceneModel* imageSceneModel() const { return m_imageSceneModel; }
+        ImageWorkspace* imageWorkspace() const { return m_imageWorkspace; }
 
         bool loadConfiguration(const QString& configPath);
         bool unloadConfiguration();
@@ -416,6 +433,8 @@ namespace scopeone::core
         void clearLiveFrames(const QString& cameraId);
         void clearProcessedFrames();
         bool getLayerHistogram(const QString& layerKey, HistogramStats& stats) const;
+        // "WxH" for a static or gallery layer, "WxH @ N FPS" for a live one
+        QString layerInfo(const QString& layerKey) const;
         void setActiveHistogramLayer(const QString& layerKey);
         bool autoLayerLevels(const QString& layerKey);
         bool fullLayerLevels(const QString& layerKey);
@@ -475,8 +494,10 @@ namespace scopeone::core
         // configuration load and unload. With settings it also reads the switch, the power setting
         // and the limits of the power.
         QFuture<QList<LightSourceState>> readLightSources(const QList<LightSource>& sources, bool settings);
-        // Sets a property on the hardware thread. The result is null on success, else the error.
-        QFuture<QString> writeProperty(const QString& deviceLabel, const QString& name, const QString& value);
+        // Switch a light source on or off with its on and off values, and set its power, on the
+        // hardware thread. The result is null on success, else the error.
+        QFuture<QString> setLightSourceEnabled(const QString& name, bool enabled);
+        QFuture<QString> setLightSourcePower(const QString& name, double power);
         QStringList availableConfigGroups() const;
         QStringList availableConfigs(const QString& configGroup) const;
         QString currentConfig(const QString& groupName) const;
@@ -484,7 +505,9 @@ namespace scopeone::core
         bool setConfig(const QString& groupName,
                        const QString& configName,
                        QString* errorMessage = nullptr);
-        bool addConfigGroup(const QString& groupName, QString* errorMessage = nullptr);
+        // A new group with one preset Default of the properties. Nothing changes when it fails.
+        bool createConfigGroup(const QString& groupName, const QList<ConfigSetting>& properties,
+                               QString* errorMessage = nullptr);
         bool removeConfigGroup(const QString& groupName, QString* errorMessage = nullptr);
         bool renameConfigGroup(const QString& groupName, const QString& newName, QString* errorMessage = nullptr);
         bool setConfigPreset(const QString& groupName, const QString& presetName,
@@ -521,8 +544,10 @@ namespace scopeone::core
         bool setProcessingBitDepth(ProcessingBitDepth bitDepth);
         QString realTimeProcessingSource() const;
         bool setRealTimeProcessingSource(const QString& cameraId);
-        // The recipe of the shared pipeline, or of the pipeline that a camera runs
+        // The recipe of the shared pipeline with the pipelines of the cameras that have their own,
+        // or of the pipeline that one camera runs
         ProcessingRecipe processingRecipe(const QString& cameraId = QString()) const;
+        // Replaces all pipelines and the bit depth at once; refused while real-time processing runs
         bool applyProcessingRecipe(const ProcessingRecipe& recipe, QString* errorMessage = nullptr);
         ImageFrame processFrame(const ImageFrame& frame) const;
         ImageFrame processFrameFrom(int startModuleIndex, const ImageFrame& frame) const;
@@ -575,13 +600,13 @@ namespace scopeone::core
         int hookTimeoutMs() const;
         // Thread safe. Answers request hookId, and is false when no event waits on it.
         bool replyHook(quint64 hookId, const HookReply& reply);
-        // Appends to the action log, which keeps the last 10000 entries
+        // Appends to the action log, which keeps the last 10000 entries. Thread safe.
         void logAction(const QString& origin,
                        const QString& operation,
                        const QJsonObject& parameters,
                        bool success,
                        const QString& error = QString());
-        // The entries at or after since, all of them for an invalid since
+        // The entries at or after since, all of them for an invalid since. Thread safe.
         QList<ActionLogEntry> actionLog(const QDateTime& since = QDateTime()) const;
 
 
@@ -589,8 +614,6 @@ namespace scopeone::core
         qint64 recordingMaxPendingWriteBytes() const;
         RecordingProgress recordingProgress() const;
         RecordingWriterStatus recordingWriterStatus() const;
-        bool startRecording(const ExperimentPlan& plan, const QStringList& activeCameraIds,
-                            QString* errorMessage = nullptr);
         void stopRecording();
         bool isRecording() const;
         bool startExperiment(const ExperimentDocument& document,
@@ -605,10 +628,12 @@ namespace scopeone::core
         QStringList recordingSessionIds() const;
         std::shared_ptr<RecordingSessionData> recordingSession(const QString& sessionId) const;
         bool closeRecordingSession(const QString& sessionId);
-        bool setRecordingSessionPresentation(
-            const std::shared_ptr<RecordingSessionData>& session,
-            const ExperimentDocument& presentation,
-            QString* errorMessage = nullptr);
+        // A session of the current raw frame of each camera, as a snap takes it. The format and
+        // the save fields of plan apply to the session. Null when no camera has a frame.
+        std::shared_ptr<RecordingSessionData> captureFrameSession(const QStringList& cameraIds,
+                                                                  const ExperimentPlan& plan);
+        // Both store the layers and markups of the image scene with the session before saving it,
+        // when the scene shows that session
         bool saveRecordingSession(const std::shared_ptr<RecordingSessionData>& session);
         bool saveRecordingSession(const std::shared_ptr<RecordingSessionData>& session,
                                   const RecordingSaveOptions& saveOptions);
@@ -761,6 +786,29 @@ namespace scopeone::core
                                 qint64 frameIndex,
                                 const QVariantList& measurements);
         bool runTrigger(const Trigger& trigger, const QString& cameraId, QString* errorMessage);
+        // How a gui entry merges into the gui entry before it, of the same operation and target
+        // within a second: an absolute value replaces it, a relative move adds to it
+        enum class Coalesce
+        {
+            None,
+            Replace,
+            Sum
+        };
+        class ActionRecord;
+        // Logs an operation with origin gui; the caller checks that no ActionScope is active
+        void recordAction(const QString& operation,
+                          const QJsonObject& parameters,
+                          bool success,
+                          const QString& error = QString(),
+                          Coalesce coalesce = Coalesce::None,
+                          const QString& target = QString());
+        void appendActionLocked(ActionLogEntry entry);
+        // The recording of a started experiment
+        bool startRecording(const ExperimentPlan& plan, QString* errorMessage);
+        // Stores the layers and markups of the image scene with session
+        void attachScenePresentation(const std::shared_ptr<RecordingSessionData>& session);
+        QFuture<QString> writeLightSource(const QString& operation, const QJsonObject& parameters,
+                                          const QString& deviceLabel, const QString& name, const QString& value);
         struct Managers;
 
         enum class FrameGraphStream
@@ -809,6 +857,7 @@ namespace scopeone::core
         void logConfigurationLoaded(const LoadConfigResult& result) const;
         void finishConfigurationLoadFailure(const LoadConfigResult& result,
                                             const QString& errorMessage);
+        void finishConfigurationAction(bool success, const QString& error);
         void clearConfigurationRuntime(bool notify, bool stopCameras);
         // Stops the DriverHosts of the cameras and devices on the hardware thread, as they can take
         // a second to exit, and then calls next
@@ -829,7 +878,10 @@ namespace scopeone::core
         void startConfigurationUnloadTask();
         quint64 queueStageMove(
             const QString& deviceLabel,
-            std::function<bool(QString*)> command);
+            std::function<bool(QString*)> command,
+            const QString& operation,
+            const QJsonObject& parameters,
+            Coalesce coalesce);
         bool isPropertyPreInit(const QString& deviceLabel, const QString& name) const;
         void ensureSceneLayer(const QString& layerKey,
                               const QString& sourceId,
@@ -847,6 +899,7 @@ namespace scopeone::core
         void handleProcessedFrame(const ImageFrame& frame);
         void recordLayerFrame(const QString& layerKey, quint64 count = 1);
         void updateLayerFrameRates();
+        void zeroStoppedLayerFrameRates();
         void flushProcessedFrames();
         void queuePreviewRawFrame(const ImageFrame& frame);
         void schedulePreviewFlush();
@@ -890,6 +943,7 @@ namespace scopeone::core
 
         std::unique_ptr<Managers> m_managers;
         ImageSceneModel* m_imageSceneModel{nullptr};
+        ImageWorkspace* m_imageWorkspace{nullptr};
         QStringList m_cameraIds;
         QString m_loadedConfigPath;
         QString m_loadedConfigSha256;
@@ -952,11 +1006,20 @@ namespace scopeone::core
         // The processing error logged last, so a module that fails on every frame logs it once
         QString m_lastProcessingError;
         static constexpr qsizetype kActionLogSize = 10000;
+        // A property write runs on the hardware pool and logs from there
+        mutable QMutex m_actionLogMutex;
         QList<ActionLogEntry> m_actionLog;
         // Entries ever appended, and their count when the last configuration finished loading,
         // where the log of a recording starts
         quint64 m_actionLogCount{0};
         quint64 m_configLoadedLogCount{0};
+        // Operation and target of the last gui entry, and the entry count it was appended at, which
+        // tells whether it is still the newest entry
+        QString m_coalesceKey;
+        quint64 m_coalesceCount{0};
+        // A load or unload started by the app, logged when it finishes
+        QString m_configurationAction;
+        QJsonObject m_configurationActionParameters;
     };
 }
 

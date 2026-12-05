@@ -215,8 +215,14 @@ A control connection is synchronous and processes one request at a time. Agent a
 - `ScopeOne.configs(group)`
 - `ScopeOne.current_config(group)`
 - `ScopeOne.set_config(group, config)`
+- `ScopeOne.config_preset(group, preset)`
 - `ScopeOne.set_config_preset(group, preset, settings)`
 - `ScopeOne.remove_config_preset(group, preset)`
+- `ScopeOne.rename_config_preset(group, preset, new_name)`
+- `ScopeOne.add_config_group(group, properties)`
+- `ScopeOne.remove_config_group(group)`
+- `ScopeOne.rename_config_group(group, new_name)`
+- `ScopeOne.set_config_group_properties(group, properties)`
 - `ScopeOne.light_sources()`
 - `ScopeOne.set_light_source(name, power_device, power_property, enable_device="", enable_property="", on_value="", off_value="", reading_device="", reading_property="")`
 - `ScopeOne.remove_static_layer(layer_key)`
@@ -235,6 +241,8 @@ Shapes drawn in the Analyze panel can also be ellipses, polygons and points. `li
 - `ScopeOne.set_property(device, property, value)`
 - `ScopeOne.read_exposure(camera="All")`
 - `ScopeOne.set_exposure(exposure_ms, camera="All")`
+- `ScopeOne.camera_pixel_size(camera)`
+- `ScopeOne.set_camera_pixel_size(camera, pixel_size_um)`
 - `ScopeOne.get_roi(camera)`
 - `ScopeOne.set_roi(camera, x, y, width, height)`
 - `ScopeOne.set_half_roi(camera)`
@@ -426,8 +434,11 @@ scope.set_hooks([])
 ### Action log
 
 Core logs every request listed under `hardwareMutationOperations` or
-`filesystemMutationOperations` in `capabilities` when it finishes, and every trigger action. An
-entry is
+`filesystemMutationOperations` in `capabilities` and every processing pipeline edit
+(`add_processing_module`, `remove_processing_module`, `set_processing_module_parameters`,
+`reset_processing_module_state`, `set_processing_bit_depth`, `set_realtime_processing`,
+`add_python_script`, `remove_python_script`) when it finishes, every trigger action, and the
+same kinds of change made in the app window. An entry is
 
 ```json
 {"time": "2026-11-13T09:41:07.312Z", "origin": "api", "operation": "set_exposure",
@@ -436,8 +447,15 @@ entry is
 
 `origin` is `api` for a Local API request, which covers the MCP server, `console` for a command
 typed in the app console, and `trigger` for a trigger action, whose `operation` is the action and
-whose `parameters` hold the trigger `index` and the `measurement` that fired it. `parameters` are
-the request fields without `type`, `requestId` and `confirm`. Core keeps the last 10000 entries.
+whose `parameters` hold the trigger `index` and the `measurement` that fired it, and `gui` for a
+change made in the app. `parameters` are the request fields without `type`, `requestId` and
+`confirm`. A `gui` entry uses the name and fields of the matching request, and a name of the same
+form for a change without one, such as `move_processing_module` or `snap`. Each change
+is logged once, by the request, trigger or control that started it, not by the steps it runs. A
+stage move is logged when it finishes. Repeated `gui` changes of one value within a second, such
+as dragging a slider, make one entry with the last value, repeated relative moves of one stage
+make one entry with their sum, and a `gui` property or processing change that keeps the value is
+not logged. Core keeps the last 10000 entries.
 
 When a recording ends, its metadata file (`<baseName>_metadata.json`, the experiment document
 written beside the data) gets the entries from the last configuration load before the recording
@@ -515,8 +533,14 @@ and the [action log](#action-log) instead, which say the same in fields.
 - `configs`: fields `group`; response `configs`.
 - `current_config`: fields `group`; response `config`.
 - `set_config`: fields `group`, `config`; response `config`.
+- `config_preset`: fields `group`, `preset`; response `settings`, each with `device`, `property` and `value`.
 - `set_config_preset`: fields `group`, `preset`, `settings` as a list of `device`, `property` and `value`; creates or replaces the preset in the loaded configuration.
 - `remove_config_preset`: fields `group`, `preset`.
+- `rename_config_preset`: fields `group`, `preset`, `newName`.
+- `add_config_group`: fields `group`, `properties` as a list of `device`, `property` and `value`; creates the group with one preset `Default` of these properties.
+- `remove_config_group`: fields `group`.
+- `rename_config_group`: fields `group`, `newName`.
+- `set_config_group_properties`: fields `group`, `properties` as in `add_config_group`; every preset of the group then sets these properties, keeping its value of a property it had and taking the given value of a new one.
 - `light_sources`: response `sources`, each with `name`, `enableDevice`, `enableProperty`, `onValue`, `offValue`, `powerDevice`, `powerProperty`, `readingDevice`, `readingProperty`.
 - `set_light_source`: the fields of one source in `light_sources`; `name`, `powerDevice` and `powerProperty` are required, the enable and reading properties are optional and the enable property needs different `onValue` and `offValue`. Adds or replaces the source of that name.
 - `remove_static_layer`: fields `layerKey`.
@@ -531,8 +555,10 @@ and the [action log](#action-log) instead, which say the same in fields.
 - `device_properties`: fields `device`, `fromCache`; response `properties`.
 - `get_property`: fields `device`, `property`, `fromCache`; response `value`.
 - `set_property`: fields `device`, `property`, `value`.
-- `read_exposure`: optional field `camera`; response `exposureMs`.
+- `read_exposure`: optional field `camera`; response `exposureMs`. For `All` the response also has `cameras`, the exposure of each camera, and `exposureMs` only when they are equal.
 - `set_exposure`: fields `exposureMs`, optional field `camera`; response may include the read-back `exposureMs`.
+- `camera_pixel_size`: fields `camera`; response `pixelSizeUm`, the size of a camera pixel in the sample in µm, 0 when it is not known.
+- `set_camera_pixel_size`: fields `camera`, `pixelSizeUm`; sets the calibrated pixel size, and 0 returns to the size the hardware configuration gives. Response `pixelSizeUm`, the size in effect.
 - `get_roi`: fields `camera`; response `x`, `y`, `width`, `height`.
 - `set_roi`: fields `camera`, `x`, `y`, `width`, `height`; response may include read-back ROI geometry.
 - `set_half_roi`: fields `camera`; response includes read-back ROI geometry.
@@ -673,6 +699,7 @@ The server returns `ok: false` and a short actionable `error` string. Recording 
 - Frame reads use a shared-memory export block.
 - The package itself depends on `numpy` and `pywin32`. `Pillow` is only needed if you want notebook/image display helpers in your own code.
 - Runnable examples are in `examples/`: `example_minimal.ipynb` for a first session, `demo_mmconfig_api_walkthrough.ipynb` for most of the API on the demo configuration, `example_config_stage_record.py` for configuration, stage and recording, `example_hooks.py` for acquisition hooks, `example_image_scene_sync.py` for markups, `processing_offset.py` for a processing module, `processing_frequency_filter.py` for one that leaves the heavy work to scipy, and for the iSCAT Landing scene of the example camera `processing_landing.py`, a module that measures each particle landing, and `example_landing.py`, which builds the pipeline and the trigger around it and saves every recording.
+- `../napari-scopeone` is a napari dock built on this client: live view, snaps and recordings as napari layers, with examples that track diffusing particles and show a Z series of beads in 3D.
 
 ## Build
 

@@ -13,6 +13,7 @@ ScopeOneCore/
 |-- internal/           Private headers used only while building ScopeOneCore
 |-- src/                C++ implementations, with the CUDA and ONNX modules in src/cuda and src/inference
 |-- python/scopeone/    External Python client for a running ScopeOne app
+|-- python/napari-scopeone/  napari plugin that acquires through the Python client
 |-- cmake/              CMake package configuration templates
 |-- external/           Third-party dependencies and device adapter sources
 |-- build/              Generated build tree
@@ -120,6 +121,7 @@ The installed headers in `include/scopeone` and `include/sdk/scopeone` are the s
 
 - `ScopeOneCore.h` provides the main hardware, acquisition, processing, recording and frame-graph facade.
 - `ProcessingPipeline.h`, `ExperimentDocument.h` and `ImageSceneModel.h` are Core-owned runtime models and services.
+- `LocalApiServer.h` is the Local API, and `ImageWorkspace.h` holds the open image documents.
 - `DriverSDK.h` includes the headers of the public driver contract: `Camera.h`, `DaqDevice.h`, `Device.h`, `Driver.h`, `HardwareCapabilities.h`, `HardwareTypes.h`, `ImageFrame.h` and `SignalSource.h`. The `scopeone::DriverSDK` CMake target provides them.
 - `ProcessingTypes.h` holds the processing module base class and the descriptors of modules and their parameters.
 - `DriverManifest.h` is how ScopeOne discovers drivers and reads their manifests. `SharedFrame.h` and `DhmReconstruction.h` serve the application. None of them are driver contracts.
@@ -127,7 +129,9 @@ The installed headers in `include/scopeone` and `include/sdk/scopeone` are the s
 
 External code should enter through these headers and `scopeone::core::ScopeOneCore`. Internal managers are implementation details and must not become alternate access paths.
 
-There are two providers. `ScopeOneProvider` loads the `ScopeOneDevice` lines of the configuration file: each starts one device of a driver in a DriverHost of its own, with the `ScopeOneProperty` lines of its label as pre-init properties, and registers it under that label. A driver that reports several devices registers them as `<label>.1`, `<label>.2` and so on. `MicroManagerProvider` runs the Micro-Manager device adapters of the configuration. It runs the camera of a configuration with one camera in ScopeOne, and each camera of a configuration with more in a DriverHost of its own, so two cameras of the same model do not share one vendor library. Providers use ScopeOne logical device IDs and publish `ImageFrame` objects through `Camera::FrameSink`. The sink copies a frame before it returns, so a frame can point into the buffer of the camera SDK through `QByteArray::fromRawData` instead of being copied by the driver first.
+The Local API is part of Core. `LocalApiServer` answers framed JSON requests on a local socket, sends the events of Core to the sockets subscribed to them and hands frames over in shared memory. The image documents in `ImageWorkspace` belong to Core as well, so an image can be opened, processed and saved through the API without a window. The desktop window, the Python client, napari-scopeone and `ScopeOneMcpServer` are clients of the same Core, and `ScopeOne --headless` runs Core and the Local API without a window.
+
+There are two providers. `ScopeOneProvider` loads the `ScopeOneDevice` lines of the configuration file: each starts one device of a driver in a DriverHost of its own, with the `ScopeOneProperty` lines of its label as pre-init properties, and registers it under that label. A driver that reports several devices registers them as `<label>.1`, `<label>.2` and so on. A label is unique across the whole cfg, as in Micro-Manager, because requests name a device only by its label: a `ScopeOneDevice` line that reuses the label of a Micro-Manager device is not loaded and is reported. `MicroManagerProvider` runs the Micro-Manager device adapters of the configuration. It runs the camera of a configuration with one camera in ScopeOne, and each camera of a configuration with more in a DriverHost of its own, so two cameras of the same model do not share one vendor library. Providers use ScopeOne logical device IDs and publish `ImageFrame` objects through `Camera::FrameSink`. The sink copies a frame before it returns, so a frame can point into the buffer of the camera SDK through `QByteArray::fromRawData` instead of being copied by the driver first.
 
 Inside Core, the rest of Core reaches hardware only through `HardwareRuntime`. It routes each call to the provider of the device and answers the calls that span providers itself, such as all cameras, the default stages and shutter, and the frame delivery to the live view, live processing and recording. Every provider, `MicroManagerProvider` as well as each driver, offers its devices through the same interfaces of the driver SDK, so a driver can do what Micro-Manager does here, from hardware sequences to autofocus. How
 frames are delivered and paused is ScopeOne's own policy and stays out of the driver SDK.

@@ -30,6 +30,7 @@ namespace scopeone::ui
 namespace scopeone::core
 {
     class ImageSceneModel;
+    class LocalApiServer;
     class ScopeOneCore;
 }
 
@@ -45,13 +46,14 @@ namespace scopeone::ui
     class ConsoleWidget;
     class DeviceControlWidget;
     class RecordingWidget;
-    class ScopeOneLocalApiServer;
     class MainWindow : public QMainWindow, public ToolContext
     {
         Q_OBJECT
 
     public:
-        explicit MainWindow(scopeone::core::ScopeOneCore* core, QWidget* parent = nullptr);
+        MainWindow(scopeone::core::ScopeOneCore* core,
+                   scopeone::core::LocalApiServer* localApiServer,
+                   QWidget* parent = nullptr);
         ~MainWindow() override = default;
 
         scopeone::core::ScopeOneCore& core() const override;
@@ -72,7 +74,6 @@ namespace scopeone::ui
         void setupSignalWiring();
         void setupStatusBar();
         void setupTools();
-
         void setupMenuBar();
         void setupDeviceControl();
         void setupInspect();
@@ -93,7 +94,6 @@ namespace scopeone::ui
         void applyLoadedCameraState(const QStringList& cameraIds);
         void applyNoCameraState();
         void refreshDevicePanels(bool fromCache = false);
-        void applyStoredApplicationSettings();
         void logStartupSummary();
         void openSettingsDialog();
         void openImageDialog();
@@ -147,7 +147,7 @@ namespace scopeone::ui
         scopeone::core::ImageSceneModel* m_imageSceneModel{nullptr};
         PreviewWidget* m_previewWidget{nullptr};
         ConsoleWidget* m_consoleWidget{nullptr};
-        ScopeOneLocalApiServer* m_localApiServer{nullptr};
+        scopeone::core::LocalApiServer* m_localApiServer{nullptr};
 
         QDockWidget* m_propertyDockWidget{nullptr};
         QDockWidget* m_configPresetDockWidget{nullptr};

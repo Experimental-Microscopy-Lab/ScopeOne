@@ -6,38 +6,38 @@
 #include <QHash>
 #include <QSet>
 #include <QString>
-#include <QStringList>
 #include <QThreadPool>
 #include <functional>
-#include <memory>
 
 #include "scopeone/ScopeOneCore.h"
+#include "scopeone/scopeone_core_export.h"
 
 class QLocalServer;
 class QLocalSocket;
 
-namespace scopeone::ui
+namespace scopeone::core
 {
-    class PreviewWidget;
-    class ImageWorkspace;
+    class ImageSceneModel;
 
-    class ScopeOneLocalApiServer : public QObject
+    // The Local API: answers framed JSON requests on a local socket, sends the events of Core to
+    // the sockets subscribed to them and hands frames over in shared memory.
+    class SCOPEONE_CORE_EXPORT LocalApiServer : public QObject
     {
         Q_OBJECT
 
     public:
         using ResponseCallback = std::function<void(QJsonObject)>;
 
-        explicit ScopeOneLocalApiServer(scopeone::core::ScopeOneCore* core,
-                                        PreviewWidget* previewWidget,
-                                        ImageWorkspace* imageWorkspace,
-                                        QObject* parent = nullptr);
-        ~ScopeOneLocalApiServer() override;
+        explicit LocalApiServer(ScopeOneCore* core, QObject* parent = nullptr);
+        ~LocalApiServer() override;
 
-        QJsonObject processRequest(const QJsonObject& request);
         void dispatchRequest(const QJsonObject& request, ResponseCallback callback);
 
     private:
+        // Writes one frame to the shared frame mapping and adds the mapping fields to response
+        bool exportFrame(const ImageFrame& frame, QJsonObject& response, QString& errorMessage);
+        static bool intField(const QJsonObject& object, const QString& key, int& value);
+        QJsonObject processRequest(const QJsonObject& request);
         void handleNewConnection();
         void handleSocketReadyRead(QLocalSocket* socket);
         void handleSocketDisconnected(QLocalSocket* socket);
@@ -56,20 +56,18 @@ namespace scopeone::ui
                                  QJsonObject response,
                                  const QJsonValue& requestId);
         bool processAsyncRequest(const QJsonObject& request, const ResponseCallback& finish);
-        scopeone::core::ExperimentDocument createExperimentDocument();
+        ExperimentDocument createExperimentDocument();
         QJsonObject experimentStatusResponse(const QString& type,
                                              const QString& experimentId) const;
-        bool exportFrameToSharedMemory(const scopeone::core::ImageFrame& frame,
-                                       scopeone::core::ImageFrame& exportedFrame,
+        bool exportFrameToSharedMemory(const ImageFrame& frame,
+                                       ImageFrame& exportedFrame,
                                        QString& errorMessage);
         bool importFrameFromSharedMemory(const QString& cameraId,
-                                         scopeone::core::ImageFrame& frame,
+                                         ImageFrame& frame,
                                          QString& errorMessage);
 
-        scopeone::core::ScopeOneCore* m_scopeonecore{nullptr};
-        PreviewWidget* m_previewWidget{nullptr};
-        ImageWorkspace* m_imageWorkspace{nullptr};
-        scopeone::core::ImageSceneModel* m_sceneModel{nullptr};
+        ScopeOneCore* m_scopeonecore{nullptr};
+        ImageSceneModel* m_sceneModel{nullptr};
         QLocalServer* m_server{nullptr};
         QHash<QLocalSocket*, QByteArray> m_readBuffers;
         // The events each subscribed socket receives
@@ -85,4 +83,4 @@ namespace scopeone::ui
         uchar* m_frameMappingView{nullptr};
         int m_frameShmFd{-1};
     };
-} // namespace scopeone::ui
+} // namespace scopeone::core

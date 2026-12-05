@@ -18,11 +18,12 @@
 #include "scopeone/ImageSceneModel.h"
 #include "ImageGalleryWidget.h"
 #include "ImageWorkspace.h"
+#include "scopeone/ImageWorkspace.h"
 #include "ImageProcessingWidget.h"
 #include "RecordingWidget.h"
 #include "SettingsDialog.h"
 #include "DriversDialog.h"
-#include "ScopeOneLocalApiServer.h"
+#include "scopeone/LocalApiServer.h"
 
 #include <QAction>
 #include <QVBoxLayout>
@@ -84,7 +85,6 @@ namespace scopeone::ui
         constexpr qsizetype kMaxRecentConfigurations = 8;
         // Bump when dock widgets change so stale saved layouts are ignored
         constexpr int kWindowLayoutVersion = 1;
-        constexpr qint64 kDefaultRecordedMaxBytes = 16ll * 1024 * 1024 * 1024;
 
         // The paths of a recent list whose files are still there
         QStringList existingFiles(const QStringList& paths)
@@ -150,54 +150,21 @@ namespace scopeone::ui
             dock->show();
             dock->raise();
         }
-
-        // Detect the standard 64 bit Micro-Manager installation
-        QString detectedMicroManagerDirectory()
-        {
-#ifdef Q_OS_WIN
-            const QString programFiles = qEnvironmentVariable("ProgramFiles");
-            if (programFiles.isEmpty())
-            {
-                return {};
-            }
-            const QString directoryPath = QDir(programFiles).filePath(QStringLiteral("Micro-Manager-2.0"));
-            const QDir directory(directoryPath);
-            if (directory.exists()
-                && !directory.entryList({QStringLiteral("mmgr_dal_*.dll")}, QDir::Files).isEmpty())
-            {
-                return QDir::cleanPath(directory.absolutePath());
-            }
-#endif
-            return {};
-        }
-
-        void updateSessionPresentation(
-            scopeone::core::ScopeOneCore& core,
-            const scopeone::core::ImageSceneModel& sceneModel,
-            const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session)
-        {
-            QString errorMessage;
-            if (!core.setRecordingSessionPresentation(session, sceneModel.document(), &errorMessage))
-            {
-                qWarning().noquote() << QStringLiteral("Failed to persist image presentation: %1")
-                                          .arg(errorMessage);
-            }
-        }
     }
 
     // Build the main shell around the shared core facade
-    MainWindow::MainWindow(scopeone::core::ScopeOneCore* core, QWidget* parent)
+    MainWindow::MainWindow(scopeone::core::ScopeOneCore* core,
+                           scopeone::core::LocalApiServer* localApiServer,
+                           QWidget* parent)
         : QMainWindow(parent)
           , m_imageSceneModel(core ? core->imageSceneModel() : nullptr)
+          , m_localApiServer(localApiServer)
           , m_scopeonecore(core)
     {
-        applyStoredApplicationSettings();
         m_imageWorkspace = new ImageWorkspace(core, this, this);
         setupUI();
         m_imageWorkspace->setLiveViewer(m_previewWidget);
         setupSignalWiring();
-        m_localApiServer = new ScopeOneLocalApiServer(
-            m_scopeonecore, m_previewWidget, m_imageWorkspace, this);
         m_consoleWidget->setApiDispatcher(
             [this](const QJsonObject& request,
                    std::function<void(const QJsonObject&)> callback)
@@ -362,7 +329,6 @@ namespace scopeone::ui
             m_closeSaveProgress->show();
             for (const auto& session : unsavedSessions)
             {
-                updateSessionPresentation(*m_scopeonecore, *m_imageSceneModel, session);
                 m_scopeonecore->saveRecordingSession(session);
             }
             return;
@@ -421,9 +387,11 @@ namespace scopeone::ui
         connect(m_scopeonecore, &scopeone::core::ScopeOneCore::deviceStateChanged,
                 this, [this]()
                 {
+                    // Every write emits this, and reading all properties from the hardware here
+                    // blocked the window for each step of a slider. The cache holds the written value.
                     if (!m_scopeonecore->configurationOperationRunning())
                     {
-                        refreshDevicePanels(false);
+                        refreshDevicePanels(true);
                     }
                 },
                 Qt::QueuedConnection);
@@ -436,7 +404,6 @@ namespace scopeone::ui
                         const QSignalBlocker blocker(m_liveAction);
                         m_liveAction->setChecked(running);
                     }
-                    m_previewWidget->resetLiveFrameRates();
                     m_deviceControlWidget->setPreviewRunning(running);
                     m_deviceControlWidget->setControlTargetEnabled(!running);
                     setStatusLabelText(m_statusPreviewLabel,
@@ -475,7 +442,7 @@ namespace scopeone::ui
                         return;
                     }
 
-                    m_imageWorkspace->openSession(session, QFileInfo(filePath).fileName());
+                    m_scopeonecore->imageWorkspace()->openSession(session, QFileInfo(filePath).fileName());
                     // The layers of the opened image are what comes next, so the View tab comes forward
                     showDock(m_viewDockWidget);
                     m_saveImageAsAction->setEnabled(true);
@@ -490,8 +457,6 @@ namespace scopeone::ui
                 this, &MainWindow::handleRoiDrawn);
         connect(m_previewWidget, &PreviewWidget::imageFilesDropped,
                 this, &MainWindow::openImages);
-        connect(m_scopeonecore, &scopeone::core::ScopeOneCore::layerFrameRatesUpdated,
-                m_previewWidget, &PreviewWidget::setLayerFrameRates);
         connect(m_scopeonecore, &scopeone::core::ScopeOneCore::previewRawFrameReady,
                 this, [this](const scopeone::core::ImageFrame& frame)
                 {
@@ -517,22 +482,22 @@ namespace scopeone::ui
                     const QString layerKey = m_previewWidget->setGraphStaticLayerFrame(sourceId, frame);
                     m_previewWidget->setLayerSliceCount(
                         layerKey,
-                        m_imageWorkspace->layerSliceCount(layerKey));
-                    m_previewWidget->setLayerStackShape(layerKey, m_imageWorkspace->layerStackShape(layerKey));
-                    m_previewWidget->setLayerComposite(layerKey, m_imageWorkspace->isComposite(layerKey));
+                        m_scopeonecore->imageWorkspace()->layerSliceCount(layerKey));
+                    m_previewWidget->setLayerStackShape(layerKey, m_scopeonecore->imageWorkspace()->layerStackShape(layerKey));
+                    m_previewWidget->setLayerComposite(layerKey, m_scopeonecore->imageWorkspace()->isComposite(layerKey));
                     schedulePreviewCursorStatusRefresh();
                 });
-        connect(m_imageWorkspace, &ImageWorkspace::stackShapeChanged, this, [this](const QString& layerKey)
+        connect(m_scopeonecore->imageWorkspace(), &scopeone::core::ImageWorkspace::stackShapeChanged, this, [this](const QString& layerKey)
         {
-            m_previewWidget->setLayerStackShape(layerKey, m_imageWorkspace->layerStackShape(layerKey));
-            m_previewWidget->setLayerComposite(layerKey, m_imageWorkspace->isComposite(layerKey));
+            m_previewWidget->setLayerStackShape(layerKey, m_scopeonecore->imageWorkspace()->layerStackShape(layerKey));
+            m_previewWidget->setLayerComposite(layerKey, m_scopeonecore->imageWorkspace()->isComposite(layerKey));
         });
         connect(m_previewWidget, &PreviewWidget::layerCompositeRequested, this,
-                [this](const QString& layerKey, bool enabled) { m_imageWorkspace->setComposite(layerKey, enabled); });
+                [this](const QString& layerKey, bool enabled) { m_scopeonecore->imageWorkspace()->setComposite(layerKey, enabled); });
         connect(m_previewWidget, &PreviewWidget::layerSliceIndexRequested,
                 this, [this](const QString& layerKey, int sliceIndex)
                 {
-                    m_imageWorkspace->setLayerSliceIndex(layerKey, sliceIndex);
+                    m_scopeonecore->imageWorkspace()->setLayerSliceIndex(layerKey, sliceIndex);
                 });
         connect(m_scopeonecore, &scopeone::core::ScopeOneCore::staticFrameRemoved,
                 this, [this](const QString& sourceId)
@@ -648,7 +613,7 @@ namespace scopeone::ui
         connect(m_imageProcessingWidget, &ImageProcessingWidget::processingStarted,
                 this, [this]()
                 {
-                    m_imageWorkspace->activateLiveViewer();
+                    m_scopeonecore->imageWorkspace()->setActiveDocument({});
                     setStatusLabelText(m_statusProcessingLabel,
                                        tr("Processing: Live"),
                                        tr("Processing is running"));
@@ -685,25 +650,25 @@ namespace scopeone::ui
                 this, [this](const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session)
                 {
                     m_imageGalleryWidget->addSession(session, tr("Processed Stack"));
-                    m_imageWorkspace->openSession(session, tr("Processed Stack"));
+                    m_scopeonecore->imageWorkspace()->openSession(session, tr("Processed Stack"));
                 });
 
-        connect(m_imageWorkspace, &ImageWorkspace::sessionAvailable,
+        connect(m_scopeonecore->imageWorkspace(), &scopeone::core::ImageWorkspace::sessionAvailable,
                 m_imageGalleryWidget, &ImageGalleryWidget::addSession);
         connect(m_imageWorkspace, &ImageWorkspace::activeViewerChanged,
                 this, [this]()
                 {
-                    m_deviceControlWidget->setViewerContext(m_imageWorkspace->isLiveViewerActive());
+                    m_deviceControlWidget->setViewerContext(m_scopeonecore->imageWorkspace()->activeDocumentId().isEmpty());
                     updateDimensionViewActions();
                 });
         connect(m_imageWorkspace, &ImageWorkspace::viewDimensionModeChanged,
                 this, &MainWindow::updateDimensionViewActions);
-        connect(m_imageWorkspace, &ImageWorkspace::activeDocumentChanged,
+        connect(m_scopeonecore->imageWorkspace(), &scopeone::core::ImageWorkspace::activeDocumentChanged,
                 this, [this](const QString& documentId)
                 {
                     m_saveImageAsAction->setEnabled(!documentId.isEmpty());
                 });
-        connect(m_imageWorkspace, &ImageWorkspace::documentSaveFinished,
+        connect(m_scopeonecore->imageWorkspace(), &scopeone::core::ImageWorkspace::documentSaveFinished,
                 this, [this](const QString&, bool success, const QString& message)
                 {
                     showStatusMessage(message, success ? 5000 : 8000);
@@ -718,7 +683,6 @@ namespace scopeone::ui
                 this,
                 [this](const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session)
                 {
-                    updateSessionPresentation(*m_scopeonecore, *m_imageSceneModel, session);
                     m_imageGalleryWidget->addSession(session);
                     showDock(m_imageGalleryDockWidget);
                 });
@@ -775,7 +739,7 @@ namespace scopeone::ui
                         showStatusMessage(tr("No gallery image available for preview"), 5000);
                         return;
                     }
-                    m_imageWorkspace->openSession(session);
+                    m_scopeonecore->imageWorkspace()->openSession(session);
                     // The layers of the opened image are what comes next, so the View tab comes forward
                     showDock(m_viewDockWidget);
                 });
@@ -792,7 +756,6 @@ namespace scopeone::ui
                 {
                     for (const auto& session : sessions)
                     {
-                        updateSessionPresentation(*m_scopeonecore, *m_imageSceneModel, session);
                         m_scopeonecore->saveRecordingSession(session);
                     }
                 });
@@ -805,7 +768,6 @@ namespace scopeone::ui
                     {
                         return;
                     }
-                    updateSessionPresentation(*m_scopeonecore, *m_imageSceneModel, session);
                     if (!m_scopeonecore->saveRecordingSession(session, options))
                     {
                         showStatusMessage(tr("Could not start saving the selected session"), 5000);
@@ -879,7 +841,7 @@ namespace scopeone::ui
             m_welcome->hide();
         });
         connect(m_previewWidget, &PreviewWidget::availableLayerKeysChanged, this, [this]() { updateWelcome(); });
-        connect(m_imageWorkspace, &ImageWorkspace::documentsChanged, this, [this]() { updateWelcome(); });
+        connect(m_scopeonecore->imageWorkspace(), &scopeone::core::ImageWorkspace::documentsChanged, this, [this]() { updateWelcome(); });
         QTimer::singleShot(0, this, [this]() { updateWelcome(); });
         QTimer::singleShot(400, this, &MainWindow::restoreSessionPrompt);
         setupTools();
@@ -1086,7 +1048,7 @@ namespace scopeone::ui
             return;
         }
         m_imageGalleryWidget->addSession(session, title);
-        m_imageWorkspace->openSession(session, title);
+        m_scopeonecore->imageWorkspace()->openSession(session, title);
         showStatusMessage(tr("Images added to Gallery"), 5000);
     }
 
@@ -1352,9 +1314,9 @@ namespace scopeone::ui
             {
                 return;
             }
-            const bool sideBySide = m_previewWidget->layerLayoutMode() != PreviewWidget::LayerLayoutMode::SideBySide;
-            m_previewWidget->setLayerLayoutMode(sideBySide ? PreviewWidget::LayerLayoutMode::SideBySide
-                                                           : PreviewWidget::LayerLayoutMode::Overlay);
+            using LayerLayout = scopeone::core::ImageSceneModel::LayerLayout;
+            const bool sideBySide = m_imageSceneModel->layerLayout() != LayerLayout::SideBySide;
+            m_imageSceneModel->setLayerLayout(sideBySide ? LayerLayout::SideBySide : LayerLayout::Overlay);
             showStatusMessage(sideBySide ? tr("Layout: Grid Split View") : tr("Layout: Overlay Blended"), 2000);
         });
         addAction(toggleLayoutAction);
@@ -1610,7 +1572,7 @@ namespace scopeone::ui
     // Create the processing module dock
     void MainWindow::setupImageProcessing()
     {
-        m_imageProcessingWidget = new ImageProcessingWidget(m_scopeonecore, m_imageWorkspace, this);
+        m_imageProcessingWidget = new ImageProcessingWidget(m_scopeonecore, this);
         connect(m_imageProcessingWidget, &ImageProcessingWidget::problem, this, &MainWindow::notifyError);
 
         // The right side docks share one tab group, which starts on Control
@@ -1718,7 +1680,7 @@ namespace scopeone::ui
             return;
         }
 
-        m_imageWorkspace->activateLiveViewer();
+        m_scopeonecore->imageWorkspace()->setActiveDocument({});
 
         m_scopeonecore->clearStaticFrames();
 
@@ -1853,29 +1815,6 @@ namespace scopeone::ui
         m_deviceControlWidget->refreshStageDevices();
     }
 
-    // Restore persistent settings that affect core behavior
-    void MainWindow::applyStoredApplicationSettings()
-    {
-        QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
-
-        const qint64 recordedMaxBytes = settings
-                                        .value(
-                                            QStringLiteral("Recording/MaxPendingWriteBytes"), kDefaultRecordedMaxBytes)
-                                        .toLongLong();
-        m_scopeonecore->setRecordingMaxPendingWriteBytes(recordedMaxBytes);
-
-        const QString adapterDirectoryKey = QStringLiteral("Hardware/MicroManagerDirectory");
-        const QString adapterDirectory = settings.contains(adapterDirectoryKey)
-                                             ? settings.value(adapterDirectoryKey).toString().trimmed()
-                                             : detectedMicroManagerDirectory();
-        if (!m_scopeonecore->setAdditionalDeviceAdapterSearchPaths(
-                adapterDirectory.isEmpty() ? QStringList{} : QStringList{adapterDirectory}))
-        {
-            qWarning().noquote() << QStringLiteral("Ignoring invalid Micro-Manager directory: %1")
-                                    .arg(adapterDirectory);
-        }
-    }
-
     // Record the application startup state in one place
     void MainWindow::logStartupSummary()
     {
@@ -1974,7 +1913,7 @@ namespace scopeone::ui
         };
 
         QString msg;
-        if (preview->layerLayoutMode() == PreviewWidget::LayerLayoutMode::SideBySide)
+        if (preview->sceneModel()->layerLayout() == scopeone::core::ImageSceneModel::LayerLayout::SideBySide)
         {
             msg = QStringLiteral("[%1] X: %2  Y: %3 | Val: %4")
                       .arg(preview->layerName(activeTarget.layerKey))
@@ -2014,7 +1953,6 @@ namespace scopeone::ui
     // Edit persistent application settings
     void MainWindow::openSettingsDialog()
     {
-        const qint64 currentValue = m_scopeonecore->recordingMaxPendingWriteBytes();
         QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
         const QString widgetStyle = settings.value(
             QStringLiteral("Appearance/Style"),
@@ -2024,7 +1962,7 @@ namespace scopeone::ui
             QStringLiteral("system")).toString();
 
         const QStringList adapterPaths = m_scopeonecore->additionalDeviceAdapterSearchPaths();
-        SettingsDialog dialog(currentValue > 0 ? currentValue : kDefaultRecordedMaxBytes,
+        SettingsDialog dialog(m_scopeonecore->recordingMaxPendingWriteBytes(),
                               adapterPaths.value(0),
                               widgetStyle,
                               colorScheme,
@@ -2138,7 +2076,7 @@ namespace scopeone::ui
     // The welcome card lies over the viewer while nothing is open
     void MainWindow::updateWelcome()
     {
-        const bool empty = m_previewWidget->availableLayerKeys().isEmpty() && m_imageWorkspace->documents().isEmpty();
+        const bool empty = m_previewWidget->availableLayerKeys().isEmpty() && m_scopeonecore->imageWorkspace()->documents().isEmpty();
         if (empty)
         {
             QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
@@ -2165,7 +2103,7 @@ namespace scopeone::ui
     {
         QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
         QStringList titles;
-        for (const auto& document : m_imageWorkspace->documents())
+        for (const auto& document : m_scopeonecore->imageWorkspace()->documents())
         {
             titles.append(document.title);
         }
@@ -2186,7 +2124,7 @@ namespace scopeone::ui
         QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
         const QStringList paths = settings.value(QStringLiteral("Session/OpenImages")).toStringList();
         settings.remove(QStringLiteral("Session/OpenImages"));
-        if (paths.isEmpty() || !m_imageWorkspace->documents().isEmpty())
+        if (paths.isEmpty() || !m_scopeonecore->imageWorkspace()->documents().isEmpty())
         {
             return;
         }

@@ -10,30 +10,8 @@
 namespace scopeone::ui::stack
 {
     using scopeone::core::StackShape;
-
-    inline int planeIndex(const StackShape& shape, int c, int z, int t)
-    {
-        int index = 0;
-        for (const QChar letter : shape.order)
-        {
-            const int position = letter == QLatin1Char('C') ? c : (letter == QLatin1Char('Z') ? z : t);
-            index = index * shape.axisSize(letter) + position;
-        }
-        return index;
-    }
-
-    inline void coordinates(const StackShape& shape, int index, int& c, int& z, int& t)
-    {
-        c = z = t = 0;
-        for (int i = shape.order.size() - 1; i >= 0; --i)
-        {
-            const QChar letter = shape.order.at(i);
-            const int size = shape.axisSize(letter);
-            int& position = letter == QLatin1Char('C') ? c : (letter == QLatin1Char('Z') ? z : t);
-            position = index % size;
-            index /= size;
-        }
-    }
+    using scopeone::core::planeIndex;
+    using scopeone::core::coordinates;
 
     inline int& coordinate(int& c, int& z, int& t, QChar axis)
     {

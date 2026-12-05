@@ -325,8 +325,11 @@ namespace scopeone::core
     bool HardwareConfiguration::namesScopeOneDevice(const QString& value) const
     {
         if (value.isEmpty() || microManagerDeviceLabels().contains(value)) return false;
-        for (const auto& device : scopeOneDevices())
-            if (value == device.label || value.startsWith(device.label + QLatin1Char('.'))) return true;
+        // Every ScopeOneDevice line counts, also one not loaded for the label of a Micro-Manager
+        // device: its peripherals were otherwise handed to MMCore, which failed the whole load
+        for (const Line& line : m_lines)
+            if (line.kind == Kind::ScopeOneDevice
+                && (value == line.fields[1] || value.startsWith(line.fields[1] + QLatin1Char('.')))) return true;
         return false;
     }
 
@@ -356,14 +359,18 @@ namespace scopeone::core
     QList<HardwareConfiguration::ScopeOneDevice> HardwareConfiguration::scopeOneDevices() const
     {
         QList<ScopeOneDevice> devices;
+        // A hand-written cfg could give a ScopeOne device the label of a Micro-Manager device, and
+        // both were loaded under one label, so the Micro-Manager device keeps it
+        const QStringList microManagerLabels = microManagerDeviceLabels();
         for (const Line& line : m_lines)
         {
             if (line.kind != Kind::ScopeOneDevice)
             {
                 continue;
             }
-            const bool used = std::any_of(devices.cbegin(), devices.cend(),
-                                          [&](const ScopeOneDevice& existing) { return existing.label == line.fields[1]; });
+            const bool used = microManagerLabels.contains(line.fields[1])
+                || std::any_of(devices.cbegin(), devices.cend(),
+                               [&](const ScopeOneDevice& existing) { return existing.label == line.fields[1]; });
             if (!used)
             {
                 devices.append({line.fields[1], line.fields[2], line.fields[3], {}});
@@ -499,11 +506,18 @@ namespace scopeone::core
         QStringList rejected;
         QStringList labels;
         QStringList malformed;
+        const QStringList microManagerLabels = microManagerDeviceLabels();
         for (const Line& line : m_lines)
         {
             if (line.kind == Kind::ScopeOneDevice)
             {
-                if (labels.contains(line.fields[1]))
+                if (microManagerLabels.contains(line.fields[1]))
+                {
+                    rejected.append(QStringLiteral("%1 (label of a Micro-Manager device)").arg(line.fields[1]));
+                    // Its ScopeOneProperty lines are not reported again as lines without a device
+                    labels.append(line.fields[1]);
+                }
+                else if (labels.contains(line.fields[1]))
                 {
                     rejected.append(QStringLiteral("%1 (label used twice)").arg(line.fields[1]));
                 }

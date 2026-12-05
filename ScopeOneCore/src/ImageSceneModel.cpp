@@ -148,11 +148,42 @@ namespace scopeone::core
         const scopeone::core::ExperimentDocument& document)
     {
         m_document = document;
-        m_sourceDisplayTransforms.clear();
-        m_autoStretchLayerIds.clear();
+        // Clearing every flip, rotation and auto stretch here dropped the user's display settings
+        // whenever a recording or an experiment replaced the document; only those of sources and
+        // layers the new document no longer has go
+        QStringList droppedSourceIds;
+        for (auto it = m_sourceDisplayTransforms.begin(); it != m_sourceDisplayTransforms.end();)
+        {
+            if (hasSource(it.key()))
+            {
+                ++it;
+                continue;
+            }
+            droppedSourceIds.append(it.key());
+            it = m_sourceDisplayTransforms.erase(it);
+        }
+        QStringList droppedLayerIds;
+        for (auto it = m_autoStretchLayerIds.begin(); it != m_autoStretchLayerIds.end();)
+        {
+            if (layerIndex(*it) >= 0)
+            {
+                ++it;
+                continue;
+            }
+            droppedLayerIds.append(*it);
+            it = m_autoStretchLayerIds.erase(it);
+        }
         m_nextMarkupId = 1;
         emit layersChanged();
         emit markupsChanged();
+        for (const QString& sourceId : std::as_const(droppedSourceIds))
+        {
+            emit sourceDisplayTransformChanged(sourceId);
+        }
+        for (const QString& layerId : std::as_const(droppedLayerIds))
+        {
+            emit layerAutoStretchChanged(layerId, false);
+        }
     }
 
     QStringList ImageSceneModel::layerIds() const
@@ -902,6 +933,47 @@ namespace scopeone::core
     QString ImageSceneModel::roleName(MarkupRole role)
     {
         return documentMarkupRoleName(role);
+    }
+
+    ImageSceneModel::LayerLayout ImageSceneModel::layerLayout() const
+    {
+        return m_layerLayout;
+    }
+
+    bool ImageSceneModel::setLayerLayout(LayerLayout layout)
+    {
+        if (m_layerLayout == layout)
+        {
+            return false;
+        }
+        m_layerLayout = layout;
+        emit layerLayoutChanged(m_layerLayout);
+        return true;
+    }
+
+    QString ImageSceneModel::layerLayoutName(LayerLayout layout)
+    {
+        return layout == LayerLayout::Overlay ? QStringLiteral("overlay")
+                                              : QStringLiteral("side_by_side");
+    }
+
+    bool ImageSceneModel::layerLayoutFromName(const QString& name, LayerLayout& layout)
+    {
+        QString normalized = name.trimmed().toLower();
+        normalized.remove(QLatin1Char('_'));
+        normalized.remove(QLatin1Char('-'));
+        normalized.remove(QLatin1Char(' '));
+        if (normalized == QStringLiteral("overlay"))
+        {
+            layout = LayerLayout::Overlay;
+            return true;
+        }
+        if (normalized == QStringLiteral("sidebyside"))
+        {
+            layout = LayerLayout::SideBySide;
+            return true;
+        }
+        return false;
     }
 
     QString ImageSceneModel::layerKindName(LayerKind layerKind)

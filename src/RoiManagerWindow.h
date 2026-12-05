@@ -9,6 +9,11 @@
 class QCheckBox;
 class QListWidget;
 
+namespace scopeone::core
+{
+    class ScopeOneCore;
+}
+
 namespace scopeone::ui
 {
     class ImageWorkspace;
@@ -21,7 +26,7 @@ namespace scopeone::ui
         Q_OBJECT
 
     public:
-        explicit RoiManagerWindow(ImageWorkspace* workspace, QWidget* parent = nullptr);
+        RoiManagerWindow(scopeone::core::ScopeOneCore* core, ImageWorkspace* workspace, QWidget* parent = nullptr);
 
     signals:
         // Measure these shapes on the current slice, or on every slice of the stack
@@ -37,6 +42,7 @@ namespace scopeone::ui
         void saveShapes();
         void openShapes();
 
+        scopeone::core::ScopeOneCore* m_core{nullptr};
         ImageWorkspace* m_workspace{nullptr};
         QPointer<scopeone::core::ImageSceneModel> m_scene;
         QString m_layerKey;

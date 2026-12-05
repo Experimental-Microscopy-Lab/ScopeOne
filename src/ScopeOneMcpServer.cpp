@@ -735,7 +735,7 @@ namespace
                 ToolAccess::Confirmed),
             makeTool(
                 QStringLiteral("read_exposure"),
-                QStringLiteral("Read camera exposure in milliseconds"),
+                QStringLiteral("Read camera exposure in milliseconds. All also answers the exposure of each camera"),
                 inputProperties({
                     {QStringLiteral("camera"),
                      inputProperty(QStringLiteral("string"), QStringLiteral("Camera ID or All"), QStringLiteral("All"))}

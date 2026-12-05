@@ -1,5 +1,6 @@
 #include "scopeone/ScopeOneCore.h"
 #include "scopeone/ImageSceneModel.h"
+#include "scopeone/ImageWorkspace.h"
 #include "internal/ScanImageAssembler.h"
 
 #include "internal/FrameBufferUtils.h"
@@ -60,6 +61,25 @@ namespace
 
     // The Python scripts the user added, in the settings beside the interpreter of the Settings dialog
     const QString kPythonScriptsKey = QStringLiteral("Python/Scripts");
+
+    // Detect the standard 64 bit Micro-Manager installation
+    QString detectedMicroManagerDirectory()
+    {
+#ifdef Q_OS_WIN
+        const QString programFiles = qEnvironmentVariable("ProgramFiles");
+        if (programFiles.isEmpty())
+        {
+            return {};
+        }
+        const QDir directory(QDir(programFiles).filePath(QStringLiteral("Micro-Manager-2.0")));
+        if (directory.exists()
+            && !directory.entryList({QStringLiteral("mmgr_dal_*.dll")}, QDir::Files).isEmpty())
+        {
+            return QDir::cleanPath(directory.absolutePath());
+        }
+#endif
+        return {};
+    }
 
     struct ImageOpenTask
     {
@@ -475,20 +495,40 @@ namespace
         plan.metadataFileName = recordingMetadataFileName(plan.baseName);
     }
 
-    bool processingRecipesEqual(const scopeone::core::ProcessingRecipe& left,
-                                const scopeone::core::ProcessingRecipe& right)
+    bool processingStepsEqual(const QList<scopeone::core::ProcessingModuleRecipe>& left,
+                              const QList<scopeone::core::ProcessingModuleRecipe>& right)
     {
-        if (left.bitDepth != right.bitDepth || left.modules.size() != right.modules.size())
+        if (left.size() != right.size())
         {
             return false;
         }
-        for (qsizetype index = 0; index < left.modules.size(); ++index)
+        for (qsizetype index = 0; index < left.size(); ++index)
         {
-            const auto& leftModule = left.modules.at(index);
-            const auto& rightModule = right.modules.at(index);
+            const auto& leftModule = left.at(index);
+            const auto& rightModule = right.at(index);
             if (leftModule.moduleId != rightModule.moduleId
                 || leftModule.schemaVersion != rightModule.schemaVersion
-                || leftModule.parameters != rightModule.parameters)
+                || leftModule.parameters != rightModule.parameters
+                || leftModule.enabled != rightModule.enabled)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool processingRecipesEqual(const scopeone::core::ProcessingRecipe& left,
+                                const scopeone::core::ProcessingRecipe& right)
+    {
+        if (left.bitDepth != right.bitDepth
+            || !processingStepsEqual(left.modules, right.modules)
+            || left.cameraPipelines.keys() != right.cameraPipelines.keys())
+        {
+            return false;
+        }
+        for (auto it = left.cameraPipelines.constBegin(); it != left.cameraPipelines.constEnd(); ++it)
+        {
+            if (!processingStepsEqual(it.value(), right.cameraPipelines.value(it.key())))
             {
                 return false;
             }
@@ -692,32 +732,6 @@ namespace
         return devicePropertiesObject;
     }
 
-    // Keep only presentation entries backed by a valid image layer
-    void filterRecordingPresentation(
-        const scopeone::core::ExperimentDocument& presentation,
-        QList<scopeone::core::DocumentLayer>& layers,
-        QList<scopeone::core::DocumentMarkup>& markups)
-    {
-        layers.clear();
-        markups.clear();
-        QSet<QString> layerIds;
-        for (const auto& layer : presentation.layers)
-        {
-            if (layer.width > 0 && layer.height > 0)
-            {
-                layers.append(layer);
-                layerIds.insert(layer.id);
-            }
-        }
-        for (const auto& markup : presentation.markups)
-        {
-            if (layerIds.contains(markup.layerId))
-            {
-                markups.append(markup);
-            }
-        }
-    }
-
     // The modules among ids that a step of the shared pipeline or of a camera's own one uses
     QStringList usedProcessingModules(const scopeone::core::ScopeOneCore& core, const QStringList& ids)
     {
@@ -826,8 +840,29 @@ namespace scopeone::core
         return m_rawFrames;
     }
 
+    // A recipe read from JSON holds whole numbers as qlonglong and may hold an integral double, so
+    // requiring the same type rejected every module whose parameters come back that way; numbers
+    // compare by value, everything else by type and value
     static bool equalCanonicalParameter(const QVariant& actual, const QVariant& expected)
     {
+        const auto integer = [](const QVariant& value)
+        {
+            const int id = value.metaType().id();
+            return id == QMetaType::Int || id == QMetaType::LongLong
+                || id == QMetaType::UInt || id == QMetaType::ULongLong;
+        };
+        const auto number = [&integer](const QVariant& value)
+        {
+            return integer(value) || value.metaType().id() == QMetaType::Double;
+        };
+        if (integer(actual) && integer(expected))
+        {
+            return actual.toLongLong() == expected.toLongLong() && actual.toULongLong() == expected.toULongLong();
+        }
+        if (number(actual) && number(expected))
+        {
+            return actual.toDouble() == expected.toDouble();
+        }
         return actual.metaType().id() == expected.metaType().id()
             && actual == expected;
     }
@@ -1134,6 +1169,105 @@ namespace scopeone::core
         return frame.isValid() ? frame : ImageFrame{};
     }
 
+    namespace
+    {
+        thread_local int t_actionScopeDepth = 0;
+
+        QJsonArray configSettingsToJson(const QList<ConfigSetting>& settings)
+        {
+            QJsonArray array;
+            for (const ConfigSetting& setting : settings)
+            {
+                array.append(QJsonObject{{QStringLiteral("device"), setting.device},
+                                         {QStringLiteral("property"), setting.property},
+                                         {QStringLiteral("value"), setting.value}});
+            }
+            return array;
+        }
+
+        // The pipeline arguments of the Local API, where the shared pipeline has no camera
+        QJsonObject processingParameters(const QString& cameraId, QJsonObject parameters = {})
+        {
+            if (!cameraId.trimmed().isEmpty())
+            {
+                parameters.insert(QStringLiteral("cameraId"), cameraId.trimmed());
+            }
+            return parameters;
+        }
+    }
+
+    ScopeOneCore::ActionScope::ActionScope()
+    {
+        ++t_actionScopeDepth;
+    }
+
+    ScopeOneCore::ActionScope::~ActionScope()
+    {
+        --t_actionScopeDepth;
+    }
+
+    bool ScopeOneCore::ActionScope::active()
+    {
+        return t_actionScopeDepth > 0;
+    }
+
+    // Logs one operation of the app when it returns, unless an ActionScope was active when it began.
+    // It holds a scope itself, so the Core methods the operation calls record nothing. The result is
+    // false until done() sets it, so an early return logs a failure.
+    class ScopeOneCore::ActionRecord
+    {
+    public:
+        ActionRecord(ScopeOneCore* core,
+                     const QString& operation,
+                     QJsonObject parameters,
+                     QString* errorMessage = nullptr,
+                     Coalesce coalesce = Coalesce::None,
+                     const QString& target = QString())
+            : m_record(!ActionScope::active()),
+              m_core(core),
+              m_operation(operation),
+              m_parameters(std::move(parameters)),
+              m_errorMessage(errorMessage),
+              m_coalesce(coalesce),
+              m_target(target)
+        {
+        }
+
+        ~ActionRecord()
+        {
+            if (m_record)
+            {
+                m_core->recordAction(m_operation, m_parameters, m_success,
+                                     m_errorMessage ? *m_errorMessage : QString(), m_coalesce, m_target);
+            }
+        }
+
+        ActionRecord(const ActionRecord&) = delete;
+        ActionRecord& operator=(const ActionRecord&) = delete;
+
+        bool records() const { return m_record; }
+        void setParameter(const QString& key, const QJsonValue& value) { m_parameters.insert(key, value); }
+        // For an operation that changed nothing
+        void skip() { m_record = false; }
+        bool done(bool success)
+        {
+            m_success = success;
+            return success;
+        }
+
+    private:
+        // Before the scope, so it is read before the scope counts
+        bool m_record;
+        ActionScope m_scope;
+        ScopeOneCore* m_core;
+        QString m_operation;
+        QJsonObject m_parameters;
+        QString* m_errorMessage;
+        Coalesce m_coalesce;
+        QString m_target;
+        bool m_success{false};
+    };
+
     struct ScopeOneCore::Managers
     {
         struct PendingProcessedFrame
@@ -1412,6 +1546,7 @@ namespace scopeone::core
         m_imageSceneModel = new ImageSceneModel(this);
         connect(m_imageSceneModel, &ImageSceneModel::markupsChanged,
                 this, &ScopeOneCore::syncLineProfileFromScene);
+        m_imageWorkspace = new ImageWorkspace(this, this);
         m_managers->hardwareRuntime = new HardwareRuntime(this);
         connect(m_managers->hardwareRuntime, &HardwareRuntime::devicesChanged,
                 this, [this]()
@@ -1421,6 +1556,8 @@ namespace scopeone::core
                 });
         connect(m_managers->hardwareRuntime, &HardwareRuntime::previewStateChanged,
                 this, &ScopeOneCore::previewStateChanged);
+        connect(this, &ScopeOneCore::previewStateChanged,
+                this, &ScopeOneCore::zeroStoppedLayerFrameRates);
         m_managers->recordingManager = new RecordingManager(this);
         m_managers->signalSourceManager = m_managers->hardwareRuntime->signalSourceManager();
         m_managers->daqDeviceManager = m_managers->hardwareRuntime->daqDeviceManager();
@@ -1450,6 +1587,7 @@ namespace scopeone::core
                 // recording are in it too. It is counted by entries, not by the wall clock, which
                 // can step back.
                 QJsonArray actionLog;
+                const QMutexLocker locker(&m_actionLogMutex);
                 const quint64 firstCount = m_actionLogCount - static_cast<quint64>(m_actionLog.size());
                 const qsizetype first = m_configLoadedLogCount > firstCount
                                             ? static_cast<qsizetype>(m_configLoadedLogCount - firstCount)
@@ -1630,6 +1768,22 @@ namespace scopeone::core
         connect(m_managers->imageProcessingManager, &ImageProcessingManager::measurementsReady,
                 this, &ScopeOneCore::handleMeasurements, Qt::QueuedConnection);
 
+        // The stored settings that change how the core records and finds device adapters, the
+        // same with or without a window
+        QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
+        setRecordingMaxPendingWriteBytes(
+            settings.value(QStringLiteral("Recording/MaxPendingWriteBytes"), recordingMaxPendingWriteBytes())
+                .toLongLong());
+        const QString adapterDirectoryKey = QStringLiteral("Hardware/MicroManagerDirectory");
+        const QString adapterDirectory = settings.contains(adapterDirectoryKey)
+                                             ? settings.value(adapterDirectoryKey).toString().trimmed()
+                                             : detectedMicroManagerDirectory();
+        if (!setAdditionalDeviceAdapterSearchPaths(
+                adapterDirectory.isEmpty() ? QStringList{} : QStringList{adapterDirectory}))
+        {
+            qWarning().noquote() << QStringLiteral("Ignoring invalid Micro-Manager directory: %1")
+                                    .arg(adapterDirectory);
+        }
     }
 
     // Release loaded devices before the facade is destroyed
@@ -1731,9 +1885,15 @@ namespace scopeone::core
     bool ScopeOneCore::setCameraPixelSizeUm(const QString& cameraId, double pixelSizeUm)
     {
         const QString camera = cameraId.trimmed();
+        ActionRecord action(this, QStringLiteral("set_camera_pixel_size"),
+                            {{QStringLiteral("camera"), camera}, {QStringLiteral("pixelSizeUm"), pixelSizeUm}});
         if (camera.isEmpty() || !std::isfinite(pixelSizeUm) || pixelSizeUm < 0.0)
         {
             return false;
+        }
+        if (m_managers->cameraPixelSizesUm.value(camera, 0.0) == pixelSizeUm)
+        {
+            action.skip();
         }
         if (pixelSizeUm == 0.0)
         {
@@ -1743,7 +1903,7 @@ namespace scopeone::core
         {
             m_managers->cameraPixelSizesUm.insert(camera, pixelSizeUm);
         }
-        return true;
+        return action.done(true);
     }
 
     // Return external device adapter directories searched after the application directory
@@ -1797,6 +1957,7 @@ namespace scopeone::core
             m_loadedConfigSha256 = QString::fromLatin1(
                 QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex());
         }
+        const QMutexLocker locker(&m_actionLogMutex);
         m_configLoadedLogCount = m_actionLogCount;
     }
 
@@ -1890,8 +2051,19 @@ namespace scopeone::core
         m_configurationFailedDevices = result.failedDevices;
         m_configurationOperationRunning = false;
         qCritical().noquote() << QStringLiteral("Configuration failed: %1").arg(m_configurationError);
+        finishConfigurationAction(false, m_configurationError);
         emit hardwareConfigurationChanged();
         emit configurationLoadFinished(false, result, m_configurationError);
+    }
+
+    // Logs a load or unload that the app started, when it finishes
+    void ScopeOneCore::finishConfigurationAction(bool success, const QString& error)
+    {
+        if (!m_configurationAction.isEmpty())
+        {
+            recordAction(m_configurationAction, m_configurationActionParameters, success, error);
+            m_configurationAction.clear();
+        }
     }
 
     // Releases hardware synchronously during facade destruction
@@ -1979,19 +2151,31 @@ namespace scopeone::core
     bool ScopeOneCore::loadConfiguration(const QString& configPath)
     {
         const QString path = configPath.trimmed();
+        const bool record = !ActionScope::active();
+        const ActionScope scope;
+        const QJsonObject parameters{{QStringLiteral("configPath"), path}};
+        const auto refuse = [&](const QString& error)
+        {
+            m_configurationError = error;
+            if (record) recordAction(QStringLiteral("load_config"), parameters, false, error);
+            return false;
+        };
         if (path.isEmpty())
         {
-            m_configurationError = QStringLiteral("Configuration path is empty");
-            return false;
+            return refuse(QStringLiteral("Configuration path is empty"));
         }
         if (!QFileInfo(path).isFile())
         {
-            m_configurationError = QStringLiteral("Configuration file does not exist: %1").arg(path);
-            return false;
+            return refuse(QStringLiteral("Configuration file does not exist: %1").arg(path));
         }
         if (!canStartConfigurationOperation())
         {
-            return false;
+            return refuse(m_configurationError);
+        }
+        if (record)
+        {
+            m_configurationAction = QStringLiteral("load_config");
+            m_configurationActionParameters = parameters;
         }
         qInfo().noquote() << QStringLiteral("Loading configuration: %1").arg(path);
 
@@ -2050,6 +2234,7 @@ namespace scopeone::core
                     startup->deleteLater();
                     m_configurationOperationRunning = false;
                     logConfigurationLoaded(result);
+                    finishConfigurationAction(true, {});
                     emit hardwareConfigurationChanged();
                     emit configurationLoadFinished(true, result, {});
                 });
@@ -2151,9 +2336,17 @@ namespace scopeone::core
     // Unloads devices on the serialized hardware worker
     bool ScopeOneCore::unloadConfiguration()
     {
+        const bool record = !ActionScope::active();
+        const ActionScope scope;
         if (!canStartConfigurationOperation())
         {
+            if (record) recordAction(QStringLiteral("unload_config"), {}, false, m_configurationError);
             return false;
+        }
+        if (record)
+        {
+            m_configurationAction = QStringLiteral("unload_config");
+            m_configurationActionParameters = {};
         }
 
         m_configurationError.clear();
@@ -2194,6 +2387,7 @@ namespace scopeone::core
             {
                 qCritical().noquote() << QStringLiteral("Configuration unload failed: %1").arg(m_configurationError);
             }
+            finishConfigurationAction(task.success, m_configurationError);
             emit hardwareConfigurationChanged();
             emit configurationUnloadFinished(task.success, m_configurationError);
             watcher->deleteLater();
@@ -2213,6 +2407,7 @@ namespace scopeone::core
     {
         // Route preview to one camera or all cameras
         const QString target = cameraIdOrAll.trimmed();
+        ActionRecord action(this, QStringLiteral("start_preview"), {{QStringLiteral("camera"), target}});
         if (m_configurationOperationRunning || target.isEmpty())
         {
             return false;
@@ -2222,16 +2417,24 @@ namespace scopeone::core
         {
             emit previewStateChanged(true);
         }
-        return started;
+        return action.done(started);
     }
 
     // Stop preview for one camera or the full camera set
     bool ScopeOneCore::stopPreview(const QString& cameraIdOrAll, QString* errorMessage)
     {
         const QString target = cameraIdOrAll.trimmed();
+        ActionRecord action(this, QStringLiteral("stop_preview"), {{QStringLiteral("camera"), target}}, errorMessage);
         if (m_configurationOperationRunning || target.isEmpty())
         {
             return false;
+        }
+        // Changing the control target stops the previews of the other cameras, running or not, which
+        // logged a stop for every idle camera
+        const QStringList running = runningPreviewCameraIds();
+        if (target.compare(QStringLiteral("All"), Qt::CaseInsensitive) == 0 ? running.isEmpty() : !running.contains(target))
+        {
+            action.skip();
         }
         // A recording waits for the live frames of its cameras, so they keep running until it stops
         const QStringList recording = m_managers->recordingManager->liveRecordingCameraIds();
@@ -2250,13 +2453,16 @@ namespace scopeone::core
         {
             emit previewStateChanged(!runningPreviewCameraIds().isEmpty());
         }
-        return stopped;
+        return action.done(stopped);
     }
 
     // Submit exposure changes through the active camera manager
     bool ScopeOneCore::setExposure(const QString& cameraIdOrAll, double exposureMs, QString* errorMessage)
     {
         const QString target = cameraIdOrAll.trimmed();
+        ActionRecord action(this, QStringLiteral("set_exposure"),
+                            {{QStringLiteral("camera"), target}, {QStringLiteral("exposureMs"), exposureMs}},
+                            errorMessage, Coalesce::Replace, target);
         if (m_configurationOperationRunning || target.isEmpty())
         {
             return false;
@@ -2266,13 +2472,16 @@ namespace scopeone::core
         {
             emit deviceStateChanged();
         }
-        return ok;
+        return action.done(ok);
     }
 
     // Apply an ROI rectangle to a camera
     bool ScopeOneCore::setROI(const QString& cameraId, int x, int y, int width, int height)
     {
         const QString target = cameraId.trimmed();
+        ActionRecord action(this, QStringLiteral("set_roi"),
+                            {{QStringLiteral("camera"), target}, {QStringLiteral("x"), x}, {QStringLiteral("y"), y},
+                             {QStringLiteral("width"), width}, {QStringLiteral("height"), height}});
         if (m_configurationOperationRunning || target.isEmpty())
         {
             return false;
@@ -2283,13 +2492,14 @@ namespace scopeone::core
             clearLiveFrames(target);
             emit deviceStateChanged();
         }
-        return ok;
+        return action.done(ok);
     }
 
     // Apply a centered ROI with half the current width and height
     bool ScopeOneCore::setHalfROI(const QString& cameraId)
     {
         const QString target = cameraId.trimmed();
+        ActionRecord action(this, QStringLiteral("set_half_roi"), {{QStringLiteral("camera"), target}});
         if (m_configurationOperationRunning
             || target.isEmpty()
             || target.compare(QStringLiteral("All"), Qt::CaseInsensitive) == 0)
@@ -2318,12 +2528,13 @@ namespace scopeone::core
         const int height = qMax(1, sourceHeight / 2);
         const int x = originX + (sourceWidth - width) / 2;
         const int y = originY + (sourceHeight - height) / 2;
-        return setROI(target, x, y, width, height);
+        return action.done(setROI(target, x, y, width, height));
     }
 
     bool ScopeOneCore::clearROI(const QString& cameraId)
     {
         const QString target = cameraId.trimmed();
+        ActionRecord action(this, QStringLiteral("clear_roi"), {{QStringLiteral("camera"), target}});
         if (m_configurationOperationRunning || target.isEmpty())
         {
             return false;
@@ -2352,7 +2563,7 @@ namespace scopeone::core
         {
             emit deviceStateChanged();
         }
-        return ok;
+        return action.done(ok);
     }
 
     // Read the active hardware ROI rectangle from a camera
@@ -2377,6 +2588,13 @@ namespace scopeone::core
                                         QString* errorMessage)
     {
         const QString sourceId = config.sourceId.trimmed();
+        ActionRecord action(this, QStringLiteral("start_signal_trace"),
+                            {{QStringLiteral("sourceId"), sourceId},
+                             {QStringLiteral("sampleIntervalSeconds"), config.sampleIntervalSeconds},
+                             {QStringLiteral("durationMs"), config.durationMs},
+                             {QStringLiteral("scanImage"), config.scanImage.enabled},
+                             {QStringLiteral("sourceSettings"), QJsonObject::fromVariantMap(config.sourceSettings)}},
+                            errorMessage);
         std::shared_ptr<internal::ScanImageAssembler> assembler;
         if (config.scanImage.enabled)
         {
@@ -2421,12 +2639,14 @@ namespace scopeone::core
             m_managers->scanImageAssemblers.remove(sourceId);
             m_managers->scanImageSessions.remove(sourceId);
         }
-        return true;
+        return action.done(true);
     }
 
     void ScopeOneCore::stopSignalTrace(const QString& sourceId)
     {
+        ActionRecord action(this, QStringLiteral("stop_signal_trace"), {{QStringLiteral("sourceId"), sourceId}});
         m_managers->signalSourceManager->stopTrace(sourceId);
+        action.done(true);
     }
 
     SignalSourceState ScopeOneCore::signalSourceState(const QString& sourceId) const
@@ -2447,12 +2667,23 @@ namespace scopeone::core
     bool ScopeOneCore::startDaqSession(const DaqSessionConfig& config,
                                        QString* errorMessage)
     {
-        return m_managers->daqDeviceManager->start(config, errorMessage);
+        // The task names; the waveforms are too large for the log
+        QJsonArray tasks;
+        for (const auto& task : config.rasterScans) tasks.append(task.name);
+        for (const auto& task : config.pulseTasks) tasks.append(task.name);
+        for (const auto& task : config.analogTasks) tasks.append(task.name);
+        for (const auto& task : config.digitalTasks) tasks.append(task.name);
+        ActionRecord action(this, QStringLiteral("start_daq_session"),
+                            {{QStringLiteral("deviceId"), config.deviceId}, {QStringLiteral("tasks"), tasks}},
+                            errorMessage);
+        return action.done(m_managers->daqDeviceManager->start(config, errorMessage));
     }
 
     void ScopeOneCore::stopDaqSession(const QString& deviceId)
     {
+        ActionRecord action(this, QStringLiteral("stop_daq_session"), {{QStringLiteral("deviceId"), deviceId}});
         m_managers->daqDeviceManager->stop(deviceId);
+        action.done(true);
     }
 
     QString ScopeOneCore::daqStateMessage(const QString& deviceId) const
@@ -2967,6 +3198,24 @@ namespace scopeone::core
         m_layerFrameCounts[layerKey] += count;
     }
 
+    QString ScopeOneCore::layerInfo(const QString& layerKey) const
+    {
+        DocumentLayer layer;
+        if (!m_imageSceneModel->findLayer(layerKey, layer) || layer.width <= 0 || layer.height <= 0)
+        {
+            return {};
+        }
+        if (layer.kind == DocumentLayerKind::Static || layer.kind == DocumentLayerKind::Gallery)
+        {
+            return QStringLiteral("%1x%2").arg(layer.width).arg(layer.height);
+        }
+        QMutexLocker locker(&m_layerFrameRateMutex);
+        return QStringLiteral("%1x%2 @ %3 FPS")
+            .arg(layer.width)
+            .arg(layer.height)
+            .arg(m_layerFrameRates.value(layerKey), 0, 'f', 1);
+    }
+
     void ScopeOneCore::updateLayerFrameRates()
     {
         const double elapsedSeconds = static_cast<double>(m_layerFrameRateElapsed.restart()) / 1000.0;
@@ -2986,6 +3235,46 @@ namespace scopeone::core
             m_layerFrameRates = frameRates;
         }
         emit layerFrameRatesUpdated(frameRates);
+    }
+
+    // The rates are only recomputed every few seconds, so a stopped camera kept showing its old rate
+    // until then. Its raw and processed rates are set to zero as soon as its preview stops.
+    void ScopeOneCore::zeroStoppedLayerFrameRates()
+    {
+        const QStringList running = runningPreviewCameraIds();
+        QMap<QString, double> frameRates;
+        bool changed = false;
+        {
+            QMutexLocker locker(&m_layerFrameRateMutex);
+            for (auto it = m_layerFrameRates.begin(); it != m_layerFrameRates.end(); ++it)
+            {
+                if ((isRawLayerKey(it.key()) || isProcessedLayerKey(it.key()))
+                    && it.value() != 0.0
+                    && !running.contains(sourceIdFromLayerKey(it.key())))
+                {
+                    it.value() = 0.0;
+                    changed = true;
+                }
+            }
+            // Frames counted before the stop gave the stopped camera a rate again at the next update
+            for (auto it = m_layerFrameCounts.begin(); it != m_layerFrameCounts.end();)
+            {
+                if ((isRawLayerKey(it.key()) || isProcessedLayerKey(it.key()))
+                    && !running.contains(sourceIdFromLayerKey(it.key())))
+                {
+                    it = m_layerFrameCounts.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+            frameRates = m_layerFrameRates;
+        }
+        if (changed)
+        {
+            emit layerFrameRatesUpdated(frameRates);
+        }
     }
 
     void ScopeOneCore::setLayerSliceIndex(const QString& layerKey, int sliceIndex)
@@ -3571,6 +3860,17 @@ namespace scopeone::core
     bool ScopeOneCore::startStageMosaic(const StageMosaicPlan& plan,
                                         QString* errorMessage)
     {
+        ActionRecord action(this, QStringLiteral("start_stage_mosaic"),
+                            {{QStringLiteral("cameraId"), plan.cameraId},
+                             {QStringLiteral("xyStageId"), plan.xyStageId},
+                             {QStringLiteral("rows"), plan.rows},
+                             {QStringLiteral("columns"), plan.columns},
+                             {QStringLiteral("stepXUm"), plan.stepXUm},
+                             {QStringLiteral("stepYUm"), plan.stepYUm},
+                             {QStringLiteral("settleMs"), plan.settleMs},
+                             {QStringLiteral("returnToStart"), plan.returnToStart},
+                             {QStringLiteral("gallerySaveDir"), plan.gallerySaveDir}},
+                            errorMessage);
         if (hardwareBusy(errorMessage))
         {
             return false;
@@ -3595,12 +3895,18 @@ namespace scopeone::core
                 && runtime->checkXYLimit(stage, x + (plan.columns - 1) * plan.stepXUm,
                                          y + (plan.rows - 1) * plan.stepYUm, error);
         };
-        return m_managers->stageMosaicManager->start(effectivePlan, checkOrigin, errorMessage);
+        return action.done(m_managers->stageMosaicManager->start(effectivePlan, checkOrigin, errorMessage));
     }
 
     void ScopeOneCore::cancelStageMosaic()
     {
+        ActionRecord action(this, QStringLiteral("cancel_stage_mosaic"), {});
+        if (!isStageMosaicRunning())
+        {
+            action.skip();
+        }
         m_managers->stageMosaicManager->cancel();
+        action.done(true);
     }
 
     bool ScopeOneCore::isStageMosaicRunning() const
@@ -3876,17 +4182,23 @@ namespace scopeone::core
     }
 
     // Queues one stage command on the serialized hardware worker
+    // A move of the app is logged when it finishes, as the Local API logs its moves
     quint64 ScopeOneCore::queueStageMove(
         const QString& deviceLabel,
-        std::function<bool(QString*)> command)
+        std::function<bool(QString*)> command,
+        const QString& operation,
+        const QJsonObject& parameters,
+        Coalesce coalesce)
     {
         const QString label = deviceLabel.trimmed();
+        const bool record = !ActionScope::active();
         if (label.isEmpty()
             || !command
             || m_configurationOperationRunning
             || isRecording()
             || !m_managers->activeExperimentId.isEmpty())
         {
+            if (record) recordAction(operation, parameters, false, QStringLiteral("Failed to queue stage move"));
             return 0;
         }
 
@@ -3894,10 +4206,14 @@ namespace scopeone::core
         ++m_pendingStageCommands;
         auto* watcher = new QFutureWatcher<StageTaskResult>(this);
         connect(watcher, &QFutureWatcher<StageTaskResult>::finished,
-                this, [this, watcher, commandId, label]()
+                this, [this, watcher, commandId, label, record, operation, parameters, coalesce]()
         {
             const StageTaskResult task = watcher->result();
             --m_pendingStageCommands;
+            if (record)
+            {
+                recordAction(operation, parameters, task.success, task.errorMessage, coalesce, label);
+            }
             if (task.success)
             {
                 emit stagePositionChanged();
@@ -3924,7 +4240,9 @@ namespace scopeone::core
         return queueStageMove(device, [runtime, device, dx, dy](QString* errorMessage)
         {
             return runtime->setRelativeXYPosition(device, dx, dy, errorMessage);
-        });
+        }, QStringLiteral("move_xy_relative"),
+        {{QStringLiteral("device"), device}, {QStringLiteral("dx"), dx}, {QStringLiteral("dy"), dy}},
+        Coalesce::Sum);
     }
 
     quint64 ScopeOneCore::moveZRelative(const QString& zStageLabel, double dz)
@@ -3934,7 +4252,8 @@ namespace scopeone::core
         return queueStageMove(device, [runtime, device, dz](QString* errorMessage)
         {
             return runtime->setRelativeZPosition(device, dz, errorMessage);
-        });
+        }, QStringLiteral("move_z_relative"),
+        {{QStringLiteral("device"), device}, {QStringLiteral("dz"), dz}}, Coalesce::Sum);
     }
 
     quint64 ScopeOneCore::moveXYTo(const QString& xyStageLabel, double x, double y)
@@ -3944,7 +4263,9 @@ namespace scopeone::core
         return queueStageMove(device, [runtime, device, x, y](QString* errorMessage)
         {
             return runtime->setXYPosition(device, x, y, errorMessage);
-        });
+        }, QStringLiteral("move_xy_to"),
+        {{QStringLiteral("device"), device}, {QStringLiteral("x"), x}, {QStringLiteral("y"), y}},
+        Coalesce::Replace);
     }
 
     quint64 ScopeOneCore::moveZTo(const QString& zStageLabel, double z)
@@ -3954,7 +4275,8 @@ namespace scopeone::core
         return queueStageMove(device, [runtime, device, z](QString* errorMessage)
         {
             return runtime->setZPosition(device, z, errorMessage);
-        });
+        }, QStringLiteral("move_z_to"),
+        {{QStringLiteral("device"), device}, {QStringLiteral("z"), z}}, Coalesce::Replace);
     }
 
     bool ScopeOneCore::setShutterOpen(const QString& shutterLabel,
@@ -4001,6 +4323,17 @@ namespace scopeone::core
 
     bool ScopeOneCore::setLightSource(const LightSource& source, QString* errorMessage)
     {
+        ActionRecord action(this, QStringLiteral("set_light_source"),
+                            {{QStringLiteral("name"), source.name},
+                             {QStringLiteral("enableDevice"), source.enableDevice},
+                             {QStringLiteral("enableProperty"), source.enableProperty},
+                             {QStringLiteral("onValue"), source.onValue},
+                             {QStringLiteral("offValue"), source.offValue},
+                             {QStringLiteral("powerDevice"), source.powerDevice},
+                             {QStringLiteral("powerProperty"), source.powerProperty},
+                             {QStringLiteral("readingDevice"), source.readingDevice},
+                             {QStringLiteral("readingProperty"), source.readingProperty}},
+                            errorMessage);
         if (!canEditConfiguration(errorMessage)) return false;
         const QStringList fields{source.name, source.powerDevice, source.powerProperty, source.enableDevice,
             source.enableProperty, source.onValue, source.offValue, source.readingDevice, source.readingProperty};
@@ -4018,7 +4351,7 @@ namespace scopeone::core
         const HardwareConfiguration::LightSource line{source.name, source.enableDevice, source.enableProperty,
             source.onValue, source.offValue, source.powerDevice, source.powerProperty,
             source.readingDevice, source.readingProperty};
-        return finishConfigurationEdit(m_managers->hardwareRuntime->setLightSource(line, errorMessage));
+        return action.done(finishConfigurationEdit(m_managers->hardwareRuntime->setLightSource(line, errorMessage)));
     }
 
     QList<HardwareConfiguration::Limit> ScopeOneCore::limits() const
@@ -4029,11 +4362,12 @@ namespace scopeone::core
     bool ScopeOneCore::checkPlanLimits(const ExperimentPlan& plan, QString* errorMessage) const
     {
         // A plan without events streams preview frames and sets no hardware
-        return !planNeedsMdaEvents(plan) || m_managers->hardwareRuntime->checkPlanLimits(plan, errorMessage);
+        return !planNeedsMdaEvents(plan, !hooks().isEmpty()) || m_managers->hardwareRuntime->checkPlanLimits(plan, errorMessage);
     }
 
     bool ScopeOneCore::reloadRoles(QString* errorMessage)
     {
+        ActionRecord action(this, QStringLiteral("reload_roles"), {}, errorMessage);
         // An experiment and a mosaic read the shutter role on their own thread, and changing it
         // under them raced on the role strings and swapped the shutter they held open
         if (isRecording() || isStageMosaicRunning())
@@ -4041,8 +4375,8 @@ namespace scopeone::core
             if (errorMessage) *errorMessage = QStringLiteral("Roles cannot change while recording or a mosaic runs");
             return false;
         }
-        return canEditConfiguration(errorMessage)
-            && finishConfigurationEdit(m_managers->hardwareRuntime->reloadRoles(errorMessage));
+        return action.done(canEditConfiguration(errorMessage)
+            && finishConfigurationEdit(m_managers->hardwareRuntime->reloadRoles(errorMessage)));
     }
 
     // Read the light sources on the hardware thread, so the reads are ordered with load and unload
@@ -4075,13 +4409,47 @@ namespace scopeone::core
         });
     }
 
-    // Set a property on the hardware thread
-    QFuture<QString> ScopeOneCore::writeProperty(const QString& deviceLabel, const QString& name, const QString& value)
+    QFuture<QString> ScopeOneCore::setLightSourceEnabled(const QString& name, bool enabled)
     {
-        return QtConcurrent::run(m_hardwareThreadPool.get(), [this, deviceLabel, name, value]()
+        LightSource source;
+        for (const auto& line : lightSources())
         {
+            if (line.name == name) source = line;
+        }
+        return writeLightSource(QStringLiteral("set_light_source_enabled"),
+                                {{QStringLiteral("name"), name}, {QStringLiteral("enabled"), enabled}},
+                                source.enableDevice, source.enableProperty,
+                                enabled ? source.onValue : source.offValue);
+    }
+
+    QFuture<QString> ScopeOneCore::setLightSourcePower(const QString& name, double power)
+    {
+        LightSource source;
+        for (const auto& line : lightSources())
+        {
+            if (line.name == name) source = line;
+        }
+        return writeLightSource(QStringLiteral("set_light_source_power"),
+                                {{QStringLiteral("name"), name}, {QStringLiteral("power"), power}},
+                                source.powerDevice, source.powerProperty, QString::number(power, 'g', 10));
+    }
+
+    // Sets a property of a light source on the hardware thread and logs the operation there
+    QFuture<QString> ScopeOneCore::writeLightSource(const QString& operation, const QJsonObject& parameters,
+                                                    const QString& deviceLabel, const QString& name,
+                                                    const QString& value)
+    {
+        // The scope counts per thread, so whether the caller holds one is read here
+        const bool inScope = ActionScope::active();
+        return QtConcurrent::run(m_hardwareThreadPool.get(),
+                                 [this, operation, parameters, deviceLabel, name, value, inScope]()
+        {
+            std::optional<ActionScope> scope;
+            if (inScope) scope.emplace();
             QString error;
-            if (setPropertyValue(deviceLabel, name, value, &error))
+            ActionRecord action(this, operation, parameters, &error, Coalesce::Replace,
+                                parameters.value(QStringLiteral("name")).toString());
+            if (action.done(setPropertyValue(deviceLabel, name, value, &error)))
             {
                 return QString{};
             }
@@ -4171,6 +4539,9 @@ namespace scopeone::core
         {
             errorMessage->clear();
         }
+        ActionRecord action(this, QStringLiteral("set_config"),
+                            {{QStringLiteral("group"), groupName}, {QStringLiteral("config"), configName}},
+                            errorMessage);
         if (hardwareBusy(errorMessage))
         {
             return false;
@@ -4191,25 +4562,78 @@ namespace scopeone::core
         {
             emit deviceStateChanged();
         }
-        return ok;
+        return action.done(ok);
     }
 
-    bool ScopeOneCore::addConfigGroup(const QString& groupName, QString* errorMessage)
-    { return canEditConfiguration(errorMessage) && finishConfigurationEdit(m_managers->hardwareRuntime->addConfigGroup(groupName,errorMessage)); }
+    bool ScopeOneCore::createConfigGroup(const QString& groupName, const QList<ConfigSetting>& properties,
+                                         QString* errorMessage)
+    {
+        ActionRecord action(this, QStringLiteral("add_config_group"),
+                            {{QStringLiteral("group"), groupName},
+                             {QStringLiteral("properties"), configSettingsToJson(properties)}},
+                            errorMessage);
+        return action.done(canEditConfiguration(errorMessage)
+            && finishConfigurationEdit(m_managers->hardwareRuntime->createConfigGroup(groupName, properties, errorMessage)));
+    }
+
     bool ScopeOneCore::removeConfigGroup(const QString& groupName, QString* errorMessage)
-    { return canEditConfiguration(errorMessage) && finishConfigurationEdit(m_managers->hardwareRuntime->removeConfigGroup(groupName,errorMessage)); }
+    {
+        ActionRecord action(this, QStringLiteral("remove_config_group"), {{QStringLiteral("group"), groupName}},
+                            errorMessage);
+        return action.done(canEditConfiguration(errorMessage)
+            && finishConfigurationEdit(m_managers->hardwareRuntime->removeConfigGroup(groupName, errorMessage)));
+    }
+
     bool ScopeOneCore::renameConfigGroup(const QString& groupName, const QString& newName, QString* errorMessage)
-    { return canEditConfiguration(errorMessage) && finishConfigurationEdit(m_managers->hardwareRuntime->renameConfigGroup(groupName,newName,errorMessage)); }
+    {
+        ActionRecord action(this, QStringLiteral("rename_config_group"),
+                            {{QStringLiteral("group"), groupName}, {QStringLiteral("newName"), newName}},
+                            errorMessage);
+        return action.done(canEditConfiguration(errorMessage)
+            && finishConfigurationEdit(m_managers->hardwareRuntime->renameConfigGroup(groupName, newName, errorMessage)));
+    }
+
     bool ScopeOneCore::setConfigPreset(const QString& groupName, const QString& presetName,
                                        const QList<ConfigSetting>& settings, QString* errorMessage)
-    { return canEditConfiguration(errorMessage) && finishConfigurationEdit(m_managers->hardwareRuntime->setConfigPreset(groupName,presetName,{settings.cbegin(),settings.cend()},errorMessage)); }
+    {
+        ActionRecord action(this, QStringLiteral("set_config_preset"),
+                            {{QStringLiteral("group"), groupName}, {QStringLiteral("preset"), presetName},
+                             {QStringLiteral("settings"), configSettingsToJson(settings)}},
+                            errorMessage);
+        return action.done(canEditConfiguration(errorMessage)
+            && finishConfigurationEdit(m_managers->hardwareRuntime->setConfigPreset(
+                groupName, presetName, {settings.cbegin(), settings.cend()}, errorMessage)));
+    }
+
     bool ScopeOneCore::removeConfigPreset(const QString& groupName, const QString& presetName, QString* errorMessage)
-    { return canEditConfiguration(errorMessage) && finishConfigurationEdit(m_managers->hardwareRuntime->removeConfigPreset(groupName,presetName,errorMessage)); }
+    {
+        ActionRecord action(this, QStringLiteral("remove_config_preset"),
+                            {{QStringLiteral("group"), groupName}, {QStringLiteral("preset"), presetName}},
+                            errorMessage);
+        return action.done(canEditConfiguration(errorMessage)
+            && finishConfigurationEdit(m_managers->hardwareRuntime->removeConfigPreset(groupName, presetName, errorMessage)));
+    }
+
     bool ScopeOneCore::renameConfigPreset(const QString& groupName, const QString& presetName, const QString& newName, QString* errorMessage)
-    { return canEditConfiguration(errorMessage) && finishConfigurationEdit(m_managers->hardwareRuntime->renameConfigPreset(groupName,presetName,newName,errorMessage)); }
+    {
+        ActionRecord action(this, QStringLiteral("rename_config_preset"),
+                            {{QStringLiteral("group"), groupName}, {QStringLiteral("preset"), presetName},
+                             {QStringLiteral("newName"), newName}},
+                            errorMessage);
+        return action.done(canEditConfiguration(errorMessage)
+            && finishConfigurationEdit(m_managers->hardwareRuntime->renameConfigPreset(
+                groupName, presetName, newName, errorMessage)));
+    }
 
     bool ScopeOneCore::setConfigGroupProperties(const QString& groupName, const QList<ConfigSetting>& properties, QString* errorMessage)
-    { return canEditConfiguration(errorMessage) && finishConfigurationEdit(m_managers->hardwareRuntime->setConfigGroupProperties(groupName, properties, errorMessage)); }
+    {
+        ActionRecord action(this, QStringLiteral("set_config_group_properties"),
+                            {{QStringLiteral("group"), groupName},
+                             {QStringLiteral("properties"), configSettingsToJson(properties)}},
+                            errorMessage);
+        return action.done(canEditConfiguration(errorMessage)
+            && finishConfigurationEdit(m_managers->hardwareRuntime->setConfigGroupProperties(groupName, properties, errorMessage)));
+    }
 
     // Read exposure from the active camera path
     bool ScopeOneCore::readExposure(const QString& cameraIdOrAll, double& exposureMs) const
@@ -4369,6 +4793,10 @@ namespace scopeone::core
     {
         const QString device = deviceLabel.trimmed();
         const QString property = name.trimmed();
+        ActionRecord action(this, QStringLiteral("set_property"),
+                            {{QStringLiteral("device"), device}, {QStringLiteral("property"), property},
+                             {QStringLiteral("value"), value}},
+                            errorMessage, Coalesce::Replace, device + QLatin1Char('\n') + property);
         if (hardwareBusy(errorMessage))
         {
             return false;
@@ -4378,6 +4806,11 @@ namespace scopeone::core
             if (errorMessage) *errorMessage = QStringLiteral("Invalid property target");
             return false;
         }
+        // The value is still written, as the cache can lag the device
+        if (action.records() && getPropertyValue(device, property, true) == value)
+        {
+            action.skip();
+        }
 
         const bool ok = m_managers->hardwareRuntime->setProperty(
             device, property, value, errorMessage);
@@ -4385,7 +4818,7 @@ namespace scopeone::core
         {
             emit deviceStateChanged();
         }
-        return ok;
+        return action.done(ok);
     }
 
     bool ScopeOneCore::isRealTimeProcessingEnabled() const
@@ -4409,6 +4842,7 @@ namespace scopeone::core
     // Toggle live processing without changing the module list
     bool ScopeOneCore::setRealTimeProcessingEnabled(bool enabled)
     {
+        ActionRecord action(this, QStringLiteral("set_realtime_processing"), {{QStringLiteral("enabled"), enabled}});
         if (m_configurationOperationRunning)
         {
             return false;
@@ -4420,6 +4854,7 @@ namespace scopeone::core
         }
         if (m_managers->imageProcessingManager->isRealTimeProcessingEnabled() == enabled)
         {
+            action.skip();
             if (!m_managers->hardwareRuntime->setHighRateFrameDeliveryEnabled(
                     m_cameraIds, enabled))
             {
@@ -4452,7 +4887,7 @@ namespace scopeone::core
             clearProcessedFrames();
         }
         emit processingSettingsChanged();
-        return true;
+        return action.done(true);
     }
 
     // Return the configured processing precision exposed to the UI
@@ -4466,19 +4901,21 @@ namespace scopeone::core
     // Change processing precision and rebuild runtime pipelines
     bool ScopeOneCore::setProcessingBitDepth(ProcessingBitDepth bitDepth)
     {
+        const int nextBitDepth = bitDepth == ProcessingBitDepth::Bit16 ? 16 : 8;
+        ActionRecord action(this, QStringLiteral("set_processing_bit_depth"), {{QStringLiteral("bitDepth"), nextBitDepth}});
         if (isRealTimeProcessingEnabled())
         {
             return false;
         }
-        const int nextBitDepth = bitDepth == ProcessingBitDepth::Bit16 ? 16 : 8;
         if (m_managers->imageProcessingManager->processingBitDepth() == nextBitDepth)
         {
+            action.skip();
             return true;
         }
 
         m_managers->imageProcessingManager->setProcessingBitDepth(nextBitDepth);
         emit processingSettingsChanged();
-        return true;
+        return action.done(true);
     }
 
     QString ScopeOneCore::realTimeProcessingSource() const
@@ -4489,6 +4926,7 @@ namespace scopeone::core
     bool ScopeOneCore::setRealTimeProcessingSource(const QString& cameraId)
     {
         const QString source = cameraId.trimmed();
+        ActionRecord action(this, QStringLiteral("set_realtime_processing_source"), {{QStringLiteral("cameraId"), source}});
         if (isRealTimeProcessingEnabled()
             || (!source.isEmpty() && !m_cameraIds.contains(source)))
         {
@@ -4496,36 +4934,54 @@ namespace scopeone::core
         }
         if (m_realTimeProcessingSource == source)
         {
+            action.skip();
             return true;
         }
         m_realTimeProcessingSource = source;
         emit processingSettingsChanged();
-        return true;
+        return action.done(true);
     }
 
-    // Captures the ordered processing pipeline as a replayable recipe
+    // Captures the processing as a replayable recipe: without a camera the shared pipeline and the
+    // pipelines of the cameras that have their own, with one the pipeline that camera runs
     ProcessingRecipe ScopeOneCore::processingRecipe(const QString& cameraId) const
     {
+        const auto stepsOf = [this](const QString& camera)
+        {
+            QList<ProcessingModuleRecipe> steps;
+            for (const ProcessingModuleInfo& module : processingModules(camera))
+            {
+                ProcessingModuleRecipe entry;
+                entry.moduleId = module.id();
+                entry.script = pythonScriptOf(module.id());
+                entry.schemaVersion = module.descriptor().schemaVersion;
+                entry.parameters = module.parameters();
+                entry.enabled = module.enabled();
+                steps.append(std::move(entry));
+            }
+            return steps;
+        };
         ProcessingRecipe recipe;
         recipe.bitDepth = processingBitDepth();
-        const QList<ProcessingModuleInfo> modules = processingModules(cameraId);
-        recipe.modules.reserve(modules.size());
-        for (const ProcessingModuleInfo& module : modules)
+        recipe.modules = stepsOf(cameraId);
+        if (cameraId.trimmed().isEmpty())
         {
-            ProcessingModuleRecipe entry;
-            entry.moduleId = module.id();
-            entry.script = pythonScriptOf(module.id());
-            entry.schemaVersion = module.descriptor().schemaVersion;
-            entry.parameters = module.parameters();
-            recipe.modules.append(std::move(entry));
+            for (const QString& camera : camerasWithOwnProcessingPipeline())
+            {
+                recipe.cameraPipelines.insert(camera, stepsOf(camera));
+            }
         }
         return recipe;
     }
 
-    // Replaces the current pipeline from a validated recipe
+    // Replaces the shared pipeline, the pipelines of the cameras and the bit depth from a validated
+    // recipe, all or nothing
     bool ScopeOneCore::applyProcessingRecipe(const ProcessingRecipe& recipe, QString* errorMessage)
     {
         if (errorMessage) errorMessage->clear();
+        ActionRecord action(this, QStringLiteral("apply_processing_recipe"),
+                            {{QStringLiteral("recipe"), processingRecipeToJson(recipe)}},
+                            errorMessage);
         if (isRealTimeProcessingEnabled())
         {
             if (errorMessage) *errorMessage = QStringLiteral("Stop real-time processing before editing the pipeline");
@@ -4537,93 +4993,120 @@ namespace scopeone::core
             if (errorMessage) *errorMessage = QStringLiteral("Unsupported processing bit depth");
             return false;
         }
-
-        // A recipe names the scripts of its Python modules, but reading a script runs it, so a
-        // recipe from a file does not add one; the user adds it with addPythonScript
-        for (const ProcessingModuleRecipe& entry : recipe.modules)
+        for (const QString& camera : recipe.cameraPipelines.keys())
         {
-            if (!entry.script.isEmpty()
-                && m_managers->processingModuleRegistry->descriptor(entry.moduleId).id.isEmpty())
+            if (!m_cameraIds.contains(camera))
             {
                 if (errorMessage)
                 {
-                    *errorMessage = QStringLiteral("Processing module %1 comes from the Python script %2, "
-                                                   "which is not added; add the script first")
-                                        .arg(entry.moduleId, entry.script);
+                    *errorMessage = QStringLiteral("The recipe has a pipeline for camera %1, which is not loaded")
+                                        .arg(camera);
                 }
                 return false;
             }
         }
 
-        std::vector<std::unique_ptr<ProcessingModule>> modules;
-        modules.reserve(static_cast<size_t>(recipe.modules.size()));
-        for (const ProcessingModuleRecipe& entry : recipe.modules)
+        QString error;
+
+        using Modules = std::vector<std::unique_ptr<ProcessingModule>>;
+        const auto build = [this, &error](const QList<ProcessingModuleRecipe>& steps, Modules& modules)
         {
-            const ProcessingModuleDescriptor descriptor =
-                m_managers->processingModuleRegistry->descriptor(entry.moduleId);
-            if (descriptor.id.isEmpty())
+            modules.reserve(static_cast<size_t>(steps.size()));
+            for (const ProcessingModuleRecipe& entry : steps)
             {
-                if (errorMessage)
+                const ProcessingModuleDescriptor descriptor =
+                    m_managers->processingModuleRegistry->descriptor(entry.moduleId);
+                // A recipe names the scripts of its Python modules, but reading a script runs it, so a
+                // recipe from a file does not add one; the user adds it with addPythonScript
+                if (descriptor.id.isEmpty() && !entry.script.isEmpty())
                 {
-                    *errorMessage = QStringLiteral("Unsupported processing module: %1")
-                                        .arg(entry.moduleId);
+                    error = QStringLiteral("Processing module %1 comes from the Python script %2, "
+                                           "which is not added; add the script first")
+                                .arg(entry.moduleId, entry.script);
+                    return false;
                 }
-                return false;
-            }
-            if (entry.schemaVersion != descriptor.schemaVersion)
-            {
-                if (errorMessage)
+                if (descriptor.id.isEmpty())
                 {
-                    *errorMessage = QStringLiteral(
-                        "Unsupported schema version %1 for processing module %2; expected %3")
-                                        .arg(entry.schemaVersion)
-                                        .arg(entry.moduleId)
-                                        .arg(descriptor.schemaVersion);
+                    error = QStringLiteral("Unsupported processing module: %1").arg(entry.moduleId);
+                    return false;
                 }
-                return false;
-            }
-            std::unique_ptr<ProcessingModule> module =
-                m_managers->processingModuleRegistry->create(entry.moduleId);
-            if (!module)
-            {
-                if (errorMessage) *errorMessage = QStringLiteral("Failed to create processing module: %1")
-                                                    .arg(entry.moduleId);
-                return false;
-            }
-            module->setParameters(entry.parameters);
-            if (!equalCanonicalParameters(module->parameters(), entry.parameters))
-            {
-                if (errorMessage)
+                if (entry.schemaVersion != descriptor.schemaVersion)
                 {
-                    *errorMessage = QStringLiteral(
+                    error = QStringLiteral("Unsupported schema version %1 for processing module %2; expected %3")
+                                .arg(entry.schemaVersion)
+                                .arg(entry.moduleId)
+                                .arg(descriptor.schemaVersion);
+                    return false;
+                }
+                std::unique_ptr<ProcessingModule> module =
+                    m_managers->processingModuleRegistry->create(entry.moduleId);
+                if (!module)
+                {
+                    error = QStringLiteral("Failed to create processing module: %1").arg(entry.moduleId);
+                    return false;
+                }
+                module->setParameters(entry.parameters);
+                if (!equalCanonicalParameters(module->parameters(), entry.parameters))
+                {
+                    error = QStringLiteral(
                         "Processing module %1 (%2) parameters are not canonical; a key or value was ignored, clamped, converted, or normalized")
-                                        .arg(static_cast<qulonglong>(modules.size()))
-                                        .arg(module->name());
+                                .arg(static_cast<qulonglong>(modules.size()))
+                                .arg(module->name());
+                    return false;
                 }
-                return false;
+                module->setEnabled(entry.enabled);
+                modules.push_back(std::move(module));
             }
-            modules.push_back(std::move(module));
+            return true;
+        };
+
+        Modules shared;
+        std::vector<std::pair<QString, Modules>> cameras;
+        bool built = build(recipe.modules, shared);
+        for (auto it = recipe.cameraPipelines.constBegin(); built && it != recipe.cameraPipelines.constEnd(); ++it)
+        {
+            cameras.emplace_back(it.key(), Modules{});
+            built = build(it.value(), cameras.back().second);
+        }
+        if (!built)
+        {
+            if (errorMessage) *errorMessage = error;
+            return false;
         }
 
-        ProcessingPipelineDefinition& definition = m_managers->imageProcessingManager->definition();
-        while (definition.moduleCount() > 0)
+        ImageProcessingManager* manager = m_managers->imageProcessingManager;
+        const auto replace = [](ProcessingPipelineDefinition& definition, Modules& modules)
         {
-            definition.removeModule(definition.moduleCount() - 1);
+            while (definition.moduleCount() > 0)
+            {
+                definition.removeModule(definition.moduleCount() - 1);
+            }
+            for (auto& module : modules)
+            {
+                definition.addModule(std::move(module));
+            }
+        };
+        replace(manager->definition(), shared);
+        for (const QString& camera : manager->cameraDefinitionIds())
+        {
+            if (!recipe.cameraPipelines.contains(camera))
+            {
+                manager->removeCameraDefinition(camera);
+            }
         }
-        for (auto& module : modules)
+        for (auto& [camera, modules] : cameras)
         {
-            definition.addModule(std::move(module));
+            replace(manager->createCameraDefinition(camera), modules);
         }
-        m_managers->imageProcessingManager->setProcessingBitDepth(
-            recipe.bitDepth == ProcessingBitDepth::Bit16 ? 16 : 8);
-        m_managers->imageProcessingManager->clearRuntimePipelines();
-        if (definition.moduleCount() == 0)
+        manager->setProcessingBitDepth(recipe.bitDepth == ProcessingBitDepth::Bit16 ? 16 : 8);
+        manager->clearRuntimePipelines();
+        if (!manager->anyModules())
         {
-            m_managers->imageProcessingManager->enableRealTimeProcessing(false);
+            manager->enableRealTimeProcessing(false);
         }
         emit processingModulesChanged();
         emit processingSettingsChanged();
-        return true;
+        return action.done(true);
     }
 
     // Run one frame through the runtime pipeline synchronously
@@ -4668,6 +5151,7 @@ namespace scopeone::core
     QStringList ScopeOneCore::addPythonScript(const QString& path, QString* errorMessage)
     {
         const QString script = QFileInfo(path).absoluteFilePath();
+        ActionRecord action(this, QStringLiteral("add_python_script"), {{QStringLiteral("path"), script}}, errorMessage);
         auto& registry = *m_managers->processingModuleRegistry;
         // The modules read before make way for those read now, and come back when the script no
         // longer reads, so a script with an error does not take the steps of a pipeline with it
@@ -4720,12 +5204,14 @@ namespace scopeone::core
         }
         if (errorMessage) *errorMessage = ids.isEmpty() ? QStringLiteral("%1: %2").arg(script, error) : QString();
         emit availableProcessingModulesChanged();
+        action.done(!ids.isEmpty());
         return ids;
     }
 
     bool ScopeOneCore::removePythonScript(const QString& path, QString* errorMessage)
     {
         const QString script = QFileInfo(path).absoluteFilePath();
+        ActionRecord action(this, QStringLiteral("remove_python_script"), {{QStringLiteral("path"), script}}, errorMessage);
         const QStringList ids = m_managers->pythonScripts.value(script);
         if (!usedProcessingModules(*this, ids).isEmpty())
         {
@@ -4747,7 +5233,7 @@ namespace scopeone::core
             settings.setValue(kPythonScriptsKey, stored);
         if (errorMessage) errorMessage->clear();
         emit availableProcessingModulesChanged();
-        return true;
+        return action.done(true);
     }
 
     QStringList ScopeOneCore::pythonScripts() const
@@ -4805,6 +5291,8 @@ namespace scopeone::core
     bool ScopeOneCore::setOwnProcessingPipeline(const QString& cameraId, bool own)
     {
         const QString camera = cameraId.trimmed();
+        ActionRecord action(this, QStringLiteral("set_own_processing_pipeline"),
+                            {{QStringLiteral("cameraId"), camera}, {QStringLiteral("own"), own}});
         if (camera.isEmpty() || isRealTimeProcessingEnabled())
         {
             return false;
@@ -4814,6 +5302,7 @@ namespace scopeone::core
         {
             if (manager->cameraDefinition(camera))
             {
+                action.skip();
                 return true;
             }
             ProcessingPipelineDefinition& definition = manager->createCameraDefinition(camera);
@@ -4831,11 +5320,12 @@ namespace scopeone::core
         }
         else if (!manager->removeCameraDefinition(camera))
         {
+            action.skip();
             return true;
         }
         manager->clearRuntimePipelines();
         emit processingModulesChanged();
-        return true;
+        return action.done(true);
     }
 
     // The pipeline that steps are changed in: the shared one for no camera, or the one of the camera.
@@ -4875,6 +5365,8 @@ namespace scopeone::core
     // Add a processing module to the editable pipeline
     bool ScopeOneCore::addProcessingModule(const QString& moduleId, const QString& cameraId)
     {
+        ActionRecord action(this, QStringLiteral("add_processing_module"),
+                            processingParameters(cameraId, {{QStringLiteral("kind"), moduleId}}));
         ProcessingPipelineDefinition* target = editableDefinition(cameraId);
         if (!target)
         {
@@ -4888,12 +5380,14 @@ namespace scopeone::core
         definition.addModule(std::move(module));
         m_managers->imageProcessingManager->clearRuntimePipelines();
         emit processingModulesChanged();
-        return true;
+        return action.done(true);
     }
 
     // Remove a processing module and drop stale runtime clones
     bool ScopeOneCore::removeProcessingModule(int index, const QString& cameraId)
     {
+        ActionRecord action(this, QStringLiteral("remove_processing_module"),
+                            processingParameters(cameraId, {{QStringLiteral("index"), index}}));
         ProcessingPipelineDefinition* target = editableDefinition(cameraId);
         if (!target)
         {
@@ -4910,12 +5404,14 @@ namespace scopeone::core
             setRealTimeProcessingEnabled(false);
         }
         emit processingModulesChanged();
-        return true;
+        return action.done(true);
     }
 
     // Move one editable processing module and rebuild runtime pipelines
     bool ScopeOneCore::moveProcessingModule(int from, int to, const QString& cameraId)
     {
+        ActionRecord action(this, QStringLiteral("move_processing_module"),
+                            processingParameters(cameraId, {{QStringLiteral("from"), from}, {QStringLiteral("to"), to}}));
         ProcessingPipelineDefinition* target = editableDefinition(cameraId);
         if (!target)
         {
@@ -4928,12 +5424,15 @@ namespace scopeone::core
         }
         m_managers->imageProcessingManager->clearRuntimePipelines();
         emit processingModulesChanged();
-        return true;
+        return action.done(true);
     }
 
     // Enable or bypass one editable processing module
     bool ScopeOneCore::setProcessingModuleEnabled(int index, bool enabled, const QString& cameraId)
     {
+        ActionRecord action(this, QStringLiteral("set_processing_module_enabled"),
+                            processingParameters(cameraId, {{QStringLiteral("index"), index},
+                                                            {QStringLiteral("enabled"), enabled}}));
         ProcessingPipelineDefinition* target = editableDefinition(cameraId);
         if (!target)
         {
@@ -4954,35 +5453,55 @@ namespace scopeone::core
             m_managers->imageProcessingManager->clearRuntimePipelines();
             emit processingModulesChanged();
         }
-        return true;
+        else
+        {
+            action.skip();
+        }
+        return action.done(true);
     }
 
     // Update module parameters and rebuild per camera runtime modules
     bool ScopeOneCore::setProcessingModuleParameters(int index, const QVariantMap& parameters,
                                                       const QString& cameraId)
     {
+        ActionRecord action(this, QStringLiteral("set_processing_module_parameters"),
+                            processingParameters(cameraId, {{QStringLiteral("index"), index},
+                                                            {QStringLiteral("parameters"), QJsonObject::fromVariantMap(parameters)}}),
+                            nullptr, Coalesce::Replace, cameraId.trimmed() + QLatin1Char('\n') + QString::number(index));
         ProcessingPipelineDefinition* target = editableDefinition(cameraId);
         if (!target)
         {
             return false;
         }
         ProcessingPipelineDefinition& definition = *target;
-        const bool updated = definition.withModule(index, [&parameters](ProcessingModule* module)
+        QVariantMap previous;
+        QVariantMap applied;
+        const bool updated = definition.withModule(index, [&](ProcessingModule* module)
         {
+            previous = module->parameters();
             module->setParameters(parameters);
+            applied = module->parameters();
         });
         if (!updated)
         {
             return false;
         }
+        // All parameters of the module, so a later entry that replaces this one loses none
+        action.setParameter(QStringLiteral("parameters"), QJsonObject::fromVariantMap(applied));
+        if (applied == previous)
+        {
+            action.skip();
+        }
         m_managers->imageProcessingManager->clearRuntimePipelines();
         emit processingModuleParametersChanged(index);
-        return true;
+        return action.done(true);
     }
 
     // Reset module state when the selected module owns runtime buffers
     bool ScopeOneCore::resetProcessingModuleState(int index, const QString& cameraId)
     {
+        ActionRecord action(this, QStringLiteral("reset_processing_module_state"),
+                            processingParameters(cameraId, {{QStringLiteral("index"), index}}));
         ProcessingPipelineDefinition* target = editableDefinition(cameraId);
         if (!target)
         {
@@ -5003,7 +5522,7 @@ namespace scopeone::core
             m_managers->imageProcessingManager->clearRuntimePipelines();
             emit processingModuleParametersChanged(index);
         }
-        return true;
+        return action.done(true);
     }
 
     // Process one image without coupling the task to a UI layer
@@ -5630,6 +6149,8 @@ namespace scopeone::core
 
     bool ScopeOneCore::runTrigger(const Trigger& trigger, const QString& cameraId, QString* errorMessage)
     {
+        // The trigger logs itself after the action
+        const ActionScope scope;
         switch (trigger.action)
         {
         case Trigger::Action::Record:
@@ -5672,8 +6193,53 @@ namespace scopeone::core
                                  bool success,
                                  const QString& error)
     {
-        m_actionLog.append(ActionLogEntry{QDateTime::currentDateTimeUtc(), origin, operation, parameters,
+        const QMutexLocker locker(&m_actionLogMutex);
+        appendActionLocked(ActionLogEntry{QDateTime::currentDateTimeUtc(), origin, operation, parameters,
                                           success, error});
+    }
+
+    void ScopeOneCore::recordAction(const QString& operation,
+                                    const QJsonObject& parameters,
+                                    bool success,
+                                    const QString& error,
+                                    Coalesce coalesce,
+                                    const QString& target)
+    {
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        const QString key = coalesce == Coalesce::None || !success
+                                ? QString()
+                                : operation + QLatin1Char('\n') + target;
+        const QMutexLocker locker(&m_actionLogMutex);
+        if (!key.isEmpty() && key == m_coalesceKey && m_coalesceCount == m_actionLogCount
+            && !m_actionLog.isEmpty() && m_actionLog.last().time.msecsTo(now) < 1000)
+        {
+            ActionLogEntry& last = m_actionLog.last();
+            if (coalesce == Coalesce::Sum)
+            {
+                for (auto it = parameters.constBegin(); it != parameters.constEnd(); ++it)
+                {
+                    if (it.value().isDouble())
+                    {
+                        last.parameters.insert(it.key(), last.parameters.value(it.key()).toDouble()
+                                                             + it.value().toDouble());
+                    }
+                }
+            }
+            else
+            {
+                last.parameters = parameters;
+            }
+            last.time = now;
+            return;
+        }
+        appendActionLocked(ActionLogEntry{now, QStringLiteral("gui"), operation, parameters, success, error});
+        m_coalesceKey = key;
+        m_coalesceCount = m_actionLogCount;
+    }
+
+    void ScopeOneCore::appendActionLocked(ActionLogEntry entry)
+    {
+        m_actionLog.append(std::move(entry));
         ++m_actionLogCount;
         if (m_actionLog.size() > kActionLogSize)
         {
@@ -5683,6 +6249,7 @@ namespace scopeone::core
 
     QList<ScopeOneCore::ActionLogEntry> ScopeOneCore::actionLog(const QDateTime& since) const
     {
+        const QMutexLocker locker(&m_actionLogMutex);
         if (!since.isValid())
         {
             return m_actionLog;
@@ -5733,42 +6300,13 @@ namespace scopeone::core
     }
 
     // Start recording and suspend preview during MDA motion
-    bool ScopeOneCore::startRecording(const ExperimentPlan& plan, const QStringList& activeCameraIds,
-                                      QString* errorMessage)
+    // startExperiment has validated the plan and checked that nothing else runs
+    bool ScopeOneCore::startRecording(const ExperimentPlan& plan, QString* errorMessage)
     {
-        if (m_configurationOperationRunning
-            || m_pendingStageCommands > 0
-            || m_managers->recordingManager->isRecording()
-            || !m_managers->activeExperimentId.isEmpty()
-            || isStageMosaicRunning())
-        {
-            return false;
-        }
-
         ExperimentPlan planSnapshot = plan;
-        if (planSnapshot.experimentId.trimmed().isEmpty())
-        {
-            planSnapshot.experimentId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        }
-        else
-        {
-            planSnapshot.experimentId = planSnapshot.experimentId.trimmed();
-        }
-        if (m_managers->experiments.contains(planSnapshot.experimentId))
-        {
-            return false;
-        }
         m_managers->recordingProgress = RecordingProgress{};
         m_managers->recordingWriterStatus.reset(recordingMaxPendingWriteBytes());
         emit recordingWriterStatusChanged(m_managers->recordingWriterStatus);
-        for (const QString& cameraId : activeCameraIds)
-        {
-            const QString normalizedCameraId = cameraId.trimmed();
-            if (!normalizedCameraId.isEmpty() && !planSnapshot.cameraIds.contains(normalizedCameraId))
-            {
-                planSnapshot.cameraIds.append(normalizedCameraId);
-            }
-        }
         planSnapshot.pixelSizeUm = planSnapshot.cameraIds.size() == 1
                                        ? cameraPixelSizeUm(planSnapshot.cameraIds.first())
                                        : 0.0;
@@ -5777,12 +6315,12 @@ namespace scopeone::core
             return false;
         }
 
-        const bool useMda = planNeedsMdaEvents(planSnapshot);
+        const bool useMda = planNeedsMdaEvents(planSnapshot, !hooks().isEmpty());
         QStringList suspendedPreviewIds;
         if (useMda)
         {
             const QStringList runningPreviewIds = runningPreviewCameraIds();
-            for (const QString& cameraId : activeCameraIds)
+            for (const QString& cameraId : planSnapshot.cameraIds)
             {
                 if (runningPreviewIds.contains(cameraId))
                 {
@@ -5798,7 +6336,6 @@ namespace scopeone::core
         }
         planSnapshot.configPath = m_loadedConfigPath;
         planSnapshot.configSha256 = m_loadedConfigSha256;
-        planSnapshot.processing = processingRecipe();
         const QJsonObject deviceProperties = buildDevicePropertyMetadata(*this);
 
         ExperimentDocument runningDocument;
@@ -5806,9 +6343,6 @@ namespace scopeone::core
         runningDocument.runState = ExperimentRunState::Running;
         runningDocument.startedTimestampNs =
             static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) * 1000000ull;
-        const ExperimentDocument& currentPresentation = m_imageSceneModel->document();
-        runningDocument.layers = currentPresentation.layers;
-        runningDocument.markups = currentPresentation.markups;
         m_managers->activeExperimentId = planSnapshot.experimentId;
         m_managers->experimentCancelRequested = false;
         m_managers->experiments.insert(planSnapshot.experimentId, runningDocument);
@@ -5822,6 +6356,8 @@ namespace scopeone::core
                 this,
                 [this, suspendedPreviewIds](const std::shared_ptr<RecordingSessionData>&)
                 {
+                    // Part of the recording, not an operation of its own
+                    const ActionScope scope;
                     for (const QString& cameraId : suspendedPreviewIds)
                     {
                         startPreview(cameraId);
@@ -5831,7 +6367,7 @@ namespace scopeone::core
         }
 
         const bool started = m_managers->recordingManager->start(planSnapshot,
-                                                                  activeCameraIds,
+                                                                  planSnapshot.cameraIds,
                                                                   deviceProperties,
                                                                   cameraPixelSizesUm(planSnapshot.cameraIds),
                                                                   cameraSettings(planSnapshot.cameraIds, deviceProperties));
@@ -5845,12 +6381,9 @@ namespace scopeone::core
             {
                 startPreview(cameraId);
             }
-            if (m_managers->activeExperimentId == planSnapshot.experimentId)
-            {
-                m_managers->experiments.remove(planSnapshot.experimentId);
-                m_managers->activeExperimentId.clear();
-                m_managers->experimentCancelRequested = false;
-            }
+            m_managers->experiments.remove(planSnapshot.experimentId);
+            m_managers->activeExperimentId.clear();
+            m_managers->experimentCancelRequested = false;
             return false;
         }
         return true;
@@ -5858,7 +6391,13 @@ namespace scopeone::core
 
     void ScopeOneCore::stopRecording()
     {
+        ActionRecord action(this, QStringLiteral("stop_recording"), {});
+        if (!isRecording())
+        {
+            action.skip();
+        }
         m_managers->recordingManager->stop();
+        action.done(true);
     }
 
     bool ScopeOneCore::isRecording() const
@@ -5905,6 +6444,8 @@ namespace scopeone::core
     bool ScopeOneCore::startExperiment(const ExperimentDocument& document,
                                        QString* errorMessage)
     {
+        ActionRecord action(this, QStringLiteral("start_experiment"),
+                            {{QStringLiteral("document"), experimentDocumentToJson(document)}}, errorMessage);
         if (hardwareBusy(errorMessage))
         {
             return false;
@@ -5968,7 +6509,7 @@ namespace scopeone::core
         }
 
         QStringList startedPreviewCameraIds;
-        const bool useMda = planNeedsMdaEvents(document.plan);
+        const bool useMda = planNeedsMdaEvents(document.plan, !hooks().isEmpty());
         if (!useMda)
         {
             const QStringList runningCameraIds = runningPreviewCameraIds();
@@ -5995,7 +6536,7 @@ namespace scopeone::core
         }
 
         m_managers->experimentStartedPreviewCameraIds = startedPreviewCameraIds;
-        if (!startRecording(document.plan, document.plan.cameraIds, errorMessage))
+        if (!startRecording(document.plan, errorMessage))
         {
             for (const QString& cameraId : startedPreviewCameraIds)
             {
@@ -6027,13 +6568,15 @@ namespace scopeone::core
         runningDocument.deviceProperties = QJsonObject{};
         m_managers->experiments.insert(experimentId, runningDocument);
         m_imageSceneModel->setDocument(runningDocument);
-        return true;
+        return action.done(true);
     }
 
     bool ScopeOneCore::cancelExperiment(const QString& experimentId,
                                         QString* errorMessage)
     {
         const QString id = experimentId.trimmed();
+        ActionRecord action(this, QStringLiteral("cancel_experiment"), {{QStringLiteral("experimentId"), id}},
+                            errorMessage);
         const auto experiment = m_managers->experiments.constFind(id);
         if (id.isEmpty() || experiment == m_managers->experiments.constEnd())
         {
@@ -6050,7 +6593,7 @@ namespace scopeone::core
         }
         m_managers->experimentCancelRequested = true;
         stopRecording();
-        return true;
+        return action.done(true);
     }
 
     QString ScopeOneCore::activeExperimentId() const
@@ -6094,6 +6637,7 @@ namespace scopeone::core
     bool ScopeOneCore::closeRecordingSession(const QString& sessionId)
     {
         const QString id = sessionId.trimmed();
+        ActionRecord action(this, QStringLiteral("session_close"), {{QStringLiteral("sessionId"), id}});
         const auto session = m_managers->sessions.value(id);
         if (!session)
         {
@@ -6108,7 +6652,7 @@ namespace scopeone::core
         }
         emit recordingSessionClosed(id);
         emit recordingSessionsChanged();
-        return true;
+        return action.done(true);
     }
 
     void ScopeOneCore::registerRecordingSession(
@@ -6152,9 +6696,13 @@ namespace scopeone::core
             }
         }
 
-        for (const QString& cameraId : m_managers->experimentStartedPreviewCameraIds)
         {
-            stopPreview(cameraId);
+            // The previews it stops belong to the experiment
+            const ActionScope scope;
+            for (const QString& cameraId : m_managers->experimentStartedPreviewCameraIds)
+            {
+                stopPreview(cameraId);
+            }
         }
         m_managers->experimentStartedPreviewCameraIds.clear();
         m_managers->activeExperimentId.clear();
@@ -6162,23 +6710,16 @@ namespace scopeone::core
         emit stagePositionChanged();
     }
 
-    // Attaches shared layer and markup state to one completed recording
-    bool ScopeOneCore::setRecordingSessionPresentation(
-        const std::shared_ptr<RecordingSessionData>& session,
-        const ExperimentDocument& presentation,
-        QString* errorMessage)
+    // Attaches the layer and markup state of the image scene to one session
+    void ScopeOneCore::attachScenePresentation(const std::shared_ptr<RecordingSessionData>& session)
     {
-        if (!session)
-        {
-            if (errorMessage) *errorMessage = QStringLiteral("Missing recording session");
-            return false;
-        }
-
         ExperimentDocument candidate = session->experimentDocument();
-        filterRecordingPresentation(presentation, candidate.layers, candidate.markups);
-        if (!validateExperimentDocument(candidate, errorMessage))
+        filterRecordingPresentation(m_imageSceneModel->document(), candidate.layers, candidate.markups);
+        QString errorMessage;
+        if (!validateExperimentDocument(candidate, &errorMessage))
         {
-            return false;
+            qWarning().noquote() << QStringLiteral("Failed to persist image presentation: %1").arg(errorMessage);
+            return;
         }
 
         session->setPresentationState(candidate.layers, candidate.markups);
@@ -6197,12 +6738,32 @@ namespace scopeone::core
                 metadataName += QStringLiteral(".json");
             }
             const QString outputDir = QDir(plan.saveDir).filePath(plan.baseName.trimmed());
-            if (!saveExperimentDocument(QDir(outputDir).filePath(metadataName), candidate, errorMessage))
+            if (!saveExperimentDocument(QDir(outputDir).filePath(metadataName), candidate, &errorMessage))
             {
-                return false;
+                qWarning().noquote() << QStringLiteral("Failed to persist image presentation: %1").arg(errorMessage);
             }
         }
-        return true;
+    }
+
+    std::shared_ptr<ScopeOneCore::RecordingSessionData> ScopeOneCore::captureFrameSession(
+        const QStringList& cameraIds,
+        const ExperimentPlan& plan)
+    {
+        ActionRecord action(this, QStringLiteral("snap"),
+                            {{QStringLiteral("cameraIds"), QJsonArray::fromStringList(cameraIds)}});
+        QStringList layerKeys;
+        layerKeys.reserve(cameraIds.size());
+        for (const QString& cameraId : cameraIds)
+        {
+            layerKeys.append(rawLayerKey(cameraId));
+        }
+        const auto session = createFrameSession(graphFrames(layerKeys), plan);
+        if (session)
+        {
+            attachScenePresentation(session);
+        }
+        action.done(static_cast<bool>(session));
+        return session;
     }
 
     // Queue one session copy for background writing
@@ -6250,9 +6811,17 @@ namespace scopeone::core
     // Save a completed session on a worker thread
     bool ScopeOneCore::saveRecordingSession(const std::shared_ptr<RecordingSessionData>& session)
     {
+        ActionRecord action(this, QStringLiteral("session_save"),
+                            {{QStringLiteral("sessionId"), session ? session->capturePlan().experimentId : QString()}});
         if (!session)
         {
             return false;
+        }
+        // Only the scene that shows this session describes its display; attaching any other
+        // scene gave external frames and old recordings layers that are not theirs
+        if (m_imageSceneModel->document().plan.experimentId == session->capturePlan().experimentId)
+        {
+            attachScenePresentation(session);
         }
         auto saveSession = session->cloneForSave();
         ExperimentPlan plan = saveSession->capturePlan();
@@ -6261,7 +6830,7 @@ namespace scopeone::core
             plan.metadataFileName = recordingMetadataFileName(plan.baseName);
             saveSession->setCapturePlan(plan);
         }
-        return queueRecordingSessionSave(session, saveSession);
+        return action.done(queueRecordingSessionSave(session, saveSession));
     }
 
     // Apply output options to a detached session copy before writing
@@ -6269,15 +6838,33 @@ namespace scopeone::core
         const std::shared_ptr<RecordingSessionData>& session,
         const RecordingSaveOptions& saveOptions)
     {
+        // The fields of the session_save request
+        const QString formatName = saveOptions.format == RecordingFormat::Tiff     ? QStringLiteral("tiff")
+                                   : saveOptions.format == RecordingFormat::Binary  ? QStringLiteral("binary")
+                                   : saveOptions.format == RecordingFormat::OmeZarr ? QStringLiteral("ome-zarr")
+                                                                                     : QStringLiteral("ome-tiff");
+        ActionRecord action(this, QStringLiteral("session_save"),
+                            {{QStringLiteral("sessionId"), session ? session->capturePlan().experimentId : QString()},
+                             {QStringLiteral("saveDir"), saveOptions.saveDir},
+                             {QStringLiteral("baseName"), saveOptions.baseName},
+                             {QStringLiteral("format"), formatName},
+                             {QStringLiteral("compression"), saveOptions.enableCompression},
+                             {QStringLiteral("compressionLevel"), saveOptions.compressionLevel}});
         if (!session)
         {
             return false;
+        }
+        // Only the scene that shows this session describes its display; attaching any other
+        // scene gave external frames and old recordings layers that are not theirs
+        if (m_imageSceneModel->document().plan.experimentId == session->capturePlan().experimentId)
+        {
+            attachScenePresentation(session);
         }
         auto saveSession = session->cloneForSave();
         ExperimentPlan plan = saveSession->capturePlan();
         applySaveOptions(saveOptions, plan);
         saveSession->setCapturePlan(plan);
-        return queueRecordingSessionSave(session, saveSession);
+        return action.done(queueRecordingSessionSave(session, saveSession));
     }
 
     // Save only the camera stack represented by one image document
@@ -6288,6 +6875,18 @@ namespace scopeone::core
         const ExperimentDocument* presentation)
     {
         const QString sourceCameraId = cameraId.trimmed();
+        const QString formatName = saveOptions.format == RecordingFormat::Tiff     ? QStringLiteral("tiff")
+                                   : saveOptions.format == RecordingFormat::Binary  ? QStringLiteral("binary")
+                                   : saveOptions.format == RecordingFormat::OmeZarr ? QStringLiteral("ome-zarr")
+                                                                                     : QStringLiteral("ome-tiff");
+        ActionRecord action(this, QStringLiteral("save_image_window"),
+                            {{QStringLiteral("sessionId"), session ? session->capturePlan().experimentId : QString()},
+                             {QStringLiteral("cameraId"), sourceCameraId},
+                             {QStringLiteral("saveDir"), saveOptions.saveDir},
+                             {QStringLiteral("baseName"), saveOptions.baseName},
+                             {QStringLiteral("format"), formatName},
+                             {QStringLiteral("compression"), saveOptions.enableCompression},
+                             {QStringLiteral("compressionLevel"), saveOptions.compressionLevel}});
         if (!session || sourceCameraId.isEmpty()
             || session->recordedFrameCount(sourceCameraId) <= 0)
         {
@@ -6322,7 +6921,7 @@ namespace scopeone::core
             saveSession->m_manifest.layers.clear();
             saveSession->m_manifest.markups.clear();
         }
-        return queueRecordingSessionSave(session, saveSession, sourceCameraId);
+        return action.done(queueRecordingSessionSave(session, saveSession, sourceCameraId));
     }
 
     // Reads one recording frame on the serialized session IO worker

@@ -1,6 +1,7 @@
 #include "RecordingWidget.h"
 #include "CollapsibleSection.h"
 #include "PositionListFile.h"
+#include "scopeone/ImageSceneModel.h"
 #include "scopeone/ScopeOneCore.h"
 #include <QCheckBox>
 #include <QAction>
@@ -34,6 +35,7 @@
 #include <QStorageInfo>
 #include <QTableWidget>
 #include <QTimer>
+#include <QUuid>
 #include <QVBoxLayout>
 #include <QtConcurrent>
 #include <algorithm>
@@ -1033,7 +1035,11 @@ namespace scopeone::ui
     {
         if (m_isRecording)
         {
-            m_scopeonecore->stopRecording();
+            QString error;
+            if (!m_scopeonecore->cancelExperiment(m_scopeonecore->activeExperimentId(), &error))
+            {
+                QMessageBox::warning(this, tr("Recording"), error);
+            }
         }
         else
         {
@@ -1438,7 +1444,11 @@ namespace scopeone::ui
             m_fileNameLineEdit->setText(baseName);
         }
 
-        scopeone::core::ExperimentPlan plan;
+        scopeone::core::ExperimentDocument document;
+        scopeone::core::ExperimentPlan& plan = document.plan;
+        plan.experimentId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        plan.cameraIds = selectedCameraIds();
+        plan.processing = m_scopeonecore->processingRecipe();
         applyFormatSettings(plan);
         plan.framesPerBurst = m_framesSpin->value();
         plan.burstMode = m_burstModeCheck->isChecked();
@@ -1531,14 +1541,14 @@ namespace scopeone::ui
             plan.keepShutterOpenChannels = plan.channels.size() > 1 && m_keepShutterChannelsCheck->isChecked();
         }
 
+        // The display state goes with the run, as with an experiment started through the Local API
+        scopeone::core::filterRecordingPresentation(
+            m_scopeonecore->imageSceneModel()->document(), document.layers, document.markups);
         QString error;
-        if (!m_scopeonecore->startRecording(plan, selectedCameraIds(), &error))
+        if (!m_scopeonecore->startExperiment(document, &error))
         {
-            qWarning().noquote() << QStringLiteral("Failed to start recording");
-            if (!error.isEmpty())
-            {
-                QMessageBox::warning(this, tr("Recording"), error);
-            }
+            qWarning().noquote() << QStringLiteral("Failed to start recording: %1").arg(error);
+            QMessageBox::warning(this, tr("Recording"), error);
             return false;
         }
         saveLastSettings();
@@ -1565,23 +1575,13 @@ namespace scopeone::ui
         }
 
         scopeone::core::ExperimentPlan capturedPlan;
-        capturedPlan.streamToDisk = false;
         applyFormatSettings(capturedPlan);
         capturedPlan.saveDir = m_saveDirLineEdit->text().trimmed();
         const QString captureBase = normalizedBaseName().isEmpty() ? buildTimestampBaseName() : normalizedBaseName();
         capturedPlan.baseName = captureBase + QStringLiteral("_capture_")
             + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_hhmmss_zzz"));
 
-        QStringList layerKeys;
-        layerKeys.reserve(cameraIds.size());
-        for (const QString& cameraId : cameraIds)
-        {
-            layerKeys.append(scopeone::core::ScopeOneCore::rawLayerKey(cameraId));
-        }
-        const QList<scopeone::core::ImageFrame> frames = m_scopeonecore->graphFrames(layerKeys);
-        auto capturedSession = m_scopeonecore->createFrameSession(
-            frames,
-            capturedPlan);
+        const auto capturedSession = m_scopeonecore->captureFrameSession(cameraIds, capturedPlan);
         if (!capturedSession)
         {
             qWarning().noquote() << "No current frame available to append to gallery";
@@ -1589,7 +1589,8 @@ namespace scopeone::ui
         }
 
         emit gallerySessionCaptured(capturedSession);
-        qInfo().noquote() << QStringLiteral("Gallery appended with %1 frame(s)").arg(frames.size());
+        qInfo().noquote() << QStringLiteral("Gallery appended with %1 frame(s)")
+                                 .arg(capturedSession->recordedFrameCount());
         return true;
     }
 
