@@ -7,7 +7,7 @@ does not take ScopeOne down.
 
 | Driver | Folder | Device |
 |---|---|---|
-| Example Camera | `ExampleCamera` | a camera that renders test patterns, the template for camera drivers; its device Example Microscope is a hub of the camera, a focus drive, so Z series show the depth of the 3D Beads scene, and an LED whose Pulse property sends one light pulse into the exposures it overlaps |
+| Example Camera | `ExampleCamera` | a camera that renders test patterns, the template for camera drivers; its device Example Microscope is a hub of the camera, a focus drive, so Z series show the depth of the 3D Beads scene, and a light with a State and a Power that lights the field |
 | Example PMT | `ExamplePmt` | a simulated PMT, the template for signal sources |
 | NI-DAQmx | `NIDaqmx` | National Instruments DAQ devices, through the NI-DAQmx runtime, with each analog input also a signal source for the Signal Monitor; the inputs of one device run in one task on one sample clock |
 | Serial Devices | `Serial` | devices described by JSON files in `profiles`, such as the Cobolt 05-01 lasers; each description file is a driver of its own |

@@ -39,81 +39,105 @@ namespace example_camera
 
     using Clock = std::chrono::steady_clock;
 
-    // An LED that lights the whole field while its TTL input is high. Writing its Pulse property
-    // sends one pulse, as a DAQ line or a trigger box would, and the camera adds the light of the
-    // pulses that fall into each exposure.
-    class PulsedLight
+    // A light that lights the whole field. It is switched on and off and set to a power, and the
+    // camera adds the light it gave during each exposure.
+    class Light
     {
     public:
-        // On the scale of TestPatterns::render, the field level while the LED is on
+        // On the scale of TestPatterns::render, the field level at full power
         static constexpr double kLevel = 120.0;
 
-        void fire()
+        Light()
         {
-            QMutexLocker locker(&m_mutex);
-            const Clock::time_point start = Clock::now();
-            m_pulses.push_back({start, start + std::chrono::duration_cast<Clock::duration>(
-                                    std::chrono::duration<double, std::milli>(m_widthMs))});
-            while (m_pulses.size() > 64)
-            {
-                m_pulses.pop_front();
-            }
+            m_changes.push_back({Clock::now(), 0.0});
         }
 
-        double widthMs() const
+        bool isOn() const
         {
             QMutexLocker locker(&m_mutex);
-            return m_widthMs;
+            return m_on;
         }
 
-        bool setWidthMs(double widthMs)
+        void setOn(bool on)
         {
-            if (widthMs < 0.01 || widthMs > 1000.0)
+            QMutexLocker locker(&m_mutex);
+            m_on = on;
+            changeLocked();
+        }
+
+        double powerPercent() const
+        {
+            QMutexLocker locker(&m_mutex);
+            return m_powerPercent;
+        }
+
+        bool setPowerPercent(double percent)
+        {
+            if (percent < 0.0 || percent > 100.0)
             {
                 return false;
             }
             QMutexLocker locker(&m_mutex);
-            m_widthMs = widthMs;
+            m_powerPercent = percent;
+            changeLocked();
             return true;
         }
 
-        // The time the LED was on between start and end
-        double onMs(Clock::time_point start, Clock::time_point end) const
+        // The field level integrated from start to end, in level x milliseconds
+        double levelMs(Clock::time_point start, Clock::time_point end) const
         {
             QMutexLocker locker(&m_mutex);
-            double ms = 0.0;
-            for (const Pulse& pulse : m_pulses)
+            double sum = 0.0;
+            for (std::size_t index = 0; index < m_changes.size(); ++index)
             {
-                const Clock::time_point from = (std::max)(start, pulse.start);
-                const Clock::time_point to = (std::min)(end, pulse.end);
+                const Clock::time_point from = (std::max)(start, m_changes[index].time);
+                const Clock::time_point to = index + 1 < m_changes.size()
+                                                 ? (std::min)(end, m_changes[index + 1].time)
+                                                 : end;
                 if (to > from)
                 {
-                    ms += std::chrono::duration<double, std::milli>(to - from).count();
+                    sum += m_changes[index].level * std::chrono::duration<double, std::milli>(to - from).count();
                 }
             }
-            return ms;
+            return sum;
         }
 
     private:
-        struct Pulse
+        struct Change
         {
-            Clock::time_point start;
-            Clock::time_point end;
+            Clock::time_point time;
+            double level;
         };
 
+        void changeLocked()
+        {
+            const Clock::time_point now = Clock::now();
+            m_changes.push_back({now, m_on ? kLevel * m_powerPercent / 100.0 : 0.0});
+            // Keeping a number of changes dropped the level at the start of a long exposure when
+            // the power was changed often, so changes go by age: the one in force at the start of
+            // any exposure, which lasts at most kMaximumExposureMs, is kept
+            const Clock::time_point oldest = now - std::chrono::milliseconds(2 * static_cast<int>(kMaximumExposureMs));
+            while (m_changes.size() > 1 && m_changes[1].time <= oldest)
+            {
+                m_changes.pop_front();
+            }
+        }
+
         mutable QMutex m_mutex;
-        std::deque<Pulse> m_pulses;
-        double m_widthMs{5.0};
+        bool m_on{false};
+        double m_powerPercent{100.0};
+        // The level from each change on, oldest first
+        std::deque<Change> m_changes;
     };
 
     // One camera. It stands in for the handle a vendor SDK gives out for a camera.
     class ExampleCamera
     {
     public:
-        // focusUm is the position of the focus the camera looks at and light the LED on its field,
+        // focusUm is the position of the focus the camera looks at and light the light on its field,
         // or null for a camera without them
         ExampleCamera(QString id, std::shared_ptr<const TestPatterns> patterns, int sensorWidth, int sensorHeight,
-                      const std::atomic<double>* focusUm, const PulsedLight* light)
+                      const std::atomic<double>* focusUm, const Light* light)
             : m_id(std::move(id))
               , m_patterns(std::move(patterns))
               , m_focusUm(focusUm)
@@ -296,9 +320,8 @@ namespace example_camera
             }
             const Clock::time_point exposureStart = Clock::now();
             std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(exposureMs));
-            // The LED adds its level for the part of the exposure it was on
-            const double flash = m_light ? PulsedLight::kLevel * m_light->onMs(exposureStart, Clock::now()) / exposureMs
-                                         : 0.0;
+            // The light adds its level for the part of the exposure it was on
+            const double lamp = m_light ? m_light->levelMs(exposureStart, Clock::now()) / exposureMs : 0.0;
 
             // A single capture checked only that the acquisition was not running, so a preview started
             // meanwhile read out on its thread at the same time and both wrote the buffers below
@@ -333,7 +356,7 @@ namespace example_camera
             {
                 const int x = index % roiWidth * binning;
                 const int y = index / roiWidth * binning;
-                double light = flash * binning * binning;
+                double light = lamp * binning * binning;
                 for (int row = y; row < y + binning; ++row)
                 {
                     for (int column = x; column < x + binning; ++column)
@@ -360,7 +383,7 @@ namespace example_camera
         const QString m_id;
         const std::shared_ptr<const TestPatterns> m_patterns;
         const std::atomic<double>* const m_focusUm;
-        const PulsedLight* const m_light;
+        const Light* const m_light;
         const int m_sensorWidth;
         const int m_sensorHeight;
         mutable QMutex m_mutex;
@@ -388,7 +411,7 @@ namespace example_camera
     // One camera per device, and a second camera is a second device line of the cfg. The Example
     // Camera has no peripherals and is addressed with an empty device id. The Example Microscope is
     // a hub of the camera, a focus drive, which the camera reads to see a scene in three
-    // dimensions, and a pulsed LED; its calls name the camera, the focus or the light. There is one camera either way, so the
+    // dimensions, and a light; its calls name the camera, the focus or the light. There is one camera either way, so the
     // camera calls do not look at the id.
     class ExampleCameraDevice final : public Device, public Camera, public ZStage, public Hub
     {
@@ -546,7 +569,7 @@ namespace example_camera
             }
             if (deviceId == QLatin1String(kLightId))
             {
-                return {QStringLiteral("Pulse"), QStringLiteral("PulseWidthMs")};
+                return {QStringLiteral("State"), QStringLiteral("Power")};
             }
             return {QStringLiteral("Binning"), QStringLiteral("Gain"), QStringLiteral("Pattern"),
                     QStringLiteral("SensorTemperature")};
@@ -560,9 +583,9 @@ namespace example_camera
             }
             if (deviceId == QLatin1String(kLightId))
             {
-                return name == QStringLiteral("Pulse") ? QStringLiteral("Idle")
-                     : name == QStringLiteral("PulseWidthMs") ? QString::number(m_light.widthMs())
-                                                              : QString{};
+                return name == QStringLiteral("State") ? (m_light.isOn() ? QStringLiteral("On") : QStringLiteral("Off"))
+                     : name == QStringLiteral("Power") ? QString::number(m_light.powerPercent())
+                                                       : QString{};
             }
             if (name == QStringLiteral("Binning"))
             {
@@ -629,7 +652,7 @@ namespace example_camera
         QString getPropertyType(const QString&, const QString& name) override
         {
             return name == QStringLiteral("Binning") || name == QStringLiteral("Gain") ? QStringLiteral("Integer")
-                 : name == QStringLiteral("Pattern") || name == QStringLiteral("Pulse") ? QStringLiteral("String")
+                 : name == QStringLiteral("Pattern") || name == QStringLiteral("State") ? QStringLiteral("String")
                                                      : QStringLiteral("Float");
         }
 
@@ -647,49 +670,44 @@ namespace example_camera
         {
             return name == QStringLiteral("Binning") ? QStringList{QStringLiteral("1"), QStringLiteral("2"), QStringLiteral("4")}
                  : name == QStringLiteral("Pattern") ? testPatternNames()
-                 : name == QStringLiteral("Pulse") ? QStringList{QStringLiteral("Idle"), QStringLiteral("Fire")}
+                 : name == QStringLiteral("State") ? QStringList{QStringLiteral("Off"), QStringLiteral("On")}
                                                      : QStringList{};
         }
 
         bool hasPropertyLimits(const QString&, const QString& name) override
         {
-            return name == QStringLiteral("Gain") || name == QStringLiteral("PulseWidthMs");
+            return name == QStringLiteral("Gain") || name == QStringLiteral("Power");
         }
 
         double getPropertyLowerLimit(const QString&, const QString& name) override
         {
-            return name == QStringLiteral("Gain") ? 1.0 : name == QStringLiteral("PulseWidthMs") ? 0.01 : 0.0;
+            return name == QStringLiteral("Gain") ? 1.0 : 0.0;
         }
 
         double getPropertyUpperLimit(const QString&, const QString& name) override
         {
-            return name == QStringLiteral("Gain") ? 16.0 : name == QStringLiteral("PulseWidthMs") ? 1000.0 : 0.0;
+            return name == QStringLiteral("Gain") ? 16.0 : name == QStringLiteral("Power") ? 100.0 : 0.0;
         }
 
     private:
-        // Fire sends one pulse and the property reads Idle again, so every write of Fire is a pulse
         bool setLightProperty(const QString& name, const QString& value, QString* errorMessage)
         {
             bool numeric = false;
-            const double widthMs = value.toDouble(&numeric);
-            if (name == QStringLiteral("Pulse") && value == QStringLiteral("Fire"))
+            const double percent = value.toDouble(&numeric);
+            if (name == QStringLiteral("State") && (value == QStringLiteral("On") || value == QStringLiteral("Off")))
             {
-                m_light.fire();
+                m_light.setOn(value == QStringLiteral("On"));
                 return true;
             }
-            if (name == QStringLiteral("Pulse") && value == QStringLiteral("Idle"))
-            {
-                return true;
-            }
-            if (name == QStringLiteral("PulseWidthMs") && numeric && m_light.setWidthMs(widthMs))
+            if (name == QStringLiteral("Power") && numeric && m_light.setPowerPercent(percent))
             {
                 return true;
             }
             if (errorMessage)
             {
-                *errorMessage = name == QStringLiteral("Pulse") ? QStringLiteral("Pulse is Fire or Idle")
-                              : name == QStringLiteral("PulseWidthMs") ? QStringLiteral("PulseWidthMs must be from 0.01 to 1000")
-                                                                       : QStringLiteral("%1 cannot be set").arg(name);
+                *errorMessage = name == QStringLiteral("State") ? QStringLiteral("State is On or Off")
+                              : name == QStringLiteral("Power") ? QStringLiteral("Power must be from 0 to 100")
+                                                                : QStringLiteral("%1 cannot be set").arg(name);
             }
             return false;
         }
@@ -726,7 +744,7 @@ namespace example_camera
         QString m_name;
         const bool m_withFocus;
         std::atomic<double> m_focusUm{0.0};
-        PulsedLight m_light;
+        Light m_light;
         ExampleCamera m_camera;
         QMutex m_mutex;
         PreviewStateSink m_previewStateSink;
