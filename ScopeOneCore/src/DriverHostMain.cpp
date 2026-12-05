@@ -1551,8 +1551,25 @@ namespace scopeone::core::internal
                     name,
                     message.value(QStringLiteral("value")).toString(),
                     &error);
-                reply(ok ? makeResponse(type, requestId, true)
-                         : makeErrorResponse(type, requestId, error));
+                if (!ok)
+                {
+                    reply(makeErrorResponse(type, requestId, error));
+                    return;
+                }
+                // A write can read back as another value or change other properties of the device,
+                // so a driver's reply carries all values of the device for the client's cache. A
+                // Micro-Manager camera is left out: MMCore keeps its own cache.
+                QJsonObject response = makeResponse(type, requestId, true);
+                if (!m_cameraSetup)
+                {
+                    QJsonObject values;
+                    for (const QString& property : m_properties->listProperties(deviceId))
+                    {
+                        values.insert(property, m_properties->getProperty(deviceId, property, false));
+                    }
+                    response.insert(QStringLiteral("values"), values);
+                }
+                reply(response);
                 return;
             }
 
