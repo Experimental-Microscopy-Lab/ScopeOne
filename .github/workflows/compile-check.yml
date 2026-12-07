@@ -37,7 +37,7 @@ jobs:
             libtool \
             autoconf-archive \
             pkg-config \
-            libboost-all-dev \
+            libboost-all-dev libbenchmark-dev \
             ninja-build curl zip unzip \
             libegl-dev libopengl-dev libx11-xcb-dev libxrender-dev \
             libxcb-cursor-dev libxcb-icccm4-dev libxcb-util-dev libxcb-keysyms1-dev \
@@ -65,17 +65,119 @@ jobs:
         shell: bash
         run: ./scripts/build.sh
 
+      - name: Benchmark CPU image processing
+        shell: bash
+        env:
+          OPENCV_FOR_THREADS_NUM: '1'
+        run: |
+          benchmark_dir="$RUNNER_TEMP/scopeone-benchmark"
+          mkdir -p "$benchmark_dir"
+          cat > "$benchmark_dir/CMakeLists.txt" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.23)
+          project(ScopeOneBenchmark LANGUAGES CXX)
+          find_package(ScopeOneCore CONFIG REQUIRED)
+          find_package(benchmark CONFIG REQUIRED)
+          add_executable(scopeone-benchmark Processing.cpp)
+          target_compile_features(scopeone-benchmark PRIVATE cxx_std_20)
+          target_link_libraries(scopeone-benchmark PRIVATE scopeone::ScopeOneCore benchmark::benchmark)
+          CMAKE
+          cat > "$benchmark_dir/Processing.cpp" <<'CPP'
+          #include "scopeone/ProcessingPipeline.h"
+          #include "scopeone/ScopeOneCore.h"
+
+          #include <QCoreApplication>
+          #include <benchmark/benchmark.h>
+
+          #include <random>
+          #include <utility>
+          #include <vector>
+
+          namespace
+          {
+              void gaussianBlur(benchmark::State& state)
+              {
+                  using namespace scopeone::core;
+
+                  ScopeOneCore core;
+                  ProcessingPipeline pipeline;
+                  if (!pipeline.addModule(core.createProcessingModule(QStringLiteral("gaussian_blur"))))
+                  {
+                      qFatal("Gaussian blur module is unavailable");
+                  }
+
+                  constexpr int size = 2048;
+                  constexpr int pixelCount = size * size;
+                  std::vector<quint16> pixels(pixelCount);
+                  std::mt19937 random(42);
+                  for (auto& pixel : pixels)
+                  {
+                      pixel = static_cast<quint16>(random());
+                  }
+
+                  ImageFrame frame;
+                  frame.width = size;
+                  frame.height = size;
+                  frame.stride = size * sizeof(quint16);
+                  frame.bitsPerSample = 16;
+                  frame.pixelFormat = ImagePixelFormat::Mono16;
+                  frame.bytes = QByteArray(reinterpret_cast<const char*>(pixels.data()), frame.payloadByteCount());
+                  const ProcessingValue input = std::move(frame);
+
+                  for (auto _ : state)
+                  {
+                      const auto result = pipeline.process(input);
+                      if (!result.succeeded())
+                      {
+                          qFatal("Gaussian blur did not produce an image: %s", qPrintable(result.error));
+                      }
+                      benchmark::DoNotOptimize(result.frame.bytes.constData());
+                  }
+                  state.SetItemsProcessed(state.iterations() * pixelCount);
+              }
+
+              BENCHMARK(gaussianBlur)->UseRealTime()->Unit(benchmark::kMillisecond);
+          }
+
+          int main(int argc, char** argv)
+          {
+              QCoreApplication app(argc, argv);
+              benchmark::Initialize(&argc, argv);
+              if (benchmark::ReportUnrecognizedArguments(argc, argv))
+              {
+                  return 1;
+              }
+              benchmark::RunSpecifiedBenchmarks();
+              benchmark::Shutdown();
+          }
+          CPP
+          qt_dir=$(sed -n 's/^Qt6_DIR:PATH=//p' ScopeOneCore/build/CMakeCache.txt)
+          cmake -S "$benchmark_dir" -B "$benchmark_dir/build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/ScopeOneCore/install" -DQt6_DIR="$qt_dir"
+          cmake --build "$benchmark_dir/build"
+          "$benchmark_dir/build/scopeone-benchmark" \
+            --benchmark_repetitions=3 --benchmark_report_aggregates_only=true
+
   test:
-    name: Test (Linux)
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Test (Linux)
+            sanitizers: false
+            python-versions: |-
+              3.11
+              3.12
+              3.13
+              3.14
+              3.15
+          - name: ASan + UBSan (Linux)
+            sanitizers: true
+            python-versions: '3.11'
     env:
-      PYTHON_VERSIONS: |-
-        3.11
-        3.12
-        3.13
-        3.14
-        3.15
+      PYTHON_VERSIONS: ${{ matrix.python-versions }}
 
     steps:
       - name: Check out ScopeOne
@@ -119,6 +221,9 @@ jobs:
           restore-keys: vcpkg-scopeone-ubuntu-24.04-
 
       - name: Compile mmCoreAndDevices and ScopeOne
+        env:
+          BUILD_TYPE: ${{ matrix.sanitizers && 'RelWithDebInfo' || 'Release' }}
+          SCOPEONE_CXXFLAGS: ${{ matrix.sanitizers && '-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer' || '' }}
         shell: bash
         run: ./scripts/build.sh
 
@@ -130,8 +235,15 @@ jobs:
       # Starts a headless ScopeOne with the Micro-Manager demo camera and the Example Microscope and
       # drives it through the Local API
       - name: Test the Local API
+        env:
+          SANITIZERS: ${{ matrix.sanitizers }}
         shell: bash
         run: |
+          if [[ "$SANITIZERS" == true ]]; then
+            export ASAN_OPTIONS="log_path=$RUNNER_TEMP/scopeone-asan"
+            export UBSAN_OPTIONS="print_stacktrace=1:log_path=$RUNNER_TEMP/scopeone-ubsan"
+          fi
+
           cat > "$RUNNER_TEMP/test_scopeone_api.py" <<'PY'
           import os
           import signal
@@ -158,10 +270,12 @@ jobs:
               binary = Path(os.environ.get("SCOPEONE_BIN", REPOSITORY / "build" / "ScopeOne"))
               os.environ["TMPDIR"] = str(work)
               process = subprocess.Popen([str(binary), "--headless", "--config", str(config)],
-                                         cwd=binary.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-              yield {"process": process, "config": config}
+                                         cwd=binary.parent)
+              yield
               process.send_signal(signal.SIGTERM)
-              process.wait(timeout=30)
+              # ScopeOne can fail during shutdown, after every API assertion has passed.
+              exit_code = process.wait(timeout=30)
+              assert exit_code == 0, f"ScopeOne exited with status {exit_code}"
 
 
           @pytest.fixture(scope="session")
@@ -429,6 +543,14 @@ jobs:
             fi
             echo "::endgroup::"
           done <<< "$PYTHON_VERSIONS"
+
+          if [[ "$SANITIZERS" == true ]]; then
+            shopt -s nullglob
+            for report in "$RUNNER_TEMP"/scopeone-{asan,ubsan}.*; do
+              cat "$report"
+              failed=1
+            done
+          fi
           exit "$failed"
 
   compile-installed-qt:

@@ -247,6 +247,11 @@ step "Building required Micro-Manager components"
   run make -C "$MMCORE_LINK/DeviceAdapters/Utilities" -j "$JOBS"
 )
 
+# ScopeOne compiler flags are separate from the Micro-Manager build above.
+if [[ -n "${SCOPEONE_CXXFLAGS:-}" ]]; then
+  export CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$SCOPEONE_CXXFLAGS"
+fi
+
 step "Building and installing ScopeOneCore"
 if [[ -n "$QT_DIR" ]]; then
   echo "Using the Qt in $QT_DIR. Export SCOPEONE_QT_DIR=$QT_DIR to keep it without --qt."
