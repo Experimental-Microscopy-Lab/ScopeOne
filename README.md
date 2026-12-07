@@ -20,7 +20,7 @@
   <a href="#-tested-devices--systems">Tested Hardware</a>
 </p>
 
-**ScopeOne** is a high-performance open-source microscopy control platform built with C++ and Qt. It is designed as an extensible platform for advanced microscopy applications—including multi-camera live imaging, GPU-accelerated online processing, ONNX deep learning inference, and automated multi-dimensional experiments—while retaining full compatibility with the [Micro-Manager](https://micro-manager.org/) device ecosystem.
+**ScopeOne** is a high-performance open-source microscopy control platform built with C++ and Qt. It is designed as an extensible platform for advanced microscopy applications, including multi-camera live imaging, GPU-accelerated online processing, ONNX deep learning inference, and automated multi-dimensional experiments, while retaining full compatibility with the [Micro-Manager](https://micro-manager.org/) device ecosystem.
 
 <p align="center">
   <img src="resources/MainWindow.png" width="720" alt="ScopeOne Main Window"><br>
@@ -33,11 +33,11 @@ Built in close collaboration with optics and biology teams, ScopeOne aims to red
 
 ## ✨ Key Features
 
-- **Micro-Manager compatible** — Load existing `.cfg` files and device adapters directly, with process-isolated multi-camera support and a native Driver SDK for custom hardware.
-- **GPU-accelerated online processing** — Apply real-time filtering, background subtraction, FFT, and custom [Python processing modules](ScopeOneCore/python/scopeone/README.md#python-processing-modules) directly to live streams or recorded stacks.
-- **Live deep learning inference (ONNX)** — Run pre-trained AI models on live camera streams or recorded images on CPU or NVIDIA GPU.
-- **Python integration** — Control microscopes and stream frames as NumPy arrays via [`scopeone`](ScopeOneCore/python/scopeone/README.md), or acquire straight into 3D/tracking workflows with [`napari-scopeone`](ScopeOneCore/python/napari-scopeone/README.md).
-- **Headless & AI Agent ready** — Run without a window (`ScopeOne --headless`), automate with Core triggers and acquisition hooks, or connect MCP-compatible AI agents via `ScopeOneMcpServer`.
+- **Micro-Manager compatible:** Load existing `.cfg` files and device adapters directly, with process-isolated multi-camera support and a native Driver SDK for custom hardware.
+- **GPU-accelerated online processing:** Apply real-time filtering, background subtraction, FFT, and custom [Python processing modules](ScopeOneCore/python/scopeone/README.md#python-processing-modules) directly to live streams or recorded stacks.
+- **Live deep learning inference (ONNX):** Run pre-trained AI models on live camera streams or recorded images on CPU or NVIDIA GPU.
+- **Python integration:** Control microscopes and stream frames as NumPy arrays via [`scopeone`](ScopeOneCore/python/scopeone/README.md), or acquire straight into 3D/tracking workflows with [`napari-scopeone`](ScopeOneCore/python/napari-scopeone/README.md).
+- **Headless & AI Agent ready:** Run without a window (`ScopeOne --headless`), automate with Core triggers and acquisition hooks, or connect MCP-compatible AI agents via `ScopeOneMcpServer`.
 
 ### Deep Learning Inference
 
@@ -50,7 +50,7 @@ Import pre-trained models in the widely supported ONNX format and apply them dir
 
 ### GPU-Accelerated Online Image Processing
 
-Traditional image processing remains essential alongside deep learning. ScopeOne's GPU-accelerated pipeline runs on live camera streams or recorded images—including filtering, background subtraction, FFT, and more—and can be extended with custom Python processing modules.
+Traditional image processing remains essential alongside deep learning. ScopeOne's GPU-accelerated pipeline runs on live camera streams or recorded images, including filtering, background subtraction, FFT, and more, and can be extended with custom Python processing modules.
 
 ---
 
@@ -60,7 +60,7 @@ Download the latest Windows installer or portable package from the [Releases](ht
 
 ### System Requirements
 
-- Windows 10/11 (64-bit) for prebuilt releases *(Linux and macOS can be built from source—see [For Developers](#-for-developers))*
+- Windows 10/11 (64-bit) for prebuilt releases *(Linux and macOS can be built from source; see [For Developers](#-for-developers))*
 - Micro-Manager device adapters for your hardware
 - **GPU package:** an NVIDIA GPU; ONNX inference on CUDA also requires **cuDNN 9** and **CUDA 12 cuBLAS** on `PATH` (not bundled in the package)
 
@@ -77,13 +77,15 @@ Open [`config/MMConfig_demo.cfg`](config/MMConfig_demo.cfg) or [`config/ScopeOne
 
 ## 🐍 Python
 
-ScopeOne ships with two official Python packages on PyPI (requires **Python 3.11+** and the matching ScopeOne release running on the same machine):
+ScopeOne's C++ core handles the heavy lifting: real-time multi-camera streaming, hardware isolation, GPU/ONNX processing, and high-throughput OME writing. Python and the Local API cover the **last mile**, letting researchers plug in custom experiment logic, analysis modules, and automated workflows without rebuilding a microscopy platform from scratch.
 
-- **[`scopeone`](ScopeOneCore/python/scopeone/README.md)** — Control cameras, stages, presets, multi-dimensional experiments, triggers, acquisition hooks, and write live `@module` Python processing steps:
+Two official Python packages are available on PyPI (requires **Python 3.11+** and the matching ScopeOne release running on the same machine):
+
+- **[`scopeone`](ScopeOneCore/python/scopeone/README.md):** Control cameras, stages, presets, multi-dimensional experiments, triggers, acquisition hooks, and write live `@module` Python processing steps:
   ```bash
   python -m pip install scopeone
   ```
-- **[`napari-scopeone`](ScopeOneCore/python/napari-scopeone/README.md)** — Live view, snaps, and OME-TIFF time/Z-stack recording directly into physically scaled napari layers:
+- **[`napari-scopeone`](ScopeOneCore/python/napari-scopeone/README.md):** Live view, snaps, and OME-TIFF time/Z-stack recording directly into physically scaled napari layers:
   ```bash
   python -m pip install "napari[all]" napari-scopeone
   napari -w napari-scopeone
@@ -103,7 +105,7 @@ See the [Python client guide](ScopeOneCore/python/scopeone/README.md) for runnab
 
 ### Headless Mode
 
-Run Core and the Local API without a GUI window—ideal for remote Linux/macOS servers or automated Python/MCP workflows:
+Run Core and the Local API without a GUI window, ideal for remote Linux/macOS servers or automated Python/MCP workflows:
 
 ```bash
 ScopeOne --headless --config config/MMConfig_demo.cfg
@@ -139,7 +141,7 @@ When prompted, select `ScopeOneMcpServer.exe` from the same directory as `ScopeO
 
 ## 🛠️ For Developers
 
-**TL;DR.** On a fresh machine, run the commands below to install build tools, clone ScopeOne, build everything, and launch it (the first build takes longest—see [Build times](#build-times)):
+**TL;DR.** On a fresh machine, run the commands below to install build tools, clone ScopeOne, build everything, and launch it (the first build takes longest; see [Build times](#build-times)):
 
 **Windows (PowerShell):**
 ```powershell
@@ -246,7 +248,7 @@ ScopeOne requires **Qt 6.8+** (including the **Qt Serial Port** module, linked b
 <details>
 <summary id="build-times"><strong>Build times reference</strong></summary>
 
-The first build compiles Qt, OpenCV, and dependencies via vcpkg (~160 CPU minutes; ~11 min on a 48-core Linux machine, mostly Qt—using a preinstalled Qt skips most of this). vcpkg caches compiled packages per machine, so incremental builds take seconds.
+The first build compiles Qt, OpenCV, and dependencies via vcpkg (~160 CPU minutes; ~11 min on a 48-core Linux machine, mostly Qt; using a preinstalled Qt skips most of this). vcpkg caches compiled packages per machine, so incremental builds take seconds.
 
 | First build (no cache, 48-core Linux) | Time |
 | --- | --- |
@@ -285,10 +287,10 @@ ScopeOne has two out-of-process public extension points: **drivers** (loaded fro
 *(Other Micro-Manager compatible devices work through the same device adapters.)*
 
 **Verified system configurations** *(including older/modest lab hardware where ScopeOne still maintains smooth real-time preview and processing)*:
-- Windows 10 21H2 — Dual Intel Xeon E5-2637 v3, 64 GB RAM, NVIDIA Quadro K620
-- Windows 11 25H2 — Intel Core Ultra 5 125U, 64 GB RAM
-- Fedora Linux 44 (Workstation) — Intel Core i7-7700, 32 GB RAM
-- macOS 26.5.2 — Apple M1 Pro, 16 GB RAM
+- Windows 10 21H2, Dual Intel Xeon E5-2637 v3, 64 GB RAM, NVIDIA Quadro K620
+- Windows 11 25H2, Intel Core Ultra 5 125U, 64 GB RAM
+- Fedora Linux 44 (Workstation), Intel Core i7-7700, 32 GB RAM
+- macOS 26.5.2, Apple M1 Pro, 16 GB RAM
 
 ---
 

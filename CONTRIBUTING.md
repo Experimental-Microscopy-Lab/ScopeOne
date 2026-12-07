@@ -10,8 +10,8 @@ Each rule explains **why** it exists. When a rule and its reason disagree in a s
 
 ## Philosophy
 
-- **C++ for the real-time path, Python for research flexibility.** Hardware control, acquisition, recording, display, and frame-rate-critical processing are written in C++ with Qt so they stay fast, predictable, and cross-platform (Windows, Linux, macOS). Python is for methods researchers write themselves—custom processing steps, offline analysis, or experiment scripts via the Local API. Each Python processing module runs in its own process so a slow or broken script never stalls the microscope. When a Python method is needed at full frame rate, it is rewritten in C++.
-- **One unified processing pipeline.** Frames from every camera enter the same pipeline regardless of platform or hardware. CPU C++ modules, CUDA GPU modules, ONNX models, and Python functions all plug in the same way—adding a method automatically makes it available in live view, recording, and the Local API.
+- **C++ for the real-time path, Python and the API for the last mile.** Hardware control, acquisition, recording, display, and frame-rate-critical processing are written in C++ with Qt so they stay fast, predictable, and cross-platform (Windows, Linux, macOS). Python and the Local API cover the last mile: custom processing steps, offline analysis, or experiment scripts that researchers write themselves. Each Python processing module runs in its own process so a slow or broken script never stalls the microscope. When a Python method is needed at full frame rate, it is rewritten in C++.
+- **One unified processing pipeline.** Frames from every camera enter the same pipeline regardless of platform or hardware. CPU C++ modules, CUDA GPU modules, ONNX models, and Python functions all plug in the same way, so adding a method automatically makes it available in live view, recording, and the Local API.
 
 ---
 
@@ -25,7 +25,7 @@ Dependencies point strictly one way. A lower layer never knows about a higher on
 | --- | --- | --- | --- |
 | **Core** | `ScopeOneCore/` | `scopeone::core`, `core::internal`, `core::imageops`, `core::internal::cuda`, `core::internal::inference` | Qt Core, OpenCV, MMCore, ScopeWriter; CUDA & ONNX Runtime when enabled. **No Qt Widgets.** |
 | **Application** | `src/` | `scopeone::ui` | Core public headers, Qt Widgets |
-| **MCP Server** | `src/ScopeOneMcpServer.cpp` | — | Qt Core, Qt Network, Local API protocol. **Not Core.** |
+| **MCP Server** | `src/ScopeOneMcpServer.cpp` | *(none)* | Qt Core, Qt Network, Local API protocol. **Not Core.** |
 | **Drivers** | `drivers/` | Driver's own | `scopeone::DriverSDK` only |
 | **Python Client** | `ScopeOneCore/python/scopeone/` | `scopeone` | Local API protocol |
 | **napari Plugin** | `ScopeOneCore/python/napari-scopeone/` | `napari_scopeone` | `scopeone`, `napari` |
@@ -36,7 +36,7 @@ Dependencies point strictly one way. A lower layer never knows about a higher on
 - **Decide the layer first.** Anything that must work headless (acquisition, hardware, processing, recording, data models) goes in Core and is exposed through the Local API before getting a UI widget. Pure presentation changes go in `src/`. Hardware-specific code goes in `drivers/`.
 - **Tools (`src/tools/`).** A Tools-menu window with its own state and workflow lives in its own folder under `src/tools/`, uses only public Core headers plus `ToolContext` (`src/tools/ToolContext.h`), and self-registers with `SCOPEONE_REGISTER_TOOL` (no edits to `MainWindow` or CMake). Its underlying algorithm belongs in Core. Stateless image-in/image-out commands belong in the image menus, not Tools.
 - **Public extension points.** Drivers and Python processing modules are the only public extension points, and both run out-of-process. Built-in C++, CUDA (`src/cuda`), and ONNX (`src/inference`) modules live in Core (`-DSCOPEONE_ENABLE_CUDA=OFF` builds without CUDA). DriverHost messages are internal and documented in [ScopeOneCore/DRIVERHOST_PROTOCOL.md](ScopeOneCore/DRIVERHOST_PROTOCOL.md).
-- **Python API scope.** `scopeone.ScopeOne` controls a running app and transfers frames as NumPy arrays—it does not reimplement analysis NumPy already provides. `scopeone.processing` runs user Python functions as pipeline modules.
+- **Python API scope.** `scopeone.ScopeOne` controls a running app and transfers frames as NumPy arrays; it does not reimplement analysis NumPy already provides. `scopeone.processing` runs user Python functions as pipeline modules.
 - **Namespaces.** Use the namespaces in the table above; do not introduce extra nesting levels.
 - **Threading.** The GUI thread **never blocks** (no waiting on hardware, disk I/O, DriverHost, or processing). Long work runs on a worker and reports back via queued signals. Any state shared across threads must be guarded by a mutex or atomic with an adjacent comment naming the threads that access it.
 
@@ -46,7 +46,7 @@ Dependencies point strictly one way. A lower layer never knows about a higher on
 
 ### Scope & Simplicity
 
-- **Solve a real problem.** Write code for a need that exists now—do not add speculative APIs, options, or extension points "for later."
+- **Solve a real problem.** Write code for a need that exists now. Do not add speculative APIs, options, or extension points "for later."
 - **No dead code or leftovers.** Delete unused functions, unconnected signals, unread members, commented-out code, `#if 0` blocks, unused files, and stray debug output. Git keeps history. Any `TODO` must state what is missing and why it is deferred.
 - **No duplication, within reason.** On the second occurrence of identical logic, extract a helper in the lowest layer both callers already depend on. Do not pull code down into Core just for one distant caller; a small local copy beats a wrong dependency.
 - **Keep `src/` flat.** Split files by responsibility; avoid tiny files or unnecessary new subfolders.
@@ -55,14 +55,14 @@ Dependencies point strictly one way. A lower layer never knows about a higher on
 
 - **Separate real errors from invariants.**
   - *Real errors* can happen at runtime (user input, files, hardware, DriverHost, Python workers, network). Always check them and return or log an actionable error naming the failing device or file. Never swallow errors or use blind `catch (...)`.
-  - *Invariants* are internal guarantees (constructor-initialized members, wired Core managers, already-validated values). State them once where established—do not re-check them defensively at every use or write unreachable fallback branches for obsolete formats/versions.
-- **State what must hold.** Document non-type-checked invariants with `Q_ASSERT` / `Q_ASSERT_X` (with a message) and `Q_UNREACHABLE()` after exhaustive `switch` statements so violations fail loudly in debug builds. Never assert on external input—validate it instead.
+  - *Invariants* are internal guarantees (constructor-initialized members, wired Core managers, already-validated values). State them once where established; do not re-check them defensively at every use or write unreachable fallback branches for obsolete formats/versions.
+- **State what must hold.** Document non-type-checked invariants with `Q_ASSERT` / `Q_ASSERT_X` (with a message) and `Q_UNREACHABLE()` after exhaustive `switch` statements so violations fail loudly in debug builds. Never assert on external input; validate it instead.
 
 ### Structure & Readability
 
 - **Keep functions short and single-purpose.** Past ~60 lines, look for a cohesive helper (a predicate loop, widget/response builder, or extracted lambda). Long `setup` functions that simply invoke sub-setup helpers are fine.
 - **Return early.** Handle trivial or error cases first to keep the main path flat. Omit `else` after `return`, `continue`, or `break`.
-- **Single source of truth.** Build responses, messages, settings keys, and file names via dedicated helpers. Never compute the same fact (such as active layer or button enabled state) in two places—call one shared function so rules cannot drift.
+- **Single source of truth.** Build responses, messages, settings keys, and file names via dedicated helpers. Never compute the same fact (such as active layer or button enabled state) in two places; call one shared function so rules cannot drift.
 - **Clear names and "why" comments.** Avoid cryptic abbreviations, generic `Manager`/`Helper` names, or numbered variants. Booleans read as questions (`isReady`, `hasCamera`). Comments explain *why*, not *what*; document units, ownership, threading, and failure conditions on public functions when the name alone is not enough.
 
 ---
@@ -98,7 +98,7 @@ Match surrounding layout. Do not reformat untouched lines or send style-only PRs
 - **Always pass a receiver context.** For lambdas, write `connect(sender, &S::sig, this, [...] { ... })` so the connection disconnects automatically on destruction. Capture `this` only with a context object.
 - **Signals are facts, slots are actions.** Name signals after what happened (`layerRemoved`), not what to do. Do not emit from a setter when the value did not change.
 - **Block feedback loops intentionally.** Use `QSignalBlocker` in one place per panel when programmatically updating widgets from model state.
-- **Avoid dangling references & container mutation.** `QMap::value()` and `QHash::value()` return copies—use `constFind`, `std::as_const`, or a named copy. Never mutate a container while iterating over it. Do not inherit from Qt containers.
+- **Avoid dangling references & container mutation.** `QMap::value()` and `QHash::value()` return copies; use `constFind`, `std::as_const`, or a named copy. Never mutate a container while iterating over it. Do not inherit from Qt containers.
 - **Thread safety & hygiene.** Connect worker-to-widget signals as queued and never touch worker data from the GUI thread. Include `Q_OBJECT` in every `QObject` subclass, mark overrides with `override`, place file-local helpers in an anonymous namespace, avoid variable shadowing, compare floats with `qFuzzyCompare`, and give both branches of `?:` the same type.
 
 ---
@@ -122,7 +122,7 @@ Match surrounding layout. Do not reformat untouched lines or send style-only PRs
 
 ### Pre-PR Checklist
 
-- [ ] Built all touched components (Core, drivers, application—and every consumer of modified headers) with no new warnings.
+- [ ] Built all touched components (Core, drivers, application, and every consumer of modified headers) with no new warnings.
 - [ ] Ran and verified behavior in ScopeOne using a relevant configuration (e.g., demo configs in [`config/`](config/) require no hardware) and described what was tested in the PR.
 - [ ] Updated Local API, `capabilities`, Python client, and MCP server together (if adding/changing an API command).
 - [ ] Removed any `qDebug`, dead code, or unintended formatting diffs.
