@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Experimental-Microscopy-Lab/ScopeOne/actions/workflows/compile-check.yml"><img src="https://img.shields.io/github/actions/workflow/status/Experimental-Microscopy-Lab/ScopeOne/compile-check.yml?branch=main&style=flat-square&label=build" alt="Compile Check"></a>
+  <a href="https://github.com/Experimental-Microscopy-Lab/ScopeOne/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Experimental-Microscopy-Lab/ScopeOne/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
   <a href="https://github.com/Experimental-Microscopy-Lab/ScopeOne/releases/latest"><img src="https://img.shields.io/github/v/release/Experimental-Microscopy-Lab/ScopeOne?style=flat-square" alt="Release"></a>
   <a href="https://pypi.org/project/scopeone/"><img src="https://img.shields.io/pypi/v/scopeone?style=flat-square&amp;logo=pypi&amp;label=scopeone" alt="scopeone on PyPI"></a>
   <a href="https://pypi.org/project/napari-scopeone/"><img src="https://img.shields.io/pypi/v/napari-scopeone?style=flat-square&amp;logo=pypi&amp;label=napari-scopeone" alt="napari-scopeone on PyPI"></a>

@@ -1,4 +1,4 @@
-name: Compile Check
+name: CI
 
 on:
   workflow_dispatch:
@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: compile-check-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -37,7 +37,7 @@ jobs:
             libtool \
             autoconf-archive \
             pkg-config \
-            libboost-all-dev libbenchmark-dev \
+            libboost-all-dev \
             ninja-build curl zip unzip \
             libegl-dev libopengl-dev libx11-xcb-dev libxrender-dev \
             libxcb-cursor-dev libxcb-icccm4-dev libxcb-util-dev libxcb-keysyms1-dev \
@@ -64,98 +64,6 @@ jobs:
       - name: Compile mmCoreAndDevices and ScopeOne
         shell: bash
         run: ./scripts/build.sh
-
-      - name: Benchmark CPU image processing
-        shell: bash
-        env:
-          OPENCV_FOR_THREADS_NUM: '1'
-        run: |
-          benchmark_dir="$RUNNER_TEMP/scopeone-benchmark"
-          mkdir -p "$benchmark_dir"
-          cat > "$benchmark_dir/CMakeLists.txt" <<'CMAKE'
-          cmake_minimum_required(VERSION 3.23)
-          project(ScopeOneBenchmark LANGUAGES CXX)
-          find_package(ScopeOneCore CONFIG REQUIRED)
-          find_package(benchmark CONFIG REQUIRED)
-          add_executable(scopeone-benchmark Processing.cpp)
-          target_compile_features(scopeone-benchmark PRIVATE cxx_std_20)
-          target_link_libraries(scopeone-benchmark PRIVATE scopeone::ScopeOneCore benchmark::benchmark)
-          CMAKE
-          cat > "$benchmark_dir/Processing.cpp" <<'CPP'
-          #include "scopeone/ProcessingPipeline.h"
-          #include "scopeone/ScopeOneCore.h"
-
-          #include <QCoreApplication>
-          #include <benchmark/benchmark.h>
-
-          #include <random>
-          #include <utility>
-          #include <vector>
-
-          namespace
-          {
-              void gaussianBlur(benchmark::State& state)
-              {
-                  using namespace scopeone::core;
-
-                  ScopeOneCore core;
-                  ProcessingPipeline pipeline;
-                  if (!pipeline.addModule(core.createProcessingModule(QStringLiteral("gaussian_blur"))))
-                  {
-                      qFatal("Gaussian blur module is unavailable");
-                  }
-
-                  constexpr int size = 2048;
-                  constexpr int pixelCount = size * size;
-                  std::vector<quint16> pixels(pixelCount);
-                  std::mt19937 random(42);
-                  for (auto& pixel : pixels)
-                  {
-                      pixel = static_cast<quint16>(random());
-                  }
-
-                  ImageFrame frame;
-                  frame.width = size;
-                  frame.height = size;
-                  frame.stride = size * sizeof(quint16);
-                  frame.bitsPerSample = 16;
-                  frame.pixelFormat = ImagePixelFormat::Mono16;
-                  frame.bytes = QByteArray(reinterpret_cast<const char*>(pixels.data()), frame.payloadByteCount());
-                  const ProcessingValue input = std::move(frame);
-
-                  for (auto _ : state)
-                  {
-                      const auto result = pipeline.process(input);
-                      if (!result.succeeded())
-                      {
-                          qFatal("Gaussian blur did not produce an image: %s", qPrintable(result.error));
-                      }
-                      benchmark::DoNotOptimize(result.frame.bytes.constData());
-                  }
-                  state.SetItemsProcessed(state.iterations() * pixelCount);
-              }
-
-              BENCHMARK(gaussianBlur)->UseRealTime()->Unit(benchmark::kMillisecond);
-          }
-
-          int main(int argc, char** argv)
-          {
-              QCoreApplication app(argc, argv);
-              benchmark::Initialize(&argc, argv);
-              if (benchmark::ReportUnrecognizedArguments(argc, argv))
-              {
-                  return 1;
-              }
-              benchmark::RunSpecifiedBenchmarks();
-              benchmark::Shutdown();
-          }
-          CPP
-          qt_dir=$(sed -n 's/^Qt6_DIR:PATH=//p' ScopeOneCore/build/CMakeCache.txt)
-          cmake -S "$benchmark_dir" -B "$benchmark_dir/build" -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/ScopeOneCore/install" -DQt6_DIR="$qt_dir"
-          cmake --build "$benchmark_dir/build"
-          "$benchmark_dir/build/scopeone-benchmark" \
-            --benchmark_repetitions=3 --benchmark_report_aggregates_only=true
 
   test:
     name: ${{ matrix.name }}
