@@ -7,7 +7,7 @@ name = "scopeone"
 dynamic = ["version"]
 description = "External Python API for ScopeOne"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 license = "BSD-3-Clause"
 authors = [
     {name = "Tianyi Zhao"}

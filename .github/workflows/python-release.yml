@@ -1,0 +1,71 @@
+name: Python Release
+
+on:
+  push:
+    tags:
+      - 'scopeone/v*'
+      - 'napari-scopeone/v*'
+
+jobs:
+  build:
+    name: Build Python package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out ScopeOne
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Build distributions
+        shell: bash
+        run: |
+          package=${GITHUB_REF_NAME%/*}
+          tag_version=${GITHUB_REF_NAME#*/v}
+          cd "ScopeOneCore/python/$package"
+
+          if [[ "$package" == scopeone ]]; then
+            version=$(cmake -DSCOPEONE_ROOT="$GITHUB_WORKSPACE" -P "$GITHUB_WORKSPACE/ScopeOneCore/cmake/ScopeOneVersion.cmake")
+            sed -i -E "s/^__version__ = \".*\"/__version__ = \"$version\"/" src/scopeone/__init__.py
+          else
+            version=$(python -c 'import tomllib; print(tomllib.loads(open("pyproject.toml").read())["project"]["version"])')
+          fi
+          if [[ "$tag_version" != "$version" ]]; then
+            echo "Tag version $tag_version does not match $package version $version" >&2
+            exit 1
+          fi
+
+          cp "$GITHUB_WORKSPACE/LICENSE" .
+          python -m pip install build
+          python -m build --outdir "$RUNNER_TEMP/dist"
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@v7
+        with:
+          name: python-distributions
+          path: ${{ runner.temp }}/dist/
+
+  publish:
+    name: Publish to PyPI
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@v8
+        with:
+          name: python-distributions
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true

@@ -4,7 +4,7 @@ Python client for ScopeOne's language-neutral Local API. It controls a running S
 
 ## Installation
 
-Python 3.12 or later.
+Python 3.11 or later.
 
 ```powershell
 pip install scopeone
@@ -695,7 +695,7 @@ The server returns `ok: false` and a short actionable `error` string. Recording 
 
 - `ScopeOne()` connects to a running ScopeOne control server over the local platform endpoint.
 - Start the ScopeOne app before using the Python API.
-- Python 3.12 or later is required.
+- Python 3.11 or later is required.
 - Frame reads use a shared-memory export block.
 - The package itself depends on `numpy` and `pywin32`. `Pillow` is only needed if you want notebook/image display helpers in your own code.
 - Runnable examples are in `examples/`: `example_minimal.ipynb` for a first session, `demo_mmconfig_api_walkthrough.ipynb` for most of the API on the demo configuration, `example_config_stage_record.py` for configuration, stage and recording, `example_hooks.py` for acquisition hooks, `example_image_scene_sync.py` for markups, `processing_offset.py` for a processing module, `processing_frequency_filter.py` for one that leaves the heavy work to scipy, and for the iSCAT Landing scene of the example camera `processing_landing.py`, a module that measures each particle landing, and `example_landing.py`, which builds the pipeline and the trigger around it and saves every recording.
