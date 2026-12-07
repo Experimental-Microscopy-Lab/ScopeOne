@@ -1,6 +1,6 @@
 #include "ImageProcessingWidget.h"
 
-#include "ImageWorkspace.h"
+#include "scopeone/ImageWorkspace.h"
 
 #include "scopeone/ScopeOneCore.h"
 #include "scopeone/ImageSceneModel.h"
@@ -280,8 +280,11 @@ namespace scopeone::ui
                 fitButtonToText(browseButton);
                 layout->addWidget(m_pathEdit, 1);
                 layout->addWidget(browseButton);
+                // editingFinished also fires on focus out with the text unchanged
                 connect(m_pathEdit, &QLineEdit::editingFinished, this, [this]()
                 {
+                    if (!m_pathEdit->isModified()) return;
+                    m_pathEdit->setModified(false);
                     m_changed();
                 });
                 connect(browseButton, &QPushButton::clicked, this, [this]()
@@ -518,9 +521,8 @@ namespace scopeone::ui
     }
 
     ImageProcessingWidget::ImageProcessingWidget(scopeone::core::ScopeOneCore* core,
-                                                 ImageWorkspace* workspace,
                                                  QWidget* parent)
-        : QWidget(parent), m_scopeonecore(core), m_workspace(workspace)
+        : QWidget(parent), m_scopeonecore(core), m_workspace(core->imageWorkspace())
     {
         setAutoFillBackground(true);
         setBackgroundRole(QPalette::Window);
@@ -619,7 +621,7 @@ namespace scopeone::ui
                     emit processedLayerReady(outputLayerKey);
                     refreshSources();
                 });
-        connect(workspace, &ImageWorkspace::activeDocumentChanged,
+        connect(m_workspace, &scopeone::core::ImageWorkspace::activeDocumentChanged,
                 this, [this]()
                 {
                     refreshSources();
@@ -630,9 +632,9 @@ namespace scopeone::ui
                         m_sourceCombo->setCurrentIndex(index);
                     }
                 });
-        connect(workspace, &ImageWorkspace::documentsChanged,
+        connect(m_workspace, &scopeone::core::ImageWorkspace::documentsChanged,
                 this, &ImageProcessingWidget::refreshSources);
-        connect(workspace, &ImageWorkspace::documentProcessingProgress,
+        connect(m_workspace, &scopeone::core::ImageWorkspace::documentProcessingProgress,
                 this, [this](quint64 requestId, qint64 completed, qint64 total)
                 {
                     if (!m_directProcessingRequest
@@ -642,7 +644,7 @@ namespace scopeone::ui
                         m_processingProgress->setValue(static_cast<int>(completed));
                     }
                 });
-        connect(workspace, &ImageWorkspace::documentProcessingFinished,
+        connect(m_workspace, &scopeone::core::ImageWorkspace::documentProcessingFinished,
                 this, [this](quint64 requestId, const QString&, const QString& error)
                 {
                     if (m_directProcessingRequest
@@ -1079,7 +1081,7 @@ namespace scopeone::ui
         m_sourceCombo->clear();
 
         const QString activeDocumentId = m_workspace->activeDocumentId();
-        for (const ImageDocumentInfo& document : m_workspace->documents())
+        for (const scopeone::core::ImageDocumentInfo& document : m_workspace->documents())
         {
             const QString sourceType = document.frameCount > 1
                                            ? QStringLiteral("document_stack")
@@ -1358,59 +1360,46 @@ namespace scopeone::ui
         m_moduleList->setCurrentRow(index);
     }
 
-    // The pipeline as a list of steps with their parameters, as it is kept in a preset
-    QJsonArray ImageProcessingWidget::currentPipeline() const
+    // Replaces the processing by a preset, which is a recipe. A preset saved before presets were recipes
+    // is the list of steps of the pipeline shown then, and its steps go to the pipeline shown now.
+    void ImageProcessingWidget::applyPreset(const QJsonValue& preset)
     {
-        QJsonArray steps;
-        for (const auto& module : m_scopeonecore->processingModules(m_targetCamera))
+        scopeone::core::ProcessingRecipe recipe = m_scopeonecore->processingRecipe();
+        QString error;
+        bool read = false;
+        if (preset.isArray())
         {
-            QJsonObject step;
-            step.insert(QStringLiteral("id"), module.id());
-            const QString script = m_scopeonecore->pythonScriptOf(module.id());
-            if (!script.isEmpty())
+            QJsonArray modules;
+            for (const QJsonValue& value : preset.toArray())
             {
-                step.insert(QStringLiteral("script"), script);
+                QJsonObject step = value.toObject();
+                const QString id = step.take(QStringLiteral("id")).toString();
+                int schemaVersion = scopeone::core::kProcessingModuleSchemaVersion;
+                for (const ProcessingModuleDescriptor& descriptor : m_scopeonecore->availableProcessingModules())
+                {
+                    if (descriptor.id == id) schemaVersion = descriptor.schemaVersion;
+                }
+                step.insert(QStringLiteral("kind"), id);
+                step.insert(QStringLiteral("schemaVersion"), schemaVersion);
+                modules.append(step);
             }
-            step.insert(QStringLiteral("enabled"), module.enabled());
-            step.insert(QStringLiteral("parameters"), QJsonObject::fromVariantMap(module.parameters()));
-            steps.append(step);
+            scopeone::core::ProcessingRecipe steps;
+            read = scopeone::core::processingRecipeFromJson(
+                {{QStringLiteral("bitDepth"), static_cast<int>(recipe.bitDepth)}, {QStringLiteral("modules"), modules}},
+                steps, &error);
+            if (m_targetCamera.isEmpty())
+                recipe.modules = steps.modules;
+            else
+                recipe.cameraPipelines.insert(m_targetCamera, steps.modules);
         }
-        return steps;
-    }
-
-    // Replaces the pipeline by the steps of a preset
-    void ImageProcessingWidget::applyPipeline(const QJsonArray& steps)
-    {
-        while (!m_scopeonecore->processingModules(m_targetCamera).isEmpty())
+        else
         {
-            m_scopeonecore->removeProcessingModule(0, m_targetCamera);
+            read = scopeone::core::processingRecipeFromJson(preset.toObject(), recipe, &error);
         }
-        for (const QJsonValue& value : steps)
+        if (!read || !m_scopeonecore->applyProcessingRecipe(recipe, &error))
         {
-            const QJsonObject step = value.toObject();
-            // A preset names the script of a Python step but does not add it, as reading a script runs
-            // it and the preset may come from a file from another computer; Core treats recipes the same
-            const QString script = step.value(QStringLiteral("script")).toString();
-            const QString id = step.value(QStringLiteral("id")).toString();
-            bool listed = false;
-            for (const ProcessingModuleDescriptor& descriptor : m_scopeonecore->availableProcessingModules())
-            {
-                listed = listed || descriptor.id == id;
-            }
-            if (!script.isEmpty() && !listed)
-            {
-                emit problem(tr("Warning"),
-                             tr("%1 comes from the Python script %2, which is not added. "
-                                "Add it with Python > Add Script and load the preset again.").arg(id, script));
-                continue;
-            }
-            addModule(step.value(QStringLiteral("id")).toString(),
-                      step.value(QStringLiteral("parameters")).toObject().toVariantMap());
-            m_scopeonecore->setProcessingModuleEnabled(
-                static_cast<int>(m_scopeonecore->processingModules(m_targetCamera).size()) - 1,
-                step.value(QStringLiteral("enabled")).toBool(true), m_targetCamera);
+            emit problem(tr("Warning"), error);
         }
-        updateModuleList();
     }
 
     void ImageProcessingWidget::savePreset()
@@ -1424,7 +1413,7 @@ namespace scopeone::ui
         }
         QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
         QJsonObject presets = loadPresets(settings);
-        presets.insert(name, currentPipeline());
+        presets.insert(name, scopeone::core::processingRecipeToJson(m_scopeonecore->processingRecipe()));
         storePresets(settings, presets);
     }
 
@@ -1496,15 +1485,15 @@ namespace scopeone::ui
         m_presetMenu->clear();
         QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
         const QJsonObject presets = loadPresets(settings);
-        connect(m_presetMenu->addAction(tr("Save Pipeline as Preset...")), &QAction::triggered, this,
+        connect(m_presetMenu->addAction(tr("Save Processing as Preset...")), &QAction::triggered, this,
                 &ImageProcessingWidget::savePreset);
         m_presetMenu->addSeparator();
         QMenu* removeMenu = new QMenu(tr("Delete Preset"), m_presetMenu);
         for (auto it = presets.begin(); it != presets.end(); ++it)
         {
             const QString name = it.key();
-            const QJsonArray steps = it.value().toArray();
-            connect(m_presetMenu->addAction(name), &QAction::triggered, this, [this, steps]() { applyPipeline(steps); });
+            const QJsonValue preset = it.value();
+            connect(m_presetMenu->addAction(name), &QAction::triggered, this, [this, preset]() { applyPreset(preset); });
             connect(removeMenu->addAction(name), &QAction::triggered, this, [name]()
             {
                 QSettings stored(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
@@ -1524,8 +1513,8 @@ namespace scopeone::ui
         m_presetMenu->addSeparator();
         connect(m_presetMenu->addAction(tr("Import from File...")), &QAction::triggered, this, [this]()
         {
-            const QString path = QFileDialog::getOpenFileName(this, tr("Import Pipeline"), QString(),
-                                                              tr("Pipeline (*.json)"));
+            const QString path = QFileDialog::getOpenFileName(this, tr("Import Processing"), QString(),
+                                                              tr("Processing (*.json)"));
             if (path.isEmpty())
             {
                 return;
@@ -1533,13 +1522,14 @@ namespace scopeone::ui
             QFile file(path);
             if (file.open(QIODevice::ReadOnly))
             {
-                applyPipeline(QJsonDocument::fromJson(file.readAll()).array());
+                const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
+                applyPreset(document.isArray() ? QJsonValue(document.array()) : QJsonValue(document.object()));
             }
         });
         connect(m_presetMenu->addAction(tr("Export to File...")), &QAction::triggered, this, [this]()
         {
-            const QString path = QFileDialog::getSaveFileName(this, tr("Export Pipeline"), QStringLiteral("pipeline.json"),
-                                                              tr("Pipeline (*.json)"));
+            const QString path = QFileDialog::getSaveFileName(this, tr("Export Processing"), QStringLiteral("processing.json"),
+                                                              tr("Processing (*.json)"));
             if (path.isEmpty())
             {
                 return;
@@ -1547,7 +1537,7 @@ namespace scopeone::ui
             QFile file(path);
             if (file.open(QIODevice::WriteOnly))
             {
-                file.write(QJsonDocument(currentPipeline()).toJson());
+                file.write(QJsonDocument(scopeone::core::processingRecipeToJson(m_scopeonecore->processingRecipe())).toJson());
             }
         });
     }

@@ -1,19 +1,11 @@
 name: Windows Release
 
 on:
+  workflow_call:
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish a GitHub Release for the version of the last commit
-        type: boolean
-        default: true
-      pypi:
-        description: Publish the Python client to PyPI
-        type: boolean
-        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: windows-release-${{ github.ref }}
@@ -54,7 +46,7 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
 
       - name: Check release tag
-        if: inputs.publish
+        if: github.event_name == 'push'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -146,82 +138,4 @@ jobs:
             build/ScopeOne-${{ steps.version.outputs.version }}-win-x64${{ matrix.suffix }}.exe
             build/ScopeOne-${{ steps.version.outputs.version }}-win-x64${{ matrix.suffix }}.zip
           compression-level: 0
-          retention-days: ${{ inputs.publish && 1 || 7 }}
-
-  # Before the GitHub release, as the package job refuses a version whose release exists and a failed
-  # PyPI upload after the release could then never be run again for that version
-  pypi:
-    name: Publish Python client
-    needs: package
-    if: inputs.publish && inputs.pypi
-    runs-on: ubuntu-24.04
-    environment: pypi
-    permissions:
-      contents: read
-      id-token: write
-
-    steps:
-      - name: Check out ScopeOne
-        uses: actions/checkout@v7
-
-      # The system Python of the runner refuses pip installs (PEP 668)
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
-      # The client carries the full version of the app it ships with, and the license of the repository
-      - name: Build package
-        shell: bash
-        working-directory: ScopeOneCore/python/scopeone
-        run: |
-          version=$(cmake -DSCOPEONE_ROOT="$GITHUB_WORKSPACE" -P "$GITHUB_WORKSPACE/ScopeOneCore/cmake/ScopeOneVersion.cmake")
-          sed -i -E "s/^__version__ = \".*\"/__version__ = \"$version\"/" src/scopeone/__init__.py
-          cp "$GITHUB_WORKSPACE/LICENSE" .
-          python -m pip install build
-          python -m build
-
-      - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: ScopeOneCore/python/scopeone/dist
-          # A rerun after a failed GitHub release finds the files of this version already on PyPI
-          skip-existing: true
-
-  release:
-    name: Publish release
-    needs: [package, pypi]
-    # Runs when PyPI is skipped, but not when the PyPI upload fails
-    if: inputs.publish && !cancelled() && needs.package.result == 'success' && needs.pypi.result != 'failure'
-    runs-on: ubuntu-24.04
-
-    steps:
-      - name: Check out ScopeOne
-        uses: actions/checkout@v7
-
-      - name: Read version
-        id: version
-        shell: bash
-        run: echo "version=$(cmake -DSCOPEONE_ROOT="$PWD" -P ScopeOneCore/cmake/ScopeOneVersion.cmake)" >> "$GITHUB_OUTPUT"
-
-      - name: Download packages
-        uses: actions/download-artifact@v8
-        with:
-          pattern: ScopeOne-${{ steps.version.outputs.version }}-win-x64*
-          path: packages
-          merge-multiple: true
-
-      - name: Publish release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          ls -l packages
-          cat > notes.md <<'NOTES'
-          - **Standard** (`win-x64`): live imaging, recording, image processing and inference on CPU.
-          - **GPU** (`win-x64-gpu`): adds CUDA processing and ONNX inference on CUDA. Needs an NVIDIA GPU. ONNX inference on CUDA also needs cuDNN 9 and the cuBLAS of CUDA 12 on the `PATH`, which the package does not include.
-          NOTES
-          gh release create "v${{ steps.version.outputs.version }}" packages/* \
-            --target "$GITHUB_SHA" \
-            --title "v${{ steps.version.outputs.version }}" \
-            --notes-file notes.md
+          retention-days: ${{ github.event_name == 'push' && 1 || 7 }}

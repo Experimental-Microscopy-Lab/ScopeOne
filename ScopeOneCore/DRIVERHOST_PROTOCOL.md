@@ -94,7 +94,7 @@ capability the device lacks is answered with `ok` false.
 | | `SendSequenceFrames` | `first`, `count`; writes these images of the last sequence to the frame ring, as it holds fewer than a sequence can have | |
 | `Properties` | `ListProperties` | | `properties` |
 | | `GetProperty` | `name`, `fromCache` | `value`, `propertyType`, `readOnly`, `preInit`, `allowedValues`, `hasLimits`, `lowerLimit`, `upperLimit` |
-| | `SetProperty` | `name`, `value` | |
+| | `SetProperty` | `name`, `value` | `values` of all properties of the device after the write, which the client caches; not sent for a Micro-Manager camera |
 | | `GetPropertySequenceCapacity` | `name` | `capacity`, 0 when it cannot be sequenced |
 | | `StartPropertySequence` | `name`, `values` | |
 | | `StopPropertySequence` | `name` | |

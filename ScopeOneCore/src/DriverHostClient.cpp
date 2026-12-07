@@ -38,6 +38,14 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 #include <optional>
 #include <utility>
 #include <vector>
@@ -143,6 +151,14 @@ namespace scopeone::core::internal
 
             m_process = std::make_unique<QProcess>();
             m_process->setProcessChannelMode(QProcess::MergedChannels);
+            // In its own process group, so Ctrl+C in the terminal reaches only ScopeOne, which still
+            // needs the host to apply the shutdown settings before it unloads
+#ifdef Q_OS_WIN
+            m_process->setCreateProcessArgumentsModifier(
+                [](QProcess::CreateProcessArguments* arguments) { arguments->flags |= CREATE_NEW_PROCESS_GROUP; });
+#else
+            m_process->setChildProcessModifier([]() { ::setpgid(0, 0); });
+#endif
             connect(m_process.get(), &QProcess::readyReadStandardOutput,
                     this, [this]()
                     {
@@ -1548,9 +1564,17 @@ namespace scopeone::core::internal
             m_binnings.clear();
             m_gains.clear();
             ++m_binningGeneration;
+            // The written value was kept as the property's value, but a driver may read back
+            // something else (a Pulse that fires reads Idle) or change other properties of the
+            // device with it, so the cache takes the values the host read after the write
             if (ok && m_arguments.contains(QStringLiteral("--driver")))
             {
-                m_propertyValues.insert(deviceId.trimmed() + QLatin1Char('\n') + name, value);
+                const QString prefix = deviceId.trimmed() + QLatin1Char('\n');
+                const QJsonObject values = response.value(QStringLiteral("values")).toObject();
+                for (auto it = values.begin(); it != values.end(); ++it)
+                {
+                    m_propertyValues.insert(prefix + it.key(), it.value().toString());
+                }
             }
             return ok;
         }

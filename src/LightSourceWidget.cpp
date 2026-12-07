@@ -194,8 +194,8 @@ namespace scopeone::ui
                         [this, i](bool checked)
                         {
                             const auto& source = m_rows[i].source;
-                            write(source.enableDevice, source.enableProperty,
-                                  checked ? source.onValue : source.offValue);
+                            watchWrite(m_core->setLightSourceEnabled(source.name, checked),
+                                       source.enableDevice, source.enableProperty);
                         });
             }
             connect(row.powerSpinBox, &QDoubleSpinBox::editingFinished, this, [this, i]() { writePower(i); });
@@ -306,7 +306,8 @@ namespace scopeone::ui
         if (value != row.lastPower)
         {
             row.lastPower = value;
-            write(row.source.powerDevice, row.source.powerProperty, QString::number(value, 'g', 10));
+            watchWrite(m_core->setLightSourcePower(row.source.name, value),
+                       row.source.powerDevice, row.source.powerProperty);
         }
     }
 
@@ -355,8 +356,8 @@ namespace scopeone::ui
         readRows(false);
     }
 
-    // Writes one property in the thread pool and reports a failure
-    void LightSourceWidget::write(const QString& device, const QString& property, const QString& value)
+    // Reports a failed write of a property and reads the settings again
+    void LightSourceWidget::watchWrite(const QFuture<QString>& future, const QString& device, const QString& property)
     {
         auto* watcher = new QFutureWatcher<QString>(this);
         connect(watcher, &QFutureWatcher<QString>::finished, this,
@@ -370,7 +371,7 @@ namespace scopeone::ui
                     }
                     refreshSettings();
                 });
-        watcher->setFuture(m_core->writeProperty(device, property, value));
+        watcher->setFuture(future);
     }
 
     // Shows a measured value with the unit of its property

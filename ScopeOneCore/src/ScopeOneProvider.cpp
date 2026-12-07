@@ -251,7 +251,9 @@ namespace scopeone::core
                        QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(values)).toJson(QJsonDocument::Compact))});
         if (!process.waitForFinished(30000) || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
         {
+            // A killed process that was not waited for was destroyed while still running
             process.kill();
+            process.waitForFinished();
             description.error = QString::fromUtf8(process.readAllStandardError()).trimmed();
             if (description.error.isEmpty())
             {

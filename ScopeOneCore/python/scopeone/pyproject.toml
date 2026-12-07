@@ -7,7 +7,7 @@ name = "scopeone"
 dynamic = ["version"]
 description = "External Python API for ScopeOne"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 license = "BSD-3-Clause"
 authors = [
     {name = "Tianyi Zhao"}
@@ -15,12 +15,15 @@ authors = [
 keywords = ["microscopy", "camera", "acquisition"]
 classifiers = [
     "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Topic :: Scientific/Engineering",
+    "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 
 dependencies = [
@@ -30,6 +33,8 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/Experimental-Microscopy-Lab/ScopeOne"
+Documentation = "https://github.com/Experimental-Microscopy-Lab/ScopeOne/blob/main/ScopeOneCore/python/scopeone/README.md"
+"Issue Tracker" = "https://github.com/Experimental-Microscopy-Lab/ScopeOne/issues"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

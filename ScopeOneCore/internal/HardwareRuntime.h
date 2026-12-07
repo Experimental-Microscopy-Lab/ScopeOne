@@ -192,7 +192,9 @@ namespace scopeone::core::internal
         bool setConfig(const QString& groupName,
                        const QString& configName,
                        QString* errorMessage = nullptr);
-        bool addConfigGroup(const QString& group, QString* errorMessage = nullptr);
+        // A new group with one preset Default of the properties, in one edit of the cfg
+        bool createConfigGroup(const QString& group, const QList<ConfigSetting>& properties,
+                               QString* errorMessage = nullptr);
         bool removeConfigGroup(const QString& group, QString* errorMessage = nullptr);
         bool renameConfigGroup(const QString& group, const QString& newGroup, QString* errorMessage = nullptr);
         bool setConfigPreset(const QString& group, const QString& preset,

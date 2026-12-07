@@ -65,7 +65,7 @@ namespace scopeone::core::internal
                             workingFrame.width,
                             cvType,
                             bytes.data(),
-                            workingFrame.width * workingFrame.bytesPerPixel());
+                            static_cast<size_t>(workingFrame.width) * workingFrame.bytesPerPixel());
             cv::GaussianBlur(src, blurred, cv::Size(m_kernelSize, m_kernelSize), m_sigma, m_sigma);
 
             return {makeFrameLike(workingFrame, blurred.cols, blurred.rows, std::move(bytes)), {}};

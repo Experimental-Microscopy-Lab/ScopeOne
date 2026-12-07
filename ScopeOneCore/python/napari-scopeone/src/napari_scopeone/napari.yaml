@@ -1,0 +1,10 @@
+name: napari-scopeone
+display_name: ScopeOne
+contributions:
+  commands:
+    - id: napari-scopeone.widget
+      python_name: napari_scopeone._widget:ScopeOneWidget
+      title: ScopeOne
+  widgets:
+    - command: napari-scopeone.widget
+      display_name: ScopeOne

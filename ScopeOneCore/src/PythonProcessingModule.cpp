@@ -17,6 +17,14 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #ifndef Q_OS_WIN
 // The macOS SDK declares shm_unlink only outside strict POSIX mode, so it is declared here as the
@@ -155,7 +163,7 @@ namespace scopeone::core::internal
             {
                 if (m_thread)
                 {
-                    QMetaObject::invokeMethod(m_threadContext.get(), [this]() { m_process.reset(); },
+                    QMetaObject::invokeMethod(m_threadContext.get(), [this]() { stopProcess(); },
                                               Qt::BlockingQueuedConnection);
                     m_thread->quit();
                     m_thread->wait();
@@ -201,8 +209,25 @@ namespace scopeone::core::internal
             ProcessingResult failure(const QString& message)
             {
                 const QString log = m_process ? QString::fromUtf8(m_process->readAllStandardError()) : QString();
-                m_process.reset();
+                stopProcess();
                 return ProcessingResult(ImageFrame{}, log.isEmpty() ? message : message + QLatin1Char('\n') + log);
+            }
+
+            // Deleting a running QProcess killed the worker and warned "Destroyed while process is
+            // still running", so the worker is let go first: it returns when its input closes
+            void stopProcess()
+            {
+                if (!m_process)
+                {
+                    return;
+                }
+                m_process->closeWriteChannel();
+                if (!m_process->waitForFinished(1000))
+                {
+                    m_process->kill();
+                    m_process->waitForFinished();
+                }
+                m_process.reset();
             }
 
             // Qt leaves a POSIX memory and the semaphore of its name in place when the creator
@@ -255,6 +280,14 @@ namespace scopeone::core::internal
                 if (!m_process)
                 {
                     m_process = std::make_unique<QProcess>();
+                    // In its own process group, so Ctrl+C in the terminal does not end the worker under a
+                    // running recording before ScopeOne shuts down
+#ifdef Q_OS_WIN
+                    m_process->setCreateProcessArgumentsModifier(
+                        [](QProcess::CreateProcessArguments* arguments) { arguments->flags |= CREATE_NEW_PROCESS_GROUP; });
+#else
+                    m_process->setChildProcessModifier([]() { ::setpgid(0, 0); });
+#endif
                     m_process->start(pythonExecutable(),
                                      workerArguments(QStringLiteral("serve"), m_script->scriptPath));
                     if (!m_process->waitForStarted(10000))

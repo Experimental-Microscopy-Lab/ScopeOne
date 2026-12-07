@@ -596,68 +596,6 @@ namespace scopeone::core
             return result;
         }
 
-        QVariantMap processingParametersFromJson(const QString& moduleId,
-                                                 const QJsonObject& object)
-        {
-            QVariantMap result = variantMapFromJson(object);
-            const auto normalizeInt = [&object, &result](const QString& key)
-            {
-                const QJsonValue value = object.value(key);
-                const double number = value.toDouble();
-                if (value.isDouble()
-                    && isFinite(number)
-                    && std::trunc(number) == number
-                    && number >= static_cast<double>((std::numeric_limits<int>::min)())
-                    && number <= static_cast<double>((std::numeric_limits<int>::max)()))
-                {
-                    result.insert(key, static_cast<int>(number));
-                }
-            };
-            const auto normalizeDouble = [&object, &result](const QString& key)
-            {
-                const QJsonValue value = object.value(key);
-                if (value.isDouble() && isFinite(value.toDouble()))
-                {
-                    result.insert(key, value.toDouble());
-                }
-            };
-
-            if (moduleId == QStringLiteral("frequency_domain_filter")
-                || moduleId == QStringLiteral("cuda.frequency_filter"))
-            {
-                normalizeDouble(QStringLiteral("min_feature_size"));
-                normalizeDouble(QStringLiteral("max_feature_size"));
-                normalizeInt(QStringLiteral("filter_kind"));
-                normalizeInt(QStringLiteral("output_mode"));
-            }
-            else if (moduleId == QStringLiteral("background_calibration"))
-            {
-                normalizeInt(QStringLiteral("calibration_frames"));
-                normalizeInt(QStringLiteral("operation"));
-                normalizeInt(QStringLiteral("method"));
-                normalizeInt(QStringLiteral("mode"));
-            }
-            else if (moduleId == QStringLiteral("spatiotemporal_binning"))
-            {
-                normalizeInt(QStringLiteral("spatial_bin_x"));
-                normalizeInt(QStringLiteral("spatial_bin_y"));
-                normalizeInt(QStringLiteral("temporal_bin"));
-                normalizeInt(QStringLiteral("spatial_mode"));
-                normalizeInt(QStringLiteral("temporal_mode"));
-            }
-            else if (moduleId == QStringLiteral("gaussian_blur")
-                     || moduleId == QStringLiteral("cuda.gaussian_blur"))
-            {
-                normalizeInt(QStringLiteral("kernel_size"));
-                normalizeDouble(QStringLiteral("sigma"));
-            }
-            else if (moduleId == QStringLiteral("differential_rolling"))
-            {
-                normalizeInt(QStringLiteral("batch_size"));
-            }
-            return result;
-        }
-
         // The names of the values of an enum as documents store them
         template <typename Enum>
         struct EnumName
@@ -835,6 +773,62 @@ namespace scopeone::core
                             QStringLiteral("%1 expands to too many acquisition events").arg(path));
             }
             count = timeAndZ * positionCount;
+            return true;
+        }
+
+        bool validateProcessingModules(const QList<ProcessingModuleRecipe>& modules,
+                                       const QString& path,
+                                       QString* errorMessage)
+        {
+            for (qsizetype index = 0; index < modules.size(); ++index)
+            {
+                const ProcessingModuleRecipe& module = modules.at(index);
+                const QString modulePath = elementPath(path, index);
+                if (module.schemaVersion <= 0)
+                {
+                    return fail(errorMessage,
+                                QStringLiteral("%1.schemaVersion must be positive; got %2")
+                                    .arg(modulePath)
+                                    .arg(module.schemaVersion));
+                }
+                if (module.moduleId.trimmed().isEmpty())
+                {
+                    return fail(errorMessage,
+                                QStringLiteral("%1.kind must name a supported processing module").arg(modulePath));
+                }
+                if (!validateVariantMap(module.parameters,
+                                        memberPath(modulePath, QStringLiteral("parameters")),
+                                        errorMessage))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        bool validateProcessingRecipe(const ProcessingRecipe& recipe, const QString& path, QString* errorMessage)
+        {
+            if (recipe.bitDepth != ProcessingBitDepth::Bit8
+                && recipe.bitDepth != ProcessingBitDepth::Bit16)
+            {
+                return fail(errorMessage, QStringLiteral("%1.bitDepth is invalid").arg(path));
+            }
+            if (!validateProcessingModules(recipe.modules, memberPath(path, QStringLiteral("modules")), errorMessage))
+            {
+                return false;
+            }
+            const QString camerasPath = memberPath(path, QStringLiteral("cameraPipelines"));
+            for (auto it = recipe.cameraPipelines.constBegin(); it != recipe.cameraPipelines.constEnd(); ++it)
+            {
+                if (it.key().trimmed().isEmpty() || it.key() != it.key().trimmed())
+                {
+                    return fail(errorMessage, QStringLiteral("%1 has an empty or untrimmed camera id").arg(camerasPath));
+                }
+                if (!validateProcessingModules(it.value(), memberPath(camerasPath, it.key()), errorMessage))
+                {
+                    return false;
+                }
+            }
             return true;
         }
 
@@ -1200,35 +1194,9 @@ namespace scopeone::core
                 }
             }
 
-            if (plan.processing.bitDepth != ProcessingBitDepth::Bit8
-                && plan.processing.bitDepth != ProcessingBitDepth::Bit16)
+            if (!validateProcessingRecipe(plan.processing, memberPath(path, QStringLiteral("processing")), errorMessage))
             {
-                return fail(errorMessage, QStringLiteral("%1.processing.bitDepth is invalid").arg(path));
-            }
-            for (qsizetype index = 0; index < plan.processing.modules.size(); ++index)
-            {
-                const ProcessingModuleRecipe& module = plan.processing.modules.at(index);
-                const QString modulePath = elementPath(memberPath(memberPath(path, QStringLiteral("processing")),
-                                                                  QStringLiteral("modules")),
-                                                       index);
-                if (module.schemaVersion <= 0)
-                {
-                    return fail(errorMessage,
-                                QStringLiteral("%1.schemaVersion must be positive; got %2")
-                                    .arg(modulePath)
-                                    .arg(module.schemaVersion));
-                }
-                if (module.moduleId.trimmed().isEmpty())
-                {
-                    return fail(errorMessage,
-                                QStringLiteral("%1.kind must name a supported processing module").arg(modulePath));
-                }
-                if (!validateVariantMap(module.parameters,
-                                        memberPath(modulePath, QStringLiteral("parameters")),
-                                        errorMessage))
-                {
-                    return false;
-                }
+                return false;
             }
             if (!validateJsonValue(plan.userMetadata,
                                    memberPath(path, QStringLiteral("userMetadata")),
@@ -1787,6 +1755,46 @@ namespace scopeone::core
             return canonicalJsonObject(object);
         }
 
+        QJsonArray processingModulesToJson(const QList<ProcessingModuleRecipe>& modules)
+        {
+            QJsonArray array;
+            for (const ProcessingModuleRecipe& module : modules)
+            {
+                QJsonObject moduleObject;
+                moduleObject.insert(QStringLiteral("kind"), module.moduleId);
+                if (!module.script.isEmpty())
+                {
+                    moduleObject.insert(QStringLiteral("script"), module.script);
+                }
+                moduleObject.insert(QStringLiteral("schemaVersion"), module.schemaVersion);
+                moduleObject.insert(QStringLiteral("parameters"), variantMapToJson(module.parameters));
+                // Written only for a step that is switched off, so that older documents read the same
+                if (!module.enabled)
+                {
+                    moduleObject.insert(QStringLiteral("enabled"), false);
+                }
+                array.append(canonicalJsonObject(moduleObject));
+            }
+            return array;
+        }
+
+        QJsonObject processingRecipeToJsonImpl(const ProcessingRecipe& recipe)
+        {
+            QJsonObject processing;
+            processing.insert(QStringLiteral("bitDepth"), static_cast<int>(recipe.bitDepth));
+            processing.insert(QStringLiteral("modules"), processingModulesToJson(recipe.modules));
+            if (!recipe.cameraPipelines.isEmpty())
+            {
+                QJsonObject cameras;
+                for (auto it = recipe.cameraPipelines.constBegin(); it != recipe.cameraPipelines.constEnd(); ++it)
+                {
+                    cameras.insert(it.key(), processingModulesToJson(it.value()));
+                }
+                processing.insert(QStringLiteral("cameraPipelines"), cameras);
+            }
+            return processing;
+        }
+
         QJsonObject experimentPlanToJsonImpl(const ExperimentPlan& plan)
         {
             QJsonArray order;
@@ -1813,22 +1821,6 @@ namespace scopeone::core
             {
                 zPositions.append(z);
             }
-            QJsonArray modules;
-            for (const ProcessingModuleRecipe& module : plan.processing.modules)
-            {
-                QJsonObject moduleObject;
-                moduleObject.insert(QStringLiteral("kind"), module.moduleId);
-                if (!module.script.isEmpty())
-                {
-                    moduleObject.insert(QStringLiteral("script"), module.script);
-                }
-                moduleObject.insert(QStringLiteral("schemaVersion"), module.schemaVersion);
-                moduleObject.insert(QStringLiteral("parameters"), variantMapToJson(module.parameters));
-                modules.append(canonicalJsonObject(moduleObject));
-            }
-            QJsonObject processing;
-            processing.insert(QStringLiteral("bitDepth"), static_cast<int>(plan.processing.bitDepth));
-            processing.insert(QStringLiteral("modules"), modules);
 
             QJsonObject object;
             object.insert(QStringLiteral("schemaVersion"), plan.schemaVersion);
@@ -1911,7 +1903,7 @@ namespace scopeone::core
             object.insert(QStringLiteral("metadataFileName"), plan.metadataFileName);
             object.insert(QStringLiteral("configPath"), plan.configPath);
             object.insert(QStringLiteral("configSha256"), plan.configSha256);
-            object.insert(QStringLiteral("processing"), canonicalJsonObject(processing));
+            object.insert(QStringLiteral("processing"), canonicalJsonObject(processingRecipeToJsonImpl(plan.processing)));
             object.insert(QStringLiteral("userMetadata"), canonicalJsonObject(plan.userMetadata));
             return canonicalJsonObject(object);
         }
@@ -2081,6 +2073,149 @@ namespace scopeone::core
                 parsed.append(array.at(index).toString());
             }
             strings = parsed;
+            return true;
+        }
+
+        bool parseProcessingModules(const QJsonArray& modules,
+                                    QList<ProcessingModuleRecipe>& parsed,
+                                    const QString& path,
+                                    QString* errorMessage)
+        {
+            parsed.clear();
+            parsed.reserve(modules.size());
+            for (qsizetype index = 0; index < modules.size(); ++index)
+            {
+                const QString modulePath = elementPath(path, index);
+                if (!modules.at(index).isObject())
+                {
+                    return fail(errorMessage, QStringLiteral("%1 must be an object").arg(modulePath));
+                }
+                const QJsonObject moduleObject = modules.at(index).toObject();
+                // A Python module also names its script, and a step that is switched off says so
+                if (!checkObjectFields(withoutOptionalFields(moduleObject,
+                                                             {QStringLiteral("script"), QStringLiteral("enabled")}),
+                                       {QStringLiteral("kind"),
+                                        QStringLiteral("schemaVersion"),
+                                        QStringLiteral("parameters")},
+                                       modulePath,
+                                       errorMessage))
+                {
+                    return false;
+                }
+
+                ProcessingModuleRecipe module;
+                if (moduleObject.contains(QStringLiteral("script"))
+                    && !readString(moduleObject, QStringLiteral("script"), module.script, modulePath, errorMessage))
+                {
+                    return false;
+                }
+                if (moduleObject.contains(QStringLiteral("enabled"))
+                    && !readBool(moduleObject, QStringLiteral("enabled"), module.enabled, modulePath, errorMessage))
+                {
+                    return false;
+                }
+                QString kindName;
+                QJsonObject parameters;
+                if (!readString(moduleObject,
+                                QStringLiteral("kind"),
+                                kindName,
+                                modulePath,
+                                errorMessage)
+                    || !readInt(moduleObject,
+                                QStringLiteral("schemaVersion"),
+                                module.schemaVersion,
+                                modulePath,
+                                errorMessage)
+                    || !readObject(moduleObject,
+                                   QStringLiteral("parameters"),
+                                   parameters,
+                                   modulePath,
+                                   errorMessage))
+                {
+                    return false;
+                }
+                module.moduleId = processingModuleIdFromDocument(kindName);
+                if (module.moduleId.isEmpty())
+                {
+                    return fail(errorMessage,
+                                QStringLiteral("%1.kind has unknown processing module name '%2'")
+                                    .arg(modulePath, kindName));
+                }
+                if (module.schemaVersion <= 0)
+                {
+                    return fail(errorMessage,
+                                QStringLiteral("%1.schemaVersion must be positive; got %2")
+                                    .arg(modulePath)
+                                    .arg(module.schemaVersion));
+                }
+                module.parameters = variantMapFromJson(parameters);
+                parsed.append(module);
+            }
+            return true;
+        }
+
+        bool parseProcessingRecipe(const QJsonObject& processing,
+                                   ProcessingRecipe& recipe,
+                                   const QString& path,
+                                   QString* errorMessage)
+        {
+            // Cameras with pipelines of their own came later; a recipe without them has none
+            if (!checkObjectFields(withoutOptionalFields(processing, {QStringLiteral("cameraPipelines")}),
+                                   {QStringLiteral("bitDepth"), QStringLiteral("modules")},
+                                   path,
+                                   errorMessage))
+            {
+                return false;
+            }
+            int bitDepth = 0;
+            if (!readInt(processing, QStringLiteral("bitDepth"), bitDepth, path, errorMessage))
+            {
+                return false;
+            }
+            if (bitDepth == static_cast<int>(ProcessingBitDepth::Bit8))
+            {
+                recipe.bitDepth = ProcessingBitDepth::Bit8;
+            }
+            else if (bitDepth == static_cast<int>(ProcessingBitDepth::Bit16))
+            {
+                recipe.bitDepth = ProcessingBitDepth::Bit16;
+            }
+            else
+            {
+                return fail(errorMessage, QStringLiteral("%1.bitDepth must be 8 or 16").arg(path));
+            }
+
+            QJsonArray modules;
+            if (!readArray(processing, QStringLiteral("modules"), modules, path, errorMessage)
+                || !parseProcessingModules(modules, recipe.modules, memberPath(path, QStringLiteral("modules")),
+                                           errorMessage))
+            {
+                return false;
+            }
+
+            recipe.cameraPipelines.clear();
+            if (processing.contains(QStringLiteral("cameraPipelines")))
+            {
+                QJsonObject cameras;
+                const QString camerasPath = memberPath(path, QStringLiteral("cameraPipelines"));
+                if (!readObject(processing, QStringLiteral("cameraPipelines"), cameras, path, errorMessage))
+                {
+                    return false;
+                }
+                for (auto it = cameras.constBegin(); it != cameras.constEnd(); ++it)
+                {
+                    const QString cameraPath = memberPath(camerasPath, it.key());
+                    if (!it.value().isArray())
+                    {
+                        return fail(errorMessage, QStringLiteral("%1 must be an array").arg(cameraPath));
+                    }
+                    if (!parseProcessingModules(it.value().toArray(), recipe.cameraPipelines[it.key()], cameraPath,
+                                                errorMessage))
+                    {
+                        return false;
+                    }
+                }
+            }
             return true;
         }
 
@@ -2450,118 +2585,12 @@ namespace scopeone::core
 
             QJsonObject processing;
             if (!readObject(object, QStringLiteral("processing"), processing, path, errorMessage)
-                || !checkObjectFields(processing,
-                                      {QStringLiteral("bitDepth"), QStringLiteral("modules")},
-                                      memberPath(path, QStringLiteral("processing")),
-                                      errorMessage))
+                || !parseProcessingRecipe(processing,
+                                          parsed.processing,
+                                          memberPath(path, QStringLiteral("processing")),
+                                          errorMessage))
             {
                 return false;
-            }
-            int bitDepth = 0;
-            if (!readInt(processing,
-                         QStringLiteral("bitDepth"),
-                         bitDepth,
-                         memberPath(path, QStringLiteral("processing")),
-                         errorMessage))
-            {
-                return false;
-            }
-            if (bitDepth == static_cast<int>(ProcessingBitDepth::Bit8))
-            {
-                parsed.processing.bitDepth = ProcessingBitDepth::Bit8;
-            }
-            else if (bitDepth == static_cast<int>(ProcessingBitDepth::Bit16))
-            {
-                parsed.processing.bitDepth = ProcessingBitDepth::Bit16;
-            }
-            else
-            {
-                return fail(errorMessage,
-                            QStringLiteral("%1.processing.bitDepth must be 8 or 16").arg(path));
-            }
-
-            QJsonArray modules;
-            if (!readArray(processing,
-                           QStringLiteral("modules"),
-                           modules,
-                           memberPath(path, QStringLiteral("processing")),
-                           errorMessage))
-            {
-                return false;
-            }
-            parsed.processing.modules.clear();
-            parsed.processing.modules.reserve(modules.size());
-            for (qsizetype index = 0; index < modules.size(); ++index)
-            {
-                const QString modulePath = elementPath(
-                    memberPath(memberPath(path, QStringLiteral("processing")), QStringLiteral("modules")),
-                    index);
-                if (!modules.at(index).isObject())
-                {
-                    return fail(errorMessage, QStringLiteral("%1 must be an object").arg(modulePath));
-                }
-                const QJsonObject moduleObject = modules.at(index).toObject();
-                // A Python module also names its script
-                const bool hasScript = moduleObject.contains(QStringLiteral("script"));
-                if (!(hasScript ? checkObjectFields(moduleObject,
-                                                    {QStringLiteral("kind"),
-                                                     QStringLiteral("script"),
-                                                     QStringLiteral("schemaVersion"),
-                                                     QStringLiteral("parameters")},
-                                                    modulePath,
-                                                    errorMessage)
-                                : checkObjectFields(moduleObject,
-                                                    {QStringLiteral("kind"),
-                                                     QStringLiteral("schemaVersion"),
-                                                     QStringLiteral("parameters")},
-                                                    modulePath,
-                                                    errorMessage)))
-                {
-                    return false;
-                }
-
-                ProcessingModuleRecipe module;
-                if (hasScript
-                    && !readString(moduleObject, QStringLiteral("script"), module.script, modulePath, errorMessage))
-                {
-                    return false;
-                }
-                QString kindName;
-                QJsonObject parameters;
-                if (!readString(moduleObject,
-                                QStringLiteral("kind"),
-                                kindName,
-                                modulePath,
-                                errorMessage)
-                    || !readInt(moduleObject,
-                                QStringLiteral("schemaVersion"),
-                                module.schemaVersion,
-                                modulePath,
-                                errorMessage)
-                    || !readObject(moduleObject,
-                                   QStringLiteral("parameters"),
-                                   parameters,
-                                   modulePath,
-                                   errorMessage))
-                {
-                    return false;
-                }
-                module.moduleId = processingModuleIdFromDocument(kindName);
-                if (module.moduleId.isEmpty())
-                {
-                    return fail(errorMessage,
-                                QStringLiteral("%1.kind has unknown processing module name '%2'")
-                                    .arg(modulePath, kindName));
-                }
-                if (module.schemaVersion <= 0)
-                {
-                    return fail(errorMessage,
-                                QStringLiteral("%1.schemaVersion must be positive; got %2")
-                                    .arg(modulePath)
-                                    .arg(module.schemaVersion));
-                }
-                module.parameters = processingParametersFromJson(module.moduleId, parameters);
-                parsed.processing.modules.append(module);
             }
 
             QJsonObject userMetadata;
@@ -3756,6 +3785,47 @@ namespace scopeone::core
         return validateExperimentDocumentImpl(document, QStringLiteral("document"), errorMessage);
     }
 
+    QJsonObject processingRecipeToJson(const ProcessingRecipe& recipe)
+    {
+        return canonicalJsonObject(processingRecipeToJsonImpl(recipe));
+    }
+
+    bool processingRecipeFromJson(const QJsonObject& object, ProcessingRecipe& recipe, QString* errorMessage)
+    {
+        ProcessingRecipe parsed;
+        if (!parseProcessingRecipe(object, parsed, QStringLiteral("processing"), errorMessage)
+            || !validateProcessingRecipe(parsed, QStringLiteral("processing"), errorMessage))
+        {
+            return false;
+        }
+        recipe = parsed;
+        return true;
+    }
+
+    void filterRecordingPresentation(const ExperimentDocument& presentation,
+                                     QList<DocumentLayer>& layers,
+                                     QList<DocumentMarkup>& markups)
+    {
+        layers.clear();
+        markups.clear();
+        QSet<QString> layerIds;
+        for (const auto& layer : presentation.layers)
+        {
+            if (layer.width > 0 && layer.height > 0)
+            {
+                layers.append(layer);
+                layerIds.insert(layer.id);
+            }
+        }
+        for (const auto& markup : presentation.markups)
+        {
+            if (layerIds.contains(markup.layerId))
+            {
+                markups.append(markup);
+            }
+        }
+    }
+
     namespace
     {
         // Marks the events between which the shutter stays open. A block is a run of events
@@ -3924,10 +3994,11 @@ namespace scopeone::core
         return shape;
     }
 
-    bool planNeedsMdaEvents(const ExperimentPlan& plan)
+    bool planNeedsMdaEvents(const ExperimentPlan& plan, bool hooked)
     {
+        // A series timed by mdaIntervalMs alone streamed preview frames, so its hooks never ran
         return !plan.positions.empty() || !plan.zPositions.empty() || !plan.channels.empty()
-            || !plan.timeIntervalsMs.empty();
+            || !plan.timeIntervalsMs.empty() || (hooked && plan.mdaIntervalMs > 0.0);
     }
 
     quint64 omePlaneIndex(const ExperimentPlan& plan, const AcquisitionEvent& event)

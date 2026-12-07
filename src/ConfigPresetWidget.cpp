@@ -394,16 +394,8 @@ namespace scopeone::ui
         QList<Setting> properties;
         if (!editSettings(this, m_scopeonecore, tr("Properties of %1").arg(name), {}, true, properties)) return;
         QString error;
-        if (!m_scopeonecore->addConfigGroup(name, &error)) { emit errorOccurred(error); return; }
-        if (!m_scopeonecore->setConfigGroupProperties(name, properties, &error))
-        {
-            QString cleanupError;
-            if (!m_scopeonecore->removeConfigGroup(name, &cleanupError)) error += tr("; cleanup: %1").arg(cleanupError);
-            emit errorOccurred(error);
-            finishEdit(name);
-            return;
-        }
-        finishEdit(name);
+        if (!m_scopeonecore->createConfigGroup(name, properties, &error)) emit errorOccurred(error);
+        else finishEdit(name);
     }
 
     void ConfigPresetWidget::editGroup()

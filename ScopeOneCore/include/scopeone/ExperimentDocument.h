@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
+#include <QMap>
 #include <QPointF>
 #include <QRectF>
 #include <QString>
@@ -112,12 +113,16 @@ namespace scopeone::core
         QString script;
         int schemaVersion{kProcessingModuleSchemaVersion};
         QVariantMap parameters;
+        bool enabled{true};
     };
 
     struct ProcessingRecipe
     {
         ProcessingBitDepth bitDepth{ProcessingBitDepth::Bit16};
+        // The shared pipeline, which every camera without a pipeline of its own runs
         QList<ProcessingModuleRecipe> modules;
+        // The pipelines of the cameras that have their own, by camera
+        QMap<QString, QList<ProcessingModuleRecipe>> cameraPipelines;
     };
 
     struct ExperimentPlan
@@ -358,6 +363,11 @@ namespace scopeone::core
     SCOPEONE_CORE_EXPORT bool validateExperimentPlan(const ExperimentPlan& plan, QString* errorMessage = nullptr);
     SCOPEONE_CORE_EXPORT bool validateExperimentDocument(const ExperimentDocument& document,
                                                          QString* errorMessage = nullptr);
+    // The layers of presentation that hold an image and the markups on them, which is the
+    // display state an experiment or a recording keeps
+    SCOPEONE_CORE_EXPORT void filterRecordingPresentation(const ExperimentDocument& presentation,
+                                                          QList<DocumentLayer>& layers,
+                                                          QList<DocumentMarkup>& markups);
     // Name of a position as it appears in the output and the OME metadata
     SCOPEONE_CORE_EXPORT QString positionName(const ExperimentPlan& plan, int positionIndex);
 
@@ -386,13 +396,40 @@ namespace scopeone::core
         // At least two axes with more than one step, so one slider is not enough
         bool isHyperstack() const { return axisCount() >= 2; }
     };
+
+    // The number of a plane, counting the planes in the order of the shape
+    inline int planeIndex(const StackShape& shape, int c, int z, int t)
+    {
+        int index = 0;
+        for (const QChar letter : shape.order)
+        {
+            const int position = letter == QLatin1Char('C') ? c : (letter == QLatin1Char('Z') ? z : t);
+            index = index * shape.axisSize(letter) + position;
+        }
+        return index;
+    }
+
+    // Where a plane lies along the channel, Z and time axes
+    inline void coordinates(const StackShape& shape, int index, int& c, int& z, int& t)
+    {
+        c = z = t = 0;
+        for (int i = shape.order.size() - 1; i >= 0; --i)
+        {
+            const QChar letter = shape.order.at(i);
+            const int size = shape.axisSize(letter);
+            int& position = letter == QLatin1Char('C') ? c : (letter == QLatin1Char('Z') ? z : t);
+            position = index % size;
+            index /= size;
+        }
+    }
     // The shape of the planes of a session. Without a shape known from the file, and when the plan has
     // several positions or the planes do not fill the axes, the planes are a single series.
     SCOPEONE_CORE_EXPORT StackShape stackShapeOf(const ExperimentPlan& plan, int planeCount);
 
     // Whether the plan needs an event for every image rather than a stream of preview frames.
-    // Anything that sets up the hardware between images needs an event for every image.
-    SCOPEONE_CORE_EXPORT bool planNeedsMdaEvents(const ExperimentPlan& plan);
+    // Anything that sets up the hardware between images needs an event for every image, and so
+    // does a timed series while hooks are set, as hooks run only at events.
+    SCOPEONE_CORE_EXPORT bool planNeedsMdaEvents(const ExperimentPlan& plan, bool hooked);
 
     // Position of an event among the planes of one OME image, counting from zero
     SCOPEONE_CORE_EXPORT quint64 omePlaneIndex(const ExperimentPlan& plan, const AcquisitionEvent& event);
@@ -403,6 +440,11 @@ namespace scopeone::core
     SCOPEONE_CORE_EXPORT FrameRecord frameRecordFromImageFrame(const ImageFrame& frame);
     SCOPEONE_CORE_EXPORT ImageTransform2D imagePixelToSensorTransform(const ImageFrame& frame);
 
+    // A recipe as it appears in the processing field of a plan, which is also how presets keep it
+    SCOPEONE_CORE_EXPORT QJsonObject processingRecipeToJson(const ProcessingRecipe& recipe);
+    SCOPEONE_CORE_EXPORT bool processingRecipeFromJson(const QJsonObject& object,
+                                                       ProcessingRecipe& recipe,
+                                                       QString* errorMessage = nullptr);
     SCOPEONE_CORE_EXPORT QJsonObject experimentDocumentToJson(const ExperimentDocument& document);
     SCOPEONE_CORE_EXPORT bool experimentDocumentFromJson(const QJsonObject& object,
                                                          ExperimentDocument& document,

@@ -7,7 +7,6 @@
 
 #include <QAbstractItemView>
 #include <QAction>
-#include <QContextMenuEvent>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDebug>
@@ -51,7 +50,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numeric>
 
 namespace scopeone::ui
 {
@@ -164,63 +162,6 @@ namespace scopeone::ui
         }
 
     protected:
-        // Quick choices of the display range, from the counts of the histogram
-        void contextMenuEvent(QContextMenuEvent* event) override
-        {
-            if (!m_stats.hasData() || m_stats.histogram.empty())
-            {
-                return;
-            }
-            QMenu menu(this);
-            QAction* tenth = menu.addAction(QStringLiteral("Saturate 0.1%"));
-            QAction* one = menu.addAction(QStringLiteral("Saturate 1%"));
-            QAction* extremes = menu.addAction(QStringLiteral("Minimum to Maximum"));
-            QAction* full = menu.addAction(QStringLiteral("Full Range"));
-            QAction* chosen = menu.exec(event->globalPos());
-            if (!chosen)
-            {
-                return;
-            }
-            if (chosen == full)
-            {
-                m_levelsCallback(0, m_domainMax);
-                return;
-            }
-            if (chosen == extremes)
-            {
-                m_levelsCallback(static_cast<int>(m_stats.minVal), static_cast<int>(m_stats.maxVal));
-                return;
-            }
-            const double percent = chosen == tenth ? 0.1 : 1.0;
-            const int size = static_cast<int>(m_stats.histogram.size());
-            const qint64 total = std::accumulate(m_stats.histogram.begin(), m_stats.histogram.end(), qint64{0});
-            const double limit = total * percent / 200.0;
-            qint64 running = 0;
-            int low = 0;
-            for (int i = 0; i < size; ++i)
-            {
-                running += m_stats.histogram[static_cast<size_t>(i)];
-                if (running > limit)
-                {
-                    low = i;
-                    break;
-                }
-            }
-            running = 0;
-            int high = size - 1;
-            for (int i = size - 1; i >= 0; --i)
-            {
-                running += m_stats.histogram[static_cast<size_t>(i)];
-                if (running > limit)
-                {
-                    high = i;
-                    break;
-                }
-            }
-            const auto level = [this, size](int bin) { return size > 1 ? bin * m_domainMax / (size - 1) : 0; };
-            m_levelsCallback(level(low), qMax(level(high), level(low) + 1));
-        }
-
         void paintEvent(QPaintEvent*) override
         {
             QPainter painter(this);
@@ -580,7 +521,7 @@ namespace scopeone::ui
                 {
                     applyPreviewVisibility(layerKeys, false);
                 });
-        connect(m_previewWidget, &PreviewWidget::layerInfoTextChanged,
+        connect(m_scopeonecore, &scopeone::core::ScopeOneCore::layerFrameRatesUpdated,
                 this, &DeviceControlWidget::refreshPreviewLayerInfoText);
         connect(m_sceneModel, &scopeone::core::ImageSceneModel::layerDisplayChanged,
                 this, [this](const QString& layerKey)
@@ -1003,7 +944,7 @@ namespace scopeone::ui
             nameItem->setData(Qt::UserRole, layerKey);
             m_layerTable->setItem(row, 1, nameItem);
 
-            QTableWidgetItem* infoItem = new QTableWidgetItem(m_previewWidget->layerInfoText(layerKey));
+            QTableWidgetItem* infoItem = new QTableWidgetItem(m_scopeonecore->layerInfo(layerKey));
             infoItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
             infoItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
             m_layerTable->setItem(row, 2, infoItem);
@@ -1054,7 +995,7 @@ namespace scopeone::ui
     {
         for (int row = 0; row < m_layerTable->rowCount(); ++row)
         {
-            m_layerTable->item(row, 2)->setText(m_previewWidget->layerInfoText(layerKeyAt(row)));
+            m_layerTable->item(row, 2)->setText(m_scopeonecore->layerInfo(layerKeyAt(row)));
         }
     }
 

@@ -57,7 +57,7 @@ namespace scopeone::ui
         void writePower(int index);
         void syncSlider(Row& row);
         void readMeasuredPower();
-        void write(const QString& device, const QString& property, const QString& value);
+        void watchWrite(const QFuture<QString>& future, const QString& device, const QString& property);
         QString formatReading(const QString& value, const QString& unit) const;
 
         scopeone::core::ScopeOneCore* m_core;

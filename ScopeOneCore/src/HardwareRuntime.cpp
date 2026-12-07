@@ -1294,14 +1294,17 @@ namespace scopeone::core::internal
         return true;
     }
 
-    bool HardwareRuntime::addConfigGroup(const QString& group, QString* error)
+    bool HardwareRuntime::createConfigGroup(const QString& group, const QList<ConfigSetting>& properties,
+                                            QString* error)
     {
         const QString name = group.trimmed();
         if (!validName(name)) return editError(error, QStringLiteral("Invalid group name"));
+        if (!presetSettingsForEdit(properties, error)) return false;
         return editConfigGroups({name}, [&](auto& document, QString* reason)
         {
             if (hasGroup(document, name)) return editError(reason, QStringLiteral("Group already exists: %1").arg(name));
             document.addConfigGroup(name);
+            document.setPreset(name, QStringLiteral("Default"), properties);
             return true;
         }, error);
     }

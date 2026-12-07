@@ -1,6 +1,7 @@
 #include "ImageAnalysis.h"
 
 #include "ImageWorkspace.h"
+#include "scopeone/ImageWorkspace.h"
 #include "OrthogonalViewsDialog.h"
 #include "ParameterDialog.h"
 #include "ProfilePlotWindow.h"
@@ -207,11 +208,11 @@ namespace scopeone::ui
         source = Source{};
         source.layerKey = m_workspace->activeLayerKey();
         source.scene = m_workspace->activeSceneModel();
-        const ImageDocumentInfo document = m_workspace->document();
+        const scopeone::core::ImageDocumentInfo document = m_core->imageWorkspace()->document();
         if (document.isValid())
         {
             source.title = document.title;
-            const auto session = m_workspace->documentSession();
+            const auto session = m_core->imageWorkspace()->documentSession();
             if (session && document.frameCount > 1)
             {
                 for (int index = 0; index < document.frameCount; ++index)
@@ -226,7 +227,7 @@ namespace scopeone::ui
             }
             else
             {
-                source.frames.append(m_workspace->currentFrame(document.id));
+                source.frames.append(m_core->imageWorkspace()->currentFrame(document.id));
             }
         }
         else
@@ -240,7 +241,7 @@ namespace scopeone::ui
             return false;
         }
         const int planes = static_cast<int>(source.frames.size());
-        const scopeone::core::StackShape shape = m_workspace->layerStackShape(source.layerKey);
+        const scopeone::core::StackShape shape = m_core->imageWorkspace()->layerStackShape(source.layerKey);
         if (shape.channels * shape.slices * shape.frames == planes && planes > 1)
         {
             // The file says which axes it has, one or several
@@ -895,7 +896,7 @@ namespace scopeone::ui
         {
             if (!m_roiManager)
             {
-                m_roiManager = new RoiManagerWindow(m_workspace, m_window);
+                m_roiManager = new RoiManagerWindow(m_core, m_workspace, m_window);
                 connect(m_roiManager, &RoiManagerWindow::measureRequested, this,
                         [this](const QList<ImageSceneModel::Markup>& shapes, bool allSlices)
                         { measureShapes(shapes, allSlices); });
@@ -1263,7 +1264,7 @@ namespace scopeone::ui
     {
         QStringList titles;
         QStringList ids;
-        for (const ImageDocumentInfo& document : m_workspace->documents())
+        for (const scopeone::core::ImageDocumentInfo& document : m_core->imageWorkspace()->documents())
         {
             titles.append(document.title);
             ids.append(document.id);
@@ -1283,8 +1284,8 @@ namespace scopeone::ui
         {
             return;
         }
-        const ImageFrame first = m_workspace->currentFrame(ids.at(fields.at(0).choice));
-        const ImageFrame second = m_workspace->currentFrame(ids.at(fields.at(2).choice));
+        const ImageFrame first = m_core->imageWorkspace()->currentFrame(ids.at(fields.at(0).choice));
+        const ImageFrame second = m_core->imageWorkspace()->currentFrame(ids.at(fields.at(2).choice));
         if (!core::imageops::isMono(first) || !core::imageops::isMono(second))
         {
             return;
@@ -1482,7 +1483,7 @@ namespace scopeone::ui
         // How the slices of a stack are arranged, when the file does not say so
         static const QStringList orders{QStringLiteral("TZC"), QStringLiteral("TCZ"), QStringLiteral("ZTC"),
                                         QStringLiteral("ZCT"), QStringLiteral("CTZ"), QStringLiteral("CZT")};
-        const bool canArrange = planes > 1 && m_workspace->document().isValid();
+        const bool canArrange = planes > 1 && m_core->imageWorkspace()->document().isValid();
         if (canArrange)
         {
             fields.append(ParameterField::integer(tr("Channels"), source.shape.channels, 1, planes));
@@ -1509,17 +1510,17 @@ namespace scopeone::ui
                 QMessageBox::warning(m_window, tr("Properties"),
                                      tr("Channels times slices times frames must be %1, the number of images.").arg(planes));
             }
-            else if (const auto session = m_workspace->documentSession())
+            else if (const auto session = m_core->imageWorkspace()->documentSession())
             {
                 session->setStackShape(channels, slices, frames, orders.at(fields.at(4).choice));
-                m_workspace->refreshStackShape(source.layerKey);
+                m_core->imageWorkspace()->refreshStackShape(source.layerKey);
             }
         }
         const double size = fields.first().value;
-        const ImageDocumentInfo document = m_workspace->document();
+        const scopeone::core::ImageDocumentInfo document = m_core->imageWorkspace()->document();
         if (document.isValid())
         {
-            if (const auto session = m_workspace->documentSession())
+            if (const auto session = m_core->imageWorkspace()->documentSession())
             {
                 session->setPixelSizeUm(document.cameraId, size);
             }

@@ -24,6 +24,8 @@ namespace scopeone::core
         using MarkupType = DocumentMarkupType;
         using MarkupRole = DocumentMarkupRole;
         using LayerKind = DocumentLayerKind;
+        // How the visible layers are arranged: one tile each, or drawn on top of each other
+        enum class LayerLayout { SideBySide, Overlay };
 
         struct Markup
         {
@@ -88,6 +90,12 @@ namespace scopeone::core
                                        const SourceDisplayTransform& transform);
         bool resetSourceDisplayTransform(const QString& sourceId);
 
+        LayerLayout layerLayout() const;
+        bool setLayerLayout(LayerLayout layout);
+        static QString layerLayoutName(LayerLayout layout);
+        // Accepts overlay and side_by_side, ignoring case, underscores, hyphens and spaces
+        static bool layerLayoutFromName(const QString& name, LayerLayout& layout);
+
         static QStringList supportedColormaps();
         static QStringList supportedBlendingModes();
 
@@ -137,6 +145,7 @@ namespace scopeone::core
         void layerDisplayChanged(const QString& layerId);
         void layerAutoStretchChanged(const QString& layerId, bool enabled);
         void sourceDisplayTransformChanged(const QString& sourceId);
+        void layerLayoutChanged(LayerLayout layout);
         void markupsChanged();
 
     private:
@@ -157,6 +166,7 @@ namespace scopeone::core
         ExperimentDocument m_document;
         QHash<QString, SourceDisplayTransform> m_sourceDisplayTransforms;
         QSet<QString> m_autoStretchLayerIds;
+        LayerLayout m_layerLayout{LayerLayout::SideBySide};
         int m_nextMarkupId{1};
     };
 } // namespace scopeone::core
