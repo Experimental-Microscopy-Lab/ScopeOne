@@ -1,8 +1,12 @@
 name: Windows Release
 
 on:
-  workflow_call:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the Windows packages to GitHub Releases
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -46,7 +50,7 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
 
       - name: Check release tag
-        if: github.event_name == 'push'
+        if: inputs.publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -138,4 +142,43 @@ jobs:
             build/ScopeOne-${{ steps.version.outputs.version }}-win-x64${{ matrix.suffix }}.exe
             build/ScopeOne-${{ steps.version.outputs.version }}-win-x64${{ matrix.suffix }}.zip
           compression-level: 0
-          retention-days: ${{ github.event_name == 'push' && 1 || 7 }}
+          retention-days: ${{ inputs.publish && 1 || 7 }}
+
+  release:
+    name: Publish release
+    needs: package
+    if: inputs.publish
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out ScopeOne
+        uses: actions/checkout@v7
+
+      - name: Read version
+        id: version
+        shell: bash
+        run: echo "version=$(cmake -DSCOPEONE_ROOT="$PWD" -P ScopeOneCore/cmake/ScopeOneVersion.cmake)" >> "$GITHUB_OUTPUT"
+
+      - name: Download packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ScopeOne-${{ steps.version.outputs.version }}-win-x64*
+          path: packages
+          merge-multiple: true
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l packages
+          cat > notes.md <<'NOTES'
+          - **Standard** (`win-x64`): live imaging, recording, image processing and inference on CPU.
+          - **GPU** (`win-x64-gpu`): adds CUDA processing and ONNX inference on CUDA. Needs an NVIDIA GPU. ONNX inference on CUDA also needs cuDNN 9 and the cuBLAS of CUDA 12 on the `PATH`, which the package does not include.
+          NOTES
+          gh release create "v${{ steps.version.outputs.version }}" packages/* \
+            --target "$GITHUB_SHA" \
+            --title "v${{ steps.version.outputs.version }}" \
+            --notes-file notes.md
