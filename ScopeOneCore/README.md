@@ -1,62 +1,90 @@
 # ScopeOneCore
 
-`ScopeOneCore` is the reusable runtime library behind the desktop app.
+`ScopeOneCore` is the reusable C++ runtime library behind the ScopeOne desktop app, headless mode (`ScopeOne --headless`), Python client, napari plugin, and MCP server.
 
-The desktop app consumes `ScopeOneCore` through its installed CMake package.
+The desktop application consumes `ScopeOneCore` through its installed CMake package (`scopeone::ScopeOneCore`).
+
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart TB
+    subgraph Clients
+        GUI["Desktop GUI (Qt)"]
+        PY["scopeone (Python)"]
+        NAPARI["napari-scopeone"]
+        MCP["ScopeOneMcpServer"]
+    end
+
+    subgraph Core["ScopeOneCore"]
+        API["LocalApiServer\n(Socket / Named Pipe + Shared Memory)"]
+        FACADE["ScopeOneCore Facade\nImageWorkspace · ImageSceneModel · ExperimentDocument"]
+        PIPE["ProcessingPipeline\nCPU · CUDA · ONNX · Python Workers"]
+        HW["HardwareRuntime"]
+        WRITER["ScopeWriter\nOME-TIFF · OME-Zarr · TIFF · Binary"]
+    end
+
+    subgraph Providers["Hardware Providers"]
+        SOP["ScopeOneProvider\n(DriverHost, 1 process / device)"]
+        MMP["MicroManagerProvider\n(MMCore + isolated multi-cam DriverHost)"]
+    end
+
+    GUI --> FACADE
+    PY --> API
+    NAPARI --> PY
+    MCP --> API
+    API --> FACADE
+    FACADE --> PIPE
+    FACADE --> HW
+    FACADE --> WRITER
+    HW --> SOP
+    HW --> MMP
+```
+
+---
 
 ## Source Layout
 
 ```text
 ScopeOneCore/
-|-- include/scopeone/   Core facade and public models used by the app
-|-- sdk/                Driver SDK: its headers and the small library behind them
-|-- internal/           Private headers used only while building ScopeOneCore
-|-- src/                C++ implementations, with the CUDA and ONNX modules in src/cuda and src/inference
-|-- python/scopeone/    External Python client for a running ScopeOne app
-|-- python/napari-scopeone/  napari plugin that acquires through the Python client
-|-- cmake/              CMake package configuration templates
-|-- external/           Third-party dependencies and device adapter sources
-|-- build/              Generated build tree
-`-- install/            Generated local installation consumed by the desktop app
+├── include/scopeone/        # Core facade and public models consumed by the app
+├── sdk/                     # Driver SDK headers (sdk/include/scopeone/) and scopeone::DriverSDK
+├── internal/                # Private headers used only while building ScopeOneCore
+├── src/                     # C++ implementations (CUDA in src/cuda, ONNX in src/inference)
+├── python/scopeone/         # External Python client and processing module SDK
+├── python/napari-scopeone/  # napari acquisition dock built on scopeone
+├── cmake/                   # CMake package configuration templates
+├── external/                # Third-party dependencies and device adapter sources
+├── build/                   # Generated build tree (do not edit)
+└── install/                 # Generated local install consumed by the app (do not edit)
 ```
 
-`include/scopeone` contains the Core facade, Core-owned public models and the processing module types:
+### Placement Rules
 
-```cpp
-#include <scopeone/ScopeOneCore.h>
-#include <scopeone/ExperimentDocument.h>
-```
+| Location | What belongs here | Visibility |
+| --- | --- | --- |
+| `sdk/include/scopeone/` | Minimal driver contract (`Driver`, `Device`, `Hub`, `Camera`, `SignalSource`, `Daq`, `ImageFrame`). Headers keep the `scopeone/` prefix and include only Qt and other SDK headers. | Public via `scopeone::DriverSDK` (linked with `--no-undefined` on Linux; drivers cannot see other Core headers or link Core) |
+| `include/scopeone/` | Public Core facade (`ScopeOneCore.h`), runtime models (`ExperimentDocument.h`, `ImageSceneModel.h`, `ImageWorkspace.h`, `LocalApiServer.h`), and processing module descriptors (`ProcessingTypes.h`). | Public via `scopeone::ScopeOneCore` |
+| `internal/` | Core-only managers, algorithms, processing modules, and DriverHost contracts. | Private to `ScopeOneCore` (not installed; external code must not include) |
+| `src/` | Implementations for both public classes (`ScopeOneCore`, `ImageSceneModel`, `ExperimentDocument`) and internal managers. | Compiled into `ScopeOneCore` |
+| Top-level `src/` | Desktop widgets and Qt UI coordination. | Outside `ScopeOneCore` |
 
-`sdk/include/scopeone` contains the driver contract and the types it carries, such as `Driver`, `Device`, `Hub`, `Camera`, `SignalSource`, `Daq` and `ImageFrame`. These headers keep the `scopeone/` include prefix. They build the `ScopeOneDriverSDK` library (`scopeone::DriverSDK`), which Core links publicly. A driver links only that target, so it sees neither the other Core headers nor the Core library, and on Linux it is linked with `--no-undefined`. An SDK header includes only Qt and other SDK headers.
-
-`internal` contains implementation contracts between Core managers, processing modules and DriverHost. These headers are available to the `ScopeOneCore` target through a private include path, are not installed, and may change without preserving source compatibility. Code outside `ScopeOneCore` must not include them.
-
-`src` contains implementations. A public class such as `ScopeOneCore`, `ImageSceneModel` or `ExperimentDocument` has its `.cpp` file in `src` too.
-
-Use this placement rule:
-
-- Put what drivers are written against in `ScopeOneCore/sdk`, and keep it small.
-- Put every other public Core model and contract in `ScopeOneCore/include/scopeone`.
-- Put a Core-only manager, algorithm or protocol detail in `internal`.
-- Put executable implementation in `src`.
-- Keep desktop widgets and Qt UI behavior in the top-level ScopeOne `src` directory, outside `ScopeOneCore`.
-
-`build` and `install` are generated directories and should not be edited. The desktop app consumes the package from `install` through the exported CMake target instead of reaching into `internal`.
+---
 
 ## Namespace Conventions
 
 | Namespace | Purpose | Examples |
-|---|---|---|
-| `scopeone::core` | Stable Core-facing types and public facades | `ScopeOneCore`, `ExperimentDocument`, `ImageSceneModel` |
-| `scopeone::core` driver contract | Stable types of `DriverSDK.h` | `Driver`, `Device`, `Hub`, `Camera`, `SignalSource`, `Daq`, `ImageFrame` |
-| `scopeone::core::internal` | Core-only managers, processing modules and built-in devices | `HardwareRuntime`, `MicroManagerProvider`, `ScopeOneProvider`, `RecordingManager`, `IscatModule`, `SignalSourceManager` |
-| `scopeone::core::internal::driverhost` | Shared DriverHost message framing | Versioned request, response and event envelopes |
-| `scopeone::ui` | Desktop application widgets and UI coordination outside this library | `MainWindow`, `PreviewWidget`, `DhmTool`, `ToolRegistry` |
-| `scopeone::core::internal::cuda`, `scopeone::core::internal::inference` | The CUDA and ONNX processing modules in `src/cuda` and `src/inference` | `core::internal::cuda` |
+| --- | --- | --- |
+| `scopeone::core` | Stable Core-facing types, public facades, and `DriverSDK.h` types | `ScopeOneCore`, `ExperimentDocument`, `ImageSceneModel`, `Driver`, `Camera`, `ImageFrame` |
+| `scopeone::core::internal` | Core-only managers, processing modules, and built-in devices | `HardwareRuntime`, `MicroManagerProvider`, `ScopeOneProvider`, `RecordingManager`, `IscatModule`, `SignalSourceManager` |
+| `scopeone::core::internal::driverhost` | Shared DriverHost message framing | Versioned request, response, and event envelopes |
+| `scopeone::core::internal::cuda` / `inference` | CUDA and ONNX processing modules (`src/cuda`, `src/inference`) | `CudaInvertModule`, `CudaFrequencyFilterModule` |
+| `scopeone::ui` | Desktop application widgets and UI coordination (outside Core) | `MainWindow`, `PreviewWidget`, `DhmTool`, `ToolRegistry` |
 
-Code in `src` that implements a public type remains in `scopeone::core`. Code that implements an `internal` header remains in `scopeone::core::internal`. The Python package named `scopeone` is an external client package and is not an embedded form of the C++ namespace.
-
-The CMake target `scopeone::ScopeOneCore` is a namespaced CMake alias, not a C++ namespace. A consumer normally uses both forms as follows:
+- Code in `src/` implementing a public type stays in `scopeone::core`; code implementing an `internal/` header stays in `scopeone::core::internal`.
+- The Python package `scopeone` is an external client package, not an embedded mirror of the C++ namespace.
+- `scopeone::ScopeOneCore` is a CMake alias target, while `scopeone::core::ScopeOneCore` is the C++ type:
 
 ```cmake
 find_package(ScopeOneCore CONFIG REQUIRED)
@@ -64,90 +92,73 @@ target_link_libraries(MyApp PRIVATE scopeone::ScopeOneCore)
 ```
 
 ```cpp
+#include <scopeone/ScopeOneCore.h>
+#include <scopeone/ExperimentDocument.h>
+
 scopeone::core::ScopeOneCore core;
 ```
 
+---
+
 ## Build
 
-Run from the `ScopeOneCore` repository root.
+For full-stack development (MMCore, Core, drivers, and GUI), use the repository scripts (`./scripts/build.ps1` on Windows or `./scripts/build.sh` on Linux/macOS). To build `ScopeOneCore` standalone from the `ScopeOneCore` directory:
 
-Configure:
-
-```powershell
+```bash
 cmake -S . -B build
-```
-
-Build:
-
-```powershell
 cmake --build build --config Release --parallel
-```
-
-Install:
-
-```powershell
 cmake --install build --config Release
 ```
 
+### Key Outputs
 
-Outputs:
+- **Build tree (`build/`):** `ScopeOneCore` shared/import library (`.dll`/`.lib` on Windows, `.so` on Linux, `.dylib` on macOS), `ScopeOne_DriverHost` executable, and `ScopeOneCoreConfig.cmake`.
+- **Local install (`install/`):** Installed library and `ScopeOne_DriverHost` under `install/bin` (or `install/lib`), CMake package config under `install/lib/cmake/ScopeOneCore/ScopeOneCoreConfig.cmake`.
+- Drivers are built by the top-level `drivers` project and installed under `drivers/`.
 
-- `build/Release/ScopeOneCore.dll`
-- `build/Release/ScopeOneCore.lib`
-- `build/Release/ScopeOne_DriverHost.exe`
-- Drivers are built by the `drivers` project.
-- `build/ScopeOneCoreConfig.cmake`
-- `install/bin/ScopeOneCore.dll`
-- `install/bin/ScopeOne_DriverHost.exe`
-- Drivers are installed under `drivers`.
-- `install/lib/cmake/ScopeOneCore/ScopeOneCoreConfig.cmake`
-
+---
 
 ## Core and SDK API
 
-`HardwareConfiguration` reads and edits cfg files while preserving untouched lines and their order.
-The Hardware Configuration dialog uses it to edit ScopeOne devices, roles and light sources,
-and writes them on Apply. A change of the devices reloads the configuration, and otherwise
-`ScopeOneCore::reloadRoles` takes the roles and light sources from the file without restarting a
-device. Micro-Manager devices remain editable in Micro-Manager. The preset editor saves group and preset changes immediately and updates
-both providers. Both editors use the current cfg file.
+The installed headers in `include/scopeone/` and `sdk/include/scopeone/` are the source of truth for the public API. External callers should enter through these headers and `scopeone::core::ScopeOneCore` rather than internal managers:
 
-Drivers can expose pre-initialization properties through `Driver::preInitProperties`.
-`describeDriver` in `DriverManifest.h` runs DriverHost's `--describe` mode, which returns the device
-names and these properties without starting a device, so the configuration editor can offer their
-default and allowed values before loading it.
+- **`ScopeOneCore.h`** — Main facade for hardware, acquisition, processing, recording, and frame graph.
+- **`ProcessingPipeline.h`, `ExperimentDocument.h`, `ImageSceneModel.h`** — Core-owned runtime models and services.
+- **`LocalApiServer.h` & `ImageWorkspace.h`** — Local API server and Core-owned open image documents (allowing images to be opened, processed, and saved without a GUI window).
+- **`DriverSDK.h`** — Umbrella header for the public driver contract (`Camera.h`, `DaqDevice.h`, `Device.h`, `Driver.h`, `HardwareCapabilities.h`, `HardwareTypes.h`, `ImageFrame.h`, `SignalSource.h`), exported via `scopeone::DriverSDK`.
+- **`ProcessingTypes.h`** — `ProcessingModule` base class and module/parameter descriptors.
+- **`DriverManifest.h`, `SharedFrame.h`, `DhmReconstruction.h`** — Driver discovery/manifest helpers and application-level utilities (not part of the driver contract).
+- **`scopeone_core_export.h`** — DLL import/export macros (normally included indirectly).
 
-The installed headers in `include/scopeone` and `include/sdk/scopeone` are the source of truth for the public API:
+### Configuration & Pre-Init Discovery
 
-- `ScopeOneCore.h` provides the main hardware, acquisition, processing, recording and frame-graph facade.
-- `ProcessingPipeline.h`, `ExperimentDocument.h` and `ImageSceneModel.h` are Core-owned runtime models and services.
-- `LocalApiServer.h` is the Local API, and `ImageWorkspace.h` holds the open image documents.
-- `DriverSDK.h` includes the headers of the public driver contract: `Camera.h`, `DaqDevice.h`, `Device.h`, `Driver.h`, `HardwareCapabilities.h`, `HardwareTypes.h`, `ImageFrame.h` and `SignalSource.h`. The `scopeone::DriverSDK` CMake target provides them.
-- `ProcessingTypes.h` holds the processing module base class and the descriptors of modules and their parameters.
-- `DriverManifest.h` is how ScopeOne discovers drivers and reads their manifests. `SharedFrame.h` and `DhmReconstruction.h` serve the application. None of them are driver contracts.
-- `scopeone_core_export.h` supplies DLL import and export declarations and is normally included indirectly.
+- `HardwareConfiguration` reads and edits `.cfg` files while preserving untouched lines and their order.
+- The Hardware Configuration dialog edits ScopeOne devices, roles, and light sources and writes them on **Apply**. Changing devices reloads the configuration; otherwise `ScopeOneCore::reloadRoles` updates roles and light sources without restarting devices.
+- The preset editor saves group/preset changes immediately and updates both providers. Micro-Manager devices remain editable in Micro-Manager.
+- Drivers can expose pre-initialization properties via `Driver::preInitProperties`. `describeDriver` (`DriverManifest.h`) runs DriverHost's `--describe` mode to query device names and default/allowed values without starting the device.
 
-External code should enter through these headers and `scopeone::core::ScopeOneCore`. Internal managers are implementation details and must not become alternate access paths.
+### Hardware Providers & DriverHost
 
-The Local API is part of Core. `LocalApiServer` answers framed JSON requests on a local socket, sends the events of Core to the sockets subscribed to them and hands frames over in shared memory. The image documents in `ImageWorkspace` belong to Core as well, so an image can be opened, processed and saved through the API without a window. The desktop window, the Python client, napari-scopeone and `ScopeOneMcpServer` are clients of the same Core, and `ScopeOne --headless` runs Core and the Local API without a window.
+- **`ScopeOneProvider`** loads `ScopeOneDevice` entries from the `.cfg` file. Each device runs in its own isolated `DriverHost` process with its `ScopeOneProperty` lines as pre-init properties. A driver reporting multiple devices registers them as `<label>.1`, `<label>.2`, etc.
+- **`MicroManagerProvider`** runs Micro-Manager device adapters. Single-camera configurations run in-process; multi-camera configurations isolate each camera in its own `DriverHost` process so two cameras of the same model never share one vendor library.
+- **Unique labels:** Device labels must be unique across the entire `.cfg` file (as in Micro-Manager). A `ScopeOneDevice` that reuses a Micro-Manager device label is skipped and reported.
+- **`HardwareRuntime` routing:** All internal Core subsystems reach hardware exclusively through `HardwareRuntime`, which routes per-device calls to the owning provider and handles cross-provider queries (all cameras, default stages/shutter, and frame delivery to live view, live processing, and recording).
+- **Zero-copy handoff:** Providers publish `ImageFrame` objects through `Camera::FrameSink`. The sink copies a frame before returning, allowing drivers to wrap camera SDK buffers directly via `QByteArray::fromRawData`. Frame delivery and pausing policies belong to Core and stay outside the driver SDK.
 
-There are two providers. `ScopeOneProvider` loads the `ScopeOneDevice` lines of the configuration file: each starts one device of a driver in a DriverHost of its own, with the `ScopeOneProperty` lines of its label as pre-init properties, and registers it under that label. A driver that reports several devices registers them as `<label>.1`, `<label>.2` and so on. A label is unique across the whole cfg, as in Micro-Manager, because requests name a device only by its label: a `ScopeOneDevice` line that reuses the label of a Micro-Manager device is not loaded and is reported. `MicroManagerProvider` runs the Micro-Manager device adapters of the configuration. It runs the camera of a configuration with one camera in ScopeOne, and each camera of a configuration with more in a DriverHost of its own, so two cameras of the same model do not share one vendor library. Providers use ScopeOne logical device IDs and publish `ImageFrame` objects through `Camera::FrameSink`. The sink copies a frame before it returns, so a frame can point into the buffer of the camera SDK through `QByteArray::fromRawData` instead of being copied by the driver first.
-
-Inside Core, the rest of Core reaches hardware only through `HardwareRuntime`. It routes each call to the provider of the device and answers the calls that span providers itself, such as all cameras, the default stages and shutter, and the frame delivery to the live view, live processing and recording. Every provider, `MicroManagerProvider` as well as each driver, offers its devices through the same interfaces of the driver SDK, so a driver can do what Micro-Manager does here, from hardware sequences to autofocus. How
-frames are delivered and paused is ScopeOne's own policy and stays out of the driver SDK.
+---
 
 ## Driver and Processing Boundaries
 
-- `drivers` contains the drivers, among them NI-DAQmx, the serial driver and the example camera and PMT. Each ScopeOne device runs in an isolated DriverHost process, so a vendor library such as NI-DAQmx is never loaded into ScopeOne. The serial driver runs the JSON description files in `drivers/Serial/profiles`, and each description is a driver of its own. Micro-Manager Device Adapters remain under Micro-Manager and are not wrapped as ScopeOne drivers.
-- Python processing modules come from the scripts the user adds with `addPythonScript`, which Core remembers in the settings. Core runs each module of a pipeline in its own Python process.
-- The CUDA and ONNX processing modules are part of Core. CUDA is built when nvcc is found and `SCOPEONE_ENABLE_CUDA` is on. ONNX inference is always built, with the official ONNX Runtime package from NuGet that the configure downloads into `external`, the GPU package when CUDA is built and the CPU package otherwise. `ONNXRUNTIME_ROOT` points Core at another SDK. Every processing method and the DHM reconstruction are part of Core.
-- The tool windows (Scale, Stage Mosaic, Particle Detection, DHM Reconstruction, Scanning and DAQ Control, Signal Monitor) are part of the application. They use the `ScopeOneCore` facade, and `ToolContext` in `src/tools/ToolContext.h` gives them the desktop operations such as showing layers.
+- **Drivers (`../drivers`):** Includes NI-DAQmx, Serial, Example Camera, and PMT drivers. Every ScopeOne device runs in an isolated `DriverHost` process so vendor libraries (such as NI-DAQmx) are never loaded into ScopeOne. Serial JSON profiles under `drivers/Serial/profiles` act as standalone drivers (identified by their `properties` object, with no shared library). External drivers link `scopeone::DriverSDK` and declare `id`, `name`, `version`, `scopeOneApi`, and `kind` in their manifest (incompatible manifests are rejected before loading). Micro-Manager adapters remain under Micro-Manager and are not wrapped as ScopeOne drivers.
+- **Python processing modules:** Loaded from user scripts registered via `addPythonScript` (persisted in settings). Core runs each pipeline step in its own Python worker process.
+- **CUDA & ONNX modules:** Built into Core. CUDA is enabled when `nvcc` is found and `SCOPEONE_ENABLE_CUDA` is on. ONNX inference is always built using the official ONNX Runtime NuGet package downloaded into `external/` (GPU package when CUDA is enabled, CPU otherwise; override with `ONNXRUNTIME_ROOT`). All built-in processing methods and DHM reconstruction live in Core.
+- **Desktop tool windows:** Scale, Stage Mosaic, Particle Detection, DHM Reconstruction, Scanning & DAQ Control, and Signal Monitor live in the desktop app, consuming `ScopeOneCore` and `ToolContext` (`src/tools/ToolContext.h`).
 
-Drivers outside this repository consume the exported `scopeone::DriverSDK` CMake target. Every driver manifest declares `id`, `name`, `version`, `scopeOneApi`, and `kind`, and incompatible manifests are rejected before the library instance is created. A serial description file has no library, and its `properties` object marks it as a driver.
+---
 
 ## Processing Modules
 
-Every processing method of Core is a `ProcessingModule` that registers itself at the end of its own source file:
+Every C++ processing method is a `ProcessingModule` that self-registers at the end of its `.cpp` file:
 
 ```cpp
 SCOPEONE_REGISTER_PROCESSING_MODULE(
@@ -159,13 +170,28 @@ SCOPEONE_REGISTER_PROCESSING_MODULE(
      realParameter("sigma", "Sigma", 0.0, 0.0, 100.0, 0.1, 2)})
 ```
 
-The arguments after the class are its `ProcessingModuleDescriptor`: the id that recipes store, the name shown in the processing list, the schema version and the parameters, built with `integerParameter`, `realParameter`, `booleanParameter` and `choiceParameter` from `internal/ProcessingParameters.h`. A file that builds several modules from one table, or a descriptor that depends on the machine such as the ONNX providers, passes a function to `addProcessingModuleRegistration` instead, as `ImageOperationModules.cpp` does. Each file registers once. CMake picks up every source file of Core from its folder, so a new module is a new file and nothing else changes. The processing list is sorted by name.
+- Parameters are declared with `integerParameter`, `realParameter`, `booleanParameter`, and `choiceParameter` (`internal/ProcessingParameters.h`).
+- Files that register multiple modules from a table or depend on runtime machine capabilities (such as ONNX providers) call `addProcessingModuleRegistration` instead (see `ImageOperationModules.cpp`).
+- CMake globs Core sources by folder, so adding a new module requires only adding its source file. The processing list is sorted alphabetically by name.
+
+---
 
 ## CUDA Modules
 
-A CUDA module is the GPU version of a processing method. It is built into Core when CUDA is built, works on one frame at a time like any other module, and is named after the CPU method with "(CUDA)", so the two stand together in the list. Its id starts with `cuda.` and it uses the parameter keys of the CPU method.
+CUDA modules provide GPU-accelerated counterparts to CPU processing steps. They are compiled into Core when CUDA is enabled, share the CPU module's parameter keys, use IDs prefixed with `cuda.`, and append ` (CUDA)` to their display name so CPU and GPU variants appear side by side.
 
-`CudaModule` does the frame handling. It uploads the frame into a float image in GPU memory, calls `processDevice`, and converts the result back to an 8 or 16 bit frame. A module writes `processDevice` and its kernels:
+`CudaModule` handles host↔device transfers: it uploads frames into a 2D float `GpuImage`, invokes `processDevice`, and converts the result back to 8-bit or 16-bit output.
+
+### Implementation Rules
+
+- **Clean NVCC boundary:** Launch kernels through plain C++ functions in a module-local `*Kernels.h` header (no Qt or CUDA types) so `.cpp` files compile without `nvcc` and no shared headers change. Shared launch helpers (such as `synchronizeKernel`) live in `CudaKernelLaunch.h`.
+- **Memory layout:** Frames are pitched 2D float images by default. Pass `GpuMemoryLayout::Contiguous` to the `CudaModule` constructor when a library requires contiguous memory (e.g., cuFFT).
+- **Resizing & signed outputs:** Override `outputSize` for binning/cropping/scaling modules. Override `outputMapping` (`value * scale + offset`, clamped to bit depth) for signed results such as Difference of Gaussians or background subtraction (setting offset to half the max value so zero maps to mid-range).
+- **Libraries:** `CUDA::cufft` is linked by default (see `CudaFrequencyFilterModule` for plan/scratch-buffer caching across frame size changes). Modules using NPP link the needed library (e.g., `CUDA::nppif`) alongside `CUDA::cufft` and add its DLL to `_cuda_runtime_dlls` for Windows packaging.
+- **Error handling:** Return `false` from `processDevice` on a CUDA failure; Core reports `"CUDA processing failed"` for that frame.
+
+<details>
+<summary><strong>Complete 4-file CUDA module example (<code>CudaInvertModule</code>)</strong></summary>
 
 ```cpp
 // internal/cuda/CudaInvertModule.h
@@ -264,32 +290,50 @@ namespace scopeone::core::internal::cuda::detail
 }
 ```
 
-The four files are the whole change.
+</details>
 
-- The kernels are launched through plain functions declared in the module's own kernels header, which has no Qt and no CUDA types, so the module sources compile without nvcc and no shared file changes. `CudaKernelLaunch.h` holds what the kernel files share, such as `synchronizeKernel`.
-- The frames are pitched 2D float images by default. `GpuMemoryLayout::Contiguous` in the constructor gives a contiguous buffer for libraries that need one, such as cuFFT.
-- The output has the size of the input. A method that bins, crops or scales overrides `outputSize` and gets an output image of that size.
-- The output pixel is `value * scale + offset`, clamped to the processing bit depth, with a scale of 1 and an offset of 0 by default. A method with a signed result, such as a difference of Gaussians or a background subtraction, overrides `outputMapping` and returns an offset of half the maximum value, so zero lands in the middle of the range.
-- cuFFT is linked. `CudaFrequencyFilterModule` shows how a module keeps its FFT plans and scratch buffers and recreates them when the frame size changes.
-- NPP comes with the CUDA Toolkit. A module that uses it adds the library it needs, such as `CUDA::nppif` for filters, to `target_link_libraries` beside `CUDA::cufft`, and its DLL to the `_cuda_runtime_dlls` glob for the Windows package. NPP takes the frame's pointer, pitch and size directly.
-- A failing CUDA call returns `false` from `processDevice`, and the module reports "CUDA processing failed" for that frame.
+---
 
 ## Processing Data Flow
 
-`ImageFrame` is the frame model used by preview, processing, recording, gallery and the local API. Processing recipes persist stable module IDs rather than registry positions. Available modules and their parameter descriptors come from the processing registry. Use `processFrameThrough(...)` to stop at one pipeline stage and `processFrameFrom(...)` to continue from a later module after an edited frame is written back. Saved OME-TIFF, OME-Zarr, TIFF and binary recording outputs are read back asynchronously through `ScopeOneCore::requestRecordingSessionFrame(...)`.
+### Frame Graph & Live vs. Offline Processing
 
-Real-time processing can consume all camera streams or one camera selected with `setRealTimeProcessingSource(...)`. `requestImageProcessing(...)` applies an isolated pipeline to one current image. `requestRecordingSessionStackProcessing(...)` applies one stateful isolated runtime to a complete session camera stack, reports progress, supports cancellation and creates a new in-memory Gallery session. These offline paths do not change live module buffers. The Local API can list, open, activate, process, save and close independent image windows backed by retained sessions.
+- `ImageFrame` is the unified frame model across preview, processing, recording, gallery, and the Local API.
+- Raw live frames, processed live frames, static tool/gallery frames, external API frames, and session frame sources all flow through the Core frame graph. UI preview widgets keep only a render cache; callers should use `ScopeOneCore` frame facade methods rather than reading camera managers or preview caches directly.
+- Processing recipes persist stable module IDs (not registry indices). Use `processFrameThrough(...)` to stop after a given module and `processFrameFrom(...)` to resume from a later stage after modifying a frame externally.
+- **Real-time processing** consumes all camera streams or a single camera chosen via `setRealTimeProcessingSource(...)`.
+- **Offline processing** uses isolated runtimes that never mutate live module buffers:
+  - `requestImageProcessing(...)` processes a single image.
+  - `requestRecordingSessionStackProcessing(...)` processes a full session stack with progress/cancellation into a new in-memory Gallery session.
+  - `ScopeOneCore::requestRecordingSessionFrame(...)` asynchronously reads back saved OME-TIFF, OME-Zarr, TIFF, and binary recordings.
+  - The Local API can list, open, activate, process, save, and close independent image windows backed by retained sessions.
 
-Raw live frames, processed live frames, static tool/gallery frames, external API frames and session frame sources are routed through the core frame graph. UI preview widgets keep only a render cache, and callers should use `ScopeOneCore` frame facade methods instead of reading camera managers, recording sessions or preview cache state directly.
+### Experiment Documents & ScopeWriter
 
-`ExperimentPlan` is the single recording and MDA input contract. `ExperimentDocument` adds actual event results, software and device provenance, output files, stable image layers, pixel-to-sensor transforms and markups. Schema version 2 documents include the sample-plane `pixelSizeUm` calibration, are validated strictly, and can be round-tripped with `experimentDocumentToJson(...)`, `saveExperimentDocument(...)` and `loadExperimentDocument(...)`; OME-TIFF is the default disk format. All OME-TIFF, OME-Zarr, plain TIFF and binary frame writing is delegated to the reusable ScopeWriter library. ScopeOne retains acquisition orchestration, experiment documents, output naming and reading.
+- `ExperimentPlan` is the single recording and MDA input contract.
+- `ExperimentDocument` (schema version 2) extends the plan with actual event results, software/device provenance, output files, stable image layers, pixel-to-sensor transforms, markups, and sample-plane `pixelSizeUm` calibration.
+- Documents are validated strictly and round-tripped via `experimentDocumentToJson(...)`, `saveExperimentDocument(...)`, and `loadExperimentDocument(...)`.
+- All OME-TIFF (default), OME-Zarr, plain TIFF, and binary writing is delegated to `ScopeWriter`; ScopeOne owns acquisition orchestration, experiment documents, output naming, and reading.
+
+---
 
 ## Local API Protocol
 
-The control endpoint is `\\.\pipe\ScopeOne.Api.local` on Windows and `<tempdir>/ScopeOne.Api.local` on Unix. Each message starts with a four-byte unsigned little-endian length, followed by up to 64 MiB of UTF-8 JSON.
+The Local API is owned by Core (`LocalApiServer`). The desktop window, Python client, `napari-scopeone`, and `ScopeOneMcpServer` all communicate with Core through it, and `ScopeOne --headless` runs Core and the Local API without a window.
 
-Send `{"type": "capabilities", "requestId": 1}` to discover available operations. Responses echo `requestId` when the request includes it. Successful responses have `ok: true`. Errors return `ok: false` and an `error` message.
+- **Control endpoint:** `\\.\pipe\ScopeOne.Api.local` on Windows; `<tempdir>/ScopeOne.Api.local` on Linux/macOS.
+- **Framing:** 4-byte unsigned little-endian payload length followed by up to 64 MiB of UTF-8 JSON.
+- **Discovery & responses:** Send `{"type": "capabilities", "requestId": 1}` to list supported operations. Responses echo `requestId` when provided, returning `ok: true` on success or `ok: false` with an `error` string on failure.
+- **Events:** Send `subscribe` to receive asynchronous event envelopes (`event`, `time`, `data`) on the same connection; events may arrive between a request and its response.
+- **Shared-memory frames:** Frame requests return metadata over the control channel and write pixels into shared memory ([`SharedFrame.h`](include/scopeone/SharedFrame.h)).
 
-Clients can use `subscribe` to receive events on the same connection. Each event carries `event`, `time`, and `data`. Events can arrive between a request and its response.
+See [`LocalApiServer.cpp`](src/LocalApiServer.cpp) for the server handlers and [`client.py`](python/scopeone/src/scopeone/client.py) for a reference client implementation.
 
-Frame requests return image metadata over the control connection and put the pixels in shared memory. [SharedFrame.h](include/scopeone/SharedFrame.h) defines the buffer layout. [LocalApiServer.cpp](src/LocalApiServer.cpp) contains the request handlers, and the [Python client](python/scopeone/src/scopeone/client.py) shows how to connect and read a frame.
+---
+
+## Related Documentation
+
+- [Main ScopeOne README](../README.md) — Overview, installation, build instructions, and MCP setup
+- [Driver SDK & Writing Drivers](../drivers/README.md) — Building isolated hardware drivers
+- [Python Client (`scopeone`)](python/scopeone/README.md) — Python API, `@module` processing scripts, triggers, and hooks
+- [napari Plugin (`napari-scopeone`)](python/napari-scopeone/README.md) — Live acquisition and recording inside napari
