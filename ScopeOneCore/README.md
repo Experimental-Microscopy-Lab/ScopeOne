@@ -283,3 +283,13 @@ Real-time processing can consume all camera streams or one camera selected with 
 Raw live frames, processed live frames, static tool/gallery frames, external API frames and session frame sources are routed through the core frame graph. UI preview widgets keep only a render cache, and callers should use `ScopeOneCore` frame facade methods instead of reading camera managers, recording sessions or preview cache state directly.
 
 `ExperimentPlan` is the single recording and MDA input contract. `ExperimentDocument` adds actual event results, software and device provenance, output files, stable image layers, pixel-to-sensor transforms and markups. Schema version 2 documents include the sample-plane `pixelSizeUm` calibration, are validated strictly, and can be round-tripped with `experimentDocumentToJson(...)`, `saveExperimentDocument(...)` and `loadExperimentDocument(...)`; OME-TIFF is the default disk format. All OME-TIFF, OME-Zarr, plain TIFF and binary frame writing is delegated to the reusable ScopeWriter library. ScopeOne retains acquisition orchestration, experiment documents, output naming and reading.
+
+## Local API Protocol
+
+The control endpoint is `\\.\pipe\ScopeOne.Api.local` on Windows and `<tempdir>/ScopeOne.Api.local` on Unix. Each message starts with a four-byte unsigned little-endian length, followed by up to 64 MiB of UTF-8 JSON.
+
+Send `{"type": "capabilities", "requestId": 1}` to discover available operations. Responses echo `requestId` when the request includes it. Successful responses have `ok: true`. Errors return `ok: false` and an `error` message.
+
+Clients can use `subscribe` to receive events on the same connection. Each event carries `event`, `time`, and `data`. Events can arrive between a request and its response.
+
+Frame requests return image metadata over the control connection and put the pixels in shared memory. [SharedFrame.h](include/scopeone/SharedFrame.h) defines the buffer layout. [LocalApiServer.cpp](src/LocalApiServer.cpp) contains the request handlers, and the [Python client](python/scopeone/src/scopeone/client.py) shows how to connect and read a frame.

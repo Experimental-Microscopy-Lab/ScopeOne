@@ -27,7 +27,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/Experimental-Microscopy-Lab/ScopeOne"
-Documentation = "https://github.com/Experimental-Microscopy-Lab/ScopeOne/blob/5b5c1fc13d7269cc611a9a560736cdea88333619/ScopeOneCore/python/napari-scopeone/README.md"
+Documentation = "https://github.com/Experimental-Microscopy-Lab/ScopeOne/blob/main/ScopeOneCore/python/napari-scopeone/README.md"
 "Issue Tracker" = "https://github.com/Experimental-Microscopy-Lab/ScopeOne/issues"
 
 [project.entry-points."napari.manifest"]

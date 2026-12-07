@@ -1,19 +1,24 @@
 # napari-scopeone
 
-Acquire with ScopeOne from napari. The dock shows the live image of a camera as a napari layer,
-takes snaps as layers of their own, sets the exposure and the presets, and records time and Z series
-that open as one layer with the axes and the scale of the recording, ready for napari's 3D view and
-for segmentation and tracking plugins.
+Use your ScopeOne camera from napari. View the live image, take snapshots, and open time series or Z stacks as napari layers.
 
+## Install
+
+You need Python 3.11 or later and the [ScopeOne desktop app](https://github.com/Experimental-Microscopy-Lab/ScopeOne/releases) on the same computer. Use the same release version of ScopeOne and the plugin. The command below also installs napari with its Qt interface.
+
+```sh
+python -m pip install "napari[all]" napari-scopeone
 ```
-pip install -e ScopeOneCore/python/scopeone -e ScopeOneCore/python/napari-scopeone
-ScopeOne --headless --config config/ScopeOne_MM_demo.cfg
-napari -w napari-scopeone
-```
 
-The dock connects to the ScopeOne that is running on the same computer, with or without its window.
-In the napari console, `scope` is the `scopeone.ScopeOne` connection of the dock.
+## Take your first image
 
-`examples/brownian_tracking.py` records diffusing particles and tracks them with trackpy, and
-`examples/beads_3d.py` records a Z series with `config/ScopeOne_microscope_demo.cfg` and shows it in
-3D. With a file name as argument, each saves a screenshot of the window instead of staying open.
+1. Start ScopeOne and load your microscope configuration.
+2. Open napari with the ScopeOne panel.
+
+   ```sh
+   napari -w napari-scopeone
+   ```
+
+3. Choose a camera and click **Live**. Click **Snap** to keep a frame as a separate layer.
+
+To record a time series or Z stack, set the time points or Z positions in the **Record** panel and choose a save folder. The plugin saves the recording as OME-TIFF and opens it in napari when it is ready.
