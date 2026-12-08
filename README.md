@@ -36,7 +36,7 @@ Built in close collaboration with optics and biology teams, ScopeOne aims to red
 - **Micro-Manager compatible:** Load existing `.cfg` files and device adapters directly, with process-isolated multi-camera support and a native Driver SDK for custom hardware.
 - **GPU-accelerated online processing:** Apply real-time filtering, background subtraction, FFT, and custom [Python processing modules](ScopeOneCore/python/scopeone/README.md#python-processing-modules) directly to live streams or recorded stacks.
 - **Live deep learning inference (ONNX):** Run pre-trained AI models on live camera streams or recorded images on CPU or NVIDIA GPU.
-- **Python integration:** Control microscopes and stream frames as NumPy arrays via [`scopeone`](ScopeOneCore/python/scopeone/README.md), or acquire straight into 3D/tracking workflows with [`napari-scopeone`](ScopeOneCore/python/napari-scopeone/README.md).
+- **Python integration:** Control microscopes and stream frames as NumPy arrays via [`scopeone`](ScopeOneCore/python/scopeone/README.md)<!-- , or acquire straight into 3D/tracking workflows with [`napari-scopeone`](ScopeOneCore/python/napari-scopeone/README.md) -->.
 - **Headless & AI Agent ready:** Run without a window (`ScopeOne --headless`), automate with Core triggers and acquisition hooks, or connect MCP-compatible AI agents via `ScopeOneMcpServer`.
 
 ### Deep Learning Inference
@@ -79,23 +79,25 @@ Open [`config/MMConfig_demo.cfg`](config/MMConfig_demo.cfg) or [`config/ScopeOne
 
 ScopeOne's C++ core handles the heavy lifting: real-time multi-camera streaming, hardware isolation, GPU/ONNX processing, and high-throughput OME writing. Python and the Local API cover the **last mile**, letting researchers plug in custom experiment logic, analysis modules, and automated workflows without rebuilding a microscopy platform from scratch.
 
-Two official Python packages are available on PyPI (requires **Python 3.11+** and the matching ScopeOne release running on the same machine):
+The official Python package is available on PyPI (requires **Python 3.11+** and the matching ScopeOne release running on the same machine):
 
 - **[`scopeone`](ScopeOneCore/python/scopeone/README.md):** Control cameras, stages, presets, multi-dimensional experiments, triggers, acquisition hooks, and write live `@module` Python processing steps:
   ```bash
   python -m pip install scopeone
   ```
+<!--
 - **[`napari-scopeone`](ScopeOneCore/python/napari-scopeone/README.md):** Live view, snaps, and OME-TIFF time/Z-stack recording directly into physically scaled napari layers:
   ```bash
   python -m pip install "napari[all]" napari-scopeone
   napari -w napari-scopeone
   ```
+-->
 
 ---
 
 ## 🤖 Automation and AI Agents
 
-ScopeOne exposes a language-neutral **Local API** (control socket/pipe + shared-memory frame transfer) shared by the desktop UI, Python client, `napari-scopeone`, and `ScopeOneMcpServer`:
+ScopeOne exposes a language-neutral **Local API** (control socket/pipe + shared-memory frame transfer) shared by the desktop UI, Python client, <!-- `napari-scopeone`, --> and `ScopeOneMcpServer`:
 
 - **Discovery & state:** `capabilities` reports operation groups and safety classifications (hardware/filesystem mutations, destructive, long-running); `state_snapshot` returns structured inventory, preview/processing/experiment state, and active `ScopeOneLimit` ranges under `hardware.limits`.
 - **Events, triggers & hooks:** `subscribe` / `wait_event` eliminate polling; `set_triggers` lets Core react to live processing measurements within the same frame (start recording with optional pre-trigger buffer, apply preset, or stop preview); `set_hooks` lets a client intercept every experiment event (`before_event` / `after_event`) to adjust XY/Z/exposure, skip, or stop.
@@ -301,5 +303,5 @@ ScopeOne has two out-of-process public extension points: **drivers** (loaded fro
 | [ScopeOneCore/README.md](ScopeOneCore/README.md) | C++ architecture, namespaces, CUDA/processing modules, and Local API wire protocol |
 | [drivers/README.md](drivers/README.md) | Writing isolated C++ / Serial hardware drivers and `ScopeOneLimit` configuration |
 | [ScopeOneCore/python/scopeone/README.md](ScopeOneCore/python/scopeone/README.md) | Python client API, `@module` processing scripts, triggers, hooks, and examples |
-| [ScopeOneCore/python/napari-scopeone/README.md](ScopeOneCore/python/napari-scopeone/README.md) | Live acquisition, snaps, and time/Z-stack recording inside napari |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution workflow and coding guidelines |
+<!-- | [ScopeOneCore/python/napari-scopeone/README.md](ScopeOneCore/python/napari-scopeone/README.md) | Live acquisition, snaps, and time/Z-stack recording inside napari | -->
