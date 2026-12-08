@@ -1,172 +1,61 @@
-# Drivers
+# ScopeOne Drivers
 
-A driver makes a device usable in ScopeOne. It is a C++ library written against
-`scopeone::DriverSDK`, or a JSON description file that the Serial driver runs. ScopeOne runs each
-device in a `ScopeOne_DriverHost` process of its own, so a crash in a driver or in a vendor library
-does not take ScopeOne down.
+A ScopeOne driver exposes hardware to ScopeOne through the `scopeone::DriverSDK` C++ interface (or, for simple serial instruments, a JSON profile run by the bundled Serial driver).
 
-| Driver | Folder | Device |
-|---|---|---|
-| Example Camera | `ExampleCamera` | a camera that renders test patterns, the template for camera drivers; its device Example Microscope is a hub of the camera, a focus drive, so Z series show the depth of the 3D Beads scene, and a light with a State and a Power that lights the field |
-| Example PMT | `ExamplePmt` | a simulated PMT, the template for signal sources |
-| NI-DAQmx | `NIDaqmx` | National Instruments DAQ devices, through the NI-DAQmx runtime, with each analog input also a signal source for the Signal Monitor; the inputs of one device run in one task on one sample clock |
-| Serial Devices | `Serial` | devices described by JSON files in `profiles`, such as the Cobolt 05-01 lasers; each description file is a driver of its own |
+ScopeOne runs each device in its own isolated `ScopeOne_DriverHost` process so a crash in a driver or vendor SDK never takes down the main application. Micro-Manager remains a separate provider whose device adapters are loaded directly from `.cfg` files and are not ScopeOne drivers.
 
-Micro-Manager is the second provider. Its device adapters are loaded from the `.cfg` file, and they
-are not ScopeOne drivers.
+**Contents:** [Bundled Drivers](#bundled-drivers) · [Device Model](#device-model) · [Writing a C++ Driver](#writing-a-c-driver) · [Declaring Devices in the Configuration](#declaring-devices-in-the-configuration) · [Installing a Driver](#installing-a-driver) · [Serial JSON Profiles](#serial-json-profiles)
 
-## Device model
+---
 
-`createDevice` returns a `Device`. It holds the properties of the device and implements the
-capability interfaces that fit it:
+## Bundled Drivers
 
-| Interface | Device |
-|---|---|
-| `Camera` | frames, exposure, binning, gain, ROI and events |
-| `XYStage` | XY position |
-| `ZStage` | Z position, with optional sequences |
-| `Shutter` | open and close |
-| `StateDevice` | positions with labels, such as a filter wheel |
-| `Autofocus` | a run of the autofocus |
-| `SignalSource` | chunks of samples or photon events with the scan markers |
-| `Daq` | timed tasks of a DAQ session and the inputs they read |
+| Driver | Folder | Purpose & Reference Template |
+| --- | --- | --- |
+| **Example Camera** | [`ExampleCamera/`](ExampleCamera/) | Simulated camera rendering test patterns (template for `Camera` drivers). Also provides `Example Microscope`, a `Hub` combining a camera, a Z focus drive for 3D Beads, and a light device (`State` + `Power`). |
+| **Example PMT** | [`ExamplePmt/`](ExamplePmt/) | Simulated PMT (template for `SignalSource` drivers). |
+| **NI-DAQmx** | [`NIDaqmx/`](NIDaqmx/) | National Instruments DAQ devices via the NI-DAQmx runtime. Exposes timed DAQ tasks (`Daq`) and analog inputs as `SignalSource` channels sharing one sample clock. |
+| **Serial Devices** | [`Serial/`](Serial/) | Generic driver that runs ASCII serial instruments described by JSON files in [`Serial/profiles/`](Serial/profiles/) (e.g., Cobolt 05-01 lasers). |
 
-A device that also implements `Hub` lists its peripherals in `peripherals()`, which `devices()`
-returns, and every call names one of them by `deviceId`. A device without peripherals is one device
-under its label, a camera, XY stage, Z stage, shutter, state device or autofocus after the interface
-it implements, and its calls and frames leave `deviceId` empty. A single camera such as
-`ExampleCamera` implements `Camera` alone, and `Hub` is for a device that holds several, such as a
-DAQ board.
+---
 
-A camera reports its binning factor with `getBinning` and its gain with `getGain`, which returns
-false for a camera without gain. As in Micro-Manager, the binning is set through a property named
-`Binning`, the ROI is in binned pixels, and ScopeOne scales the calibrated pixel size by the binning.
+## Device Model
 
-The SDK interfaces are in `ScopeOneCore/sdk/include/scopeone`, and `DriverSDK.h` includes all of
-them. Driver API version 5 is `ScopeOneDriverApiVersion` in `scopeone/DriverManifest.h`.
+A driver's `createDevice()` returns a `Device` that owns its properties and implements whichever capability interfaces match the hardware:
 
-## Declaring devices in the configuration
+| Interface | Capability |
+| --- | --- |
+| `Camera` | Frame acquisition, exposure, binning, gain, ROI, and events |
+| `XYStage` | XY stage positioning |
+| `ZStage` | Z focus positioning, with optional hardware sequences |
+| `Shutter` | Open and close control |
+| `StateDevice` | Discrete labeled positions (e.g., filter wheels) |
+| `Autofocus` | Autofocus execution |
+| `SignalSource` | Sample chunks or photon events with scan markers |
+| `Daq` | Timed DAQ session tasks and input channels |
+| `Hub` | Multi-device container listing peripherals via `peripherals()` |
 
-The configuration file declares the ScopeOne devices with lines that Micro-Manager skips, so the
-same file still opens in Micro-Manager. Each `ScopeOneDevice` line starts one device.
+### Single Devices vs. Hubs
 
-```text
-ScopeOneDevice,<label>,<driver id>,<device name>
-ScopeOneProperty,<label>,<property>,<value>
-ScopeOneConfigGroup,<group>,<preset>,<label>,<property>,<value>
-ScopeOneLightSource,<name>,<label>,Enable,<property>,<on value>,<off value>
-ScopeOneLightSource,<name>,<label>,Power,<property>
-ScopeOneLightSource,<name>,<label>,Reading,<property>
-ScopeOneLimit,<label>,<property>,<min>,<max>
-```
+- **Single device:** A standalone device (such as `ExampleCamera`) implements its capability interface directly and leaves `deviceId` empty in calls and frames.
+- **Hub device:** A multi-peripheral device (such as a DAQ board or `Example Microscope`) implements `Hub`, lists its sub-devices in `peripherals()`, and dispatches calls by `deviceId`.
 
-The label is the device id in ScopeOne, and the driver id is the `id` of its manifest or the name of
-its description file. The device name is one of the driver's `deviceNames()`, or an entry of `devices` in a
-description file. A driver that reports several devices gives them the labels
-`<label>.1`, `<label>.2` and so on. The properties with a `ScopeOneProperty` line are applied to the device with
-that label when it starts. The pre-init properties are passed to `createDevice`, and the others are
-set after the device is created. A `ScopeOneConfigGroup` line adds a preset to a config group, and it
-merges with the Micro-Manager preset of the same group and preset name.
+### Camera Conventions
 
-```text
-ScopeOneDevice,Laser 488,cobolt-05-01,Laser
-ScopeOneProperty,Laser 488,Port,COM3
-ScopeOneProperty,Laser 488,BaudRate,115200
-ScopeOneConfigGroup,Laser,Off,Laser 488,Laser,Off
-ScopeOneConfigGroup,Laser,On,Laser 488,Laser,On
-ScopeOneDevice,Example Camera,example.camera,Example Camera
-ScopeOneConfigGroup,Channel,FITC,Example Camera,Pattern,Gradient
-```
+- Cameras report binning via `getBinning()` and gain via `getGain()` (returning `false` if unsupported).
+- Following Micro-Manager conventions, binning is set through a property named `Binning`, ROIs are expressed in binned pixels, and ScopeOne scales calibrated pixel size by the binning factor.
 
-The `ScopeOneLightSource` lines declare a channel of the Light Sources group in the Control dock, one
-row per name in the order of the file. The label may be a ScopeOne device or a Micro-Manager device, so a
-laser adapter of Micro-Manager works the same way, and each role can name a different device. `Power` is
-required. `Enable` gives the switch with the values for on and off, and `Reading` gives the measured
-power that is read once per second. The unit shown after the values is the one at the end of the property
-name, as in `Power Setpoint [mW]`. A channel whose device is not loaded is not shown.
+All SDK headers live in [`ScopeOneCore/sdk/include/scopeone/`](../ScopeOneCore/sdk/include/scopeone/) and are aggregated by `DriverSDK.h`. The current driver API version (`ScopeOneDriverApiVersion` in `scopeone/DriverManifest.h`) is **5**.
 
-```text
-ScopeOneLightSource,561,Laser 488,Enable,Laser,On,Off
-ScopeOneLightSource,561,Laser 488,Power,Power Setpoint [mW]
-ScopeOneLightSource,561,Laser 488,Reading,Power Reading [W]
-```
+---
 
-A `ScopeOneLimit` line sets the range that Core keeps a device property in. The label may be a
-ScopeOne device or a Micro-Manager device. The axes of a stage are the properties `X` and `Y` of an XY
-stage and `Z` of a Z stage, in µm, and the exposure of a camera is `Exposure`, in ms. ScopeOne shows
-the `Position` property of a Micro-Manager Z stage as `Z`, also in presets and limits. Any other
-numeric property goes by its name. Core refuses a command that would leave the range, whoever sends
-it: a property set, an exposure, an absolute or relative stage move, a Z sequence, a preset, an
-experiment and a stage mosaic. An experiment or mosaic that would leave a range is refused before it
-starts. The value is never clamped; the command fails with an error such as
-`Z 3000 µm is above the limit 2500 µm of ZStage`.
+## Writing a C++ Driver
 
-```text
-ScopeOneLimit,ZStage,Z,0,2500
-ScopeOneLimit,XYStage,X,-20000,20000
-ScopeOneLimit,XYStage,Y,-20000,20000
-ScopeOneLimit,Camera,Exposure,0.1,2000
-ScopeOneLimit,Laser 488,Power Setpoint [mW],0,30
-```
+A C++ driver is a standalone Qt plugin shared library that links only `scopeone::DriverSDK` and `Qt6::Core`. Because `ScopeOne_DriverHost` does not link `ScopeOneCore`, drivers cannot include or call Core internals (enforced at build time).
 
-Only the devices in the file are loaded. `config/ScopeOne_MM_demo.cfg` has Micro-Manager and ScopeOne devices in one file, and `config/ScopeOne_demo.cfg` has ScopeOne devices only.
+### 1. Define the Manifest (`driver.json`)
 
-In ScopeOne, Tools > Hardware Configuration opens the configuration editor. The Devices page adds
-and removes ScopeOne devices and sets their pre-init properties; Micro-Manager devices are shown
-there but are edited with Micro-Manager. Roles sets the Core roles of Micro-Manager, the Camera,
-Shutter, Focus, XYStage and AutoFocus devices and AutoShutter, and assigns each light source its
-Power and optional Enable and Reading properties, whose lists show the current values. Limits edits
-the `ScopeOneLimit` lines. Apply shows the changes and writes them. A change of the devices reloads
-the configuration, while roles, light sources and limits take effect without restarting a device. The same editor can create a new
-configuration. The edit button on the Light Sources panel opens Roles.
-
-The preset editor in the Control dock creates and edits groups and presets. A group selects device
-properties; a new preset starts with their current values. Changes are saved to the current
-configuration and take effect immediately for both Micro-Manager and ScopeOne devices.
-
-## Writing a C++ driver
-
-A driver has one entry class, a `Driver`. ScopeOne_DriverHost loads the library, gets that object
-from Qt's plugin loader and calls `createDevice` with one of its `deviceNames()`. A driver that
-lists no names checks the name in `createDevice` itself.
-
-Override `preInitProperties(deviceName, values)` to list the names, default values and allowed
-values of properties needed before a device starts. `values` holds the pre-init values already
-known. The configuration editor obtains these through `ScopeOne_DriverHost --describe`. The Serial
-driver lists available ports, and the baud rate and answer timeout of the description file it gets
-in `values`.
-
-The `scopeone::DriverSDK` target gives a driver the SDK headers and the small SDK library, and
-nothing else of Core, so a driver that includes or calls any other part of Core fails to build.
-The host does not link ScopeOneCore, so a driver process holds only the host, the SDK library, Qt
-Core and Network, and the driver.
-
-Build and install ScopeOneCore first (`scripts/build.sh` or `scripts\build.ps1`). A driver
-is then a separate CMake project:
-
-```cmake
-cmake_minimum_required(VERSION 3.23)
-project(MyCamera LANGUAGES CXX)
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_AUTOMOC ON)
-
-find_package(Qt6 REQUIRED COMPONENTS Core)
-find_package(ScopeOneCore CONFIG REQUIRED)
-
-add_library(MyCamera MODULE MyCamera.cpp driver.json)
-target_link_libraries(MyCamera PRIVATE scopeone::DriverSDK Qt6::Core)
-scopeone_add_driver(MyCamera)
-```
-
-Point `CMAKE_PREFIX_PATH` at `ScopeOneCore/install` and at the same Qt that ScopeOne uses,
-`vcpkg_installed/<triplet>` or the Qt passed to the build scripts with `--qt`.
-
-The drivers in this folder are built the same way, as a project of their own that finds only Qt
-Core and the installed ScopeOneCore. The build scripts build it into `drivers/build` and install
-the drivers into `ScopeOneCore/install/bin/drivers`, from where the GUI build copies them
-(`scripts\build.ps1 --target drivers` builds only them).
-
-`driver.json` sits beside `CMakeLists.txt`:
+Place `driver.json` beside `CMakeLists.txt`:
 
 ```json
 {
@@ -178,8 +67,11 @@ the drivers into `ScopeOneCore/install/bin/drivers`, from where the GUI build co
 }
 ```
 
-`scopeOneApi` is the driver API version. `scopeone_add_driver` writes `scopeone_driver.json` from
-this file with the Core version added, and the entry class names that file:
+`scopeone_add_driver()` generates `scopeone_driver.json` from this file with the Core version embedded.
+
+### 2. Implement the `Driver` Entry Class
+
+`ScopeOne_DriverHost` loads the plugin via Qt's plugin loader and invokes `createDevice()` with one of `deviceNames()` (a driver returning an empty list validates the name inside `createDevice()`).
 
 ```cpp
 class MyCameraDriver final : public QObject, public scopeone::core::Driver
@@ -197,16 +89,121 @@ public:
 };
 ```
 
-The driver library is loaded by `ScopeOne_DriverHost`, which links the same SDK and Qt as
-ScopeOne, so a driver is built with the same compiler, Qt and Core release (`MAJOR.MINOR` of
-`VERSION`). ScopeOne refuses a driver built against another release and names the release it
-needs.
+- **Pre-init properties:** Override `preInitProperties(deviceName, values)` to declare properties needed before device creation (name, default, allowed values). The GUI configuration editor queries these via `ScopeOne_DriverHost --describe` without starting hardware.
+- **Reference implementations:** Start from [`ExampleCamera/ExampleCameraDriver.cpp`](ExampleCamera/ExampleCameraDriver.cpp) for cameras/hubs, [`ExamplePmt/ExamplePmtDriver.cpp`](ExamplePmt/ExamplePmtDriver.cpp) for signal sources, or [`NIDaqmx/NIDaqmxDriver.cpp`](NIDaqmx/NIDaqmxDriver.cpp) for DAQ hardware.
 
-## Serial description files
+### 3. Configure CMake and Build
 
-The Serial driver runs a device from a JSON file, so a serial device needs no C++. The file is
-itself a driver, whose id is the file name without the extension, `cobolt-05-01` here. A file in the
-`profiles` folder of the driver is installed beside the libraries. The Cobolt 05-01 laser:
+Build and install `ScopeOneCore` first (`./scripts/build.sh` or `.\scripts\build.ps1`), then build your driver as a separate CMake project:
+
+```cmake
+cmake_minimum_required(VERSION 3.23)
+project(MyCamera LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_AUTOMOC ON)
+
+find_package(Qt6 REQUIRED COMPONENTS Core)
+find_package(ScopeOneCore CONFIG REQUIRED)
+
+add_library(MyCamera MODULE MyCamera.cpp driver.json)
+target_link_libraries(MyCamera PRIVATE scopeone::DriverSDK Qt6::Core)
+scopeone_add_driver(MyCamera)
+```
+
+- Point `CMAKE_PREFIX_PATH` at `ScopeOneCore/install` and the exact Qt installation used by ScopeOne (`vcpkg_installed/<triplet>` or the `--qt` directory).
+- Drivers in this folder build into `drivers/build` and install into `ScopeOneCore/install/bin/drivers` (`.\scripts\build.ps1 --target drivers` builds only drivers).
+- **ABI compatibility:** Build with the same compiler, Qt version, and Core `MAJOR.MINOR` release (from [`VERSION`](../VERSION)). ScopeOne rejects mismatched drivers and reports the required release.
+
+---
+
+## Declaring Devices in the Configuration
+
+ScopeOne devices are declared in standard `.cfg` files using directive lines that Micro-Manager ignores, so the same file remains openable in Micro-Manager:
+
+```text
+ScopeOneDevice,<label>,<driver id>,<device name>
+ScopeOneProperty,<label>,<property>,<value>
+ScopeOneConfigGroup,<group>,<preset>,<label>,<property>,<value>
+ScopeOneLightSource,<name>,<label>,Enable,<property>,<on value>,<off value>
+ScopeOneLightSource,<name>,<label>,Power,<property>
+ScopeOneLightSource,<name>,<label>,Reading,<property>
+ScopeOneLimit,<label>,<property>,<min>,<max>
+```
+
+- `<label>` is the unique device ID in ScopeOne (multi-device drivers register `<label>.1`, `<label>.2`, etc.).
+- `<driver id>` matches `id` in `driver.json` (or the stem of a Serial JSON file), and `<device name>` is one of `deviceNames()`.
+- `ScopeOneProperty` lines supply pre-init properties to `createDevice()` and apply post-init properties after startup.
+- `ScopeOneConfigGroup` adds a preset entry and merges with Micro-Manager presets of the same group and name.
+
+```text
+ScopeOneDevice,Example Camera,example.camera,Example Camera
+ScopeOneConfigGroup,Channel,FITC,Example Camera,Pattern,Gradient
+ScopeOneDevice,Laser 488,cobolt-05-01,Laser
+ScopeOneProperty,Laser 488,Port,COM3
+ScopeOneProperty,Laser 488,BaudRate,115200
+ScopeOneConfigGroup,Laser,Off,Laser 488,Laser,Off
+ScopeOneConfigGroup,Laser,On,Laser 488,Laser,On
+```
+
+See [`config/ScopeOne_MM_demo.cfg`](../config/ScopeOne_MM_demo.cfg) (mixed Micro-Manager + ScopeOne) and [`config/ScopeOne_demo.cfg`](../config/ScopeOne_demo.cfg) (ScopeOne only) for complete examples.
+
+### Light Sources (`ScopeOneLightSource`)
+
+Declares rows in the **Light Sources** panel of the Control dock (works with both ScopeOne and Micro-Manager devices; each role may reference a different device):
+
+- `Power` is required.
+- `Enable` is optional and defines on/off values; `Reading` is optional and polled once per second.
+- Units at the end of the property name (e.g., `Power Setpoint [mW]`) are displayed automatically. Unloaded channels are hidden.
+
+```text
+ScopeOneLightSource,561,Laser 488,Enable,Laser,On,Off
+ScopeOneLightSource,561,Laser 488,Power,Power Setpoint [mW]
+ScopeOneLightSource,561,Laser 488,Reading,Power Reading [W]
+```
+
+### Hardware Safety Limits (`ScopeOneLimit`)
+
+Restricts any numeric property (on ScopeOne or Micro-Manager devices) to `[min, max]`. Stage axes use `X`, `Y`, and `Z` (in µm; Micro-Manager Z-stage `Position` is mapped to `Z`), and camera exposure uses `Exposure` (in ms).
+
+Core enforces limits across the GUI, Local API, MCP, presets, experiments, and stage mosaics. Out-of-range values are never clamped; commands fail with an explicit error (and experiments/mosaics are rejected before starting):
+
+```text
+ScopeOneLimit,ZStage,Z,0,2500
+ScopeOneLimit,XYStage,X,-20000,20000
+ScopeOneLimit,XYStage,Y,-20000,20000
+ScopeOneLimit,Camera,Exposure,0.1,2000
+ScopeOneLimit,Laser 488,Power Setpoint [mW],0,30
+```
+
+### Editing in the GUI
+
+- **Tools → Hardware Configuration:** Add/remove ScopeOne devices and pre-init properties (**Devices**), configure Core roles and light sources (**Roles**), and edit `ScopeOneLimit` ranges (**Limits**). Device changes reload the configuration; role, light source, and limit changes take effect without restarting devices.
+- **Preset Editor (Control dock):** Creates and edits config groups and presets for both Micro-Manager and ScopeOne devices, saving immediately to the active `.cfg` file.
+
+---
+
+## Installing a Driver
+
+Open **Tools → Drivers** to view discovered drivers, status, location, and library versions:
+
+- **Install Driver…** copies a driver library folder into the user application data `drivers/` directory.
+- **Install Device Description…** copies a single Serial JSON profile into the same directory.
+- ScopeOne also loads drivers and profiles from `drivers/` next to the ScopeOne executable.
+
+Drivers are scanned when a configuration is loaded, so newly installed drivers become available on the next configuration load without restarting ScopeOne.
+
+---
+
+## Serial JSON Profiles
+
+For simple ASCII serial instruments (lasers, shutters, controllers), the bundled [`Serial/`](Serial/) driver can run a device directly from a JSON description file under [`Serial/profiles/`](Serial/profiles/) with no C++ code required.
+
+- The filename stem becomes the `<driver id>` (e.g., `cobolt-05-01.json` → `cobolt-05-01`).
+- Pre-init properties are `Port`, `BaudRate`, and `AnswerTimeout` (matching Micro-Manager serial adapters), plus `Description File` (set automatically by ScopeOne).
+- On open, every property with a `get` query is read once; properties that return an error are omitted so one profile can cover multiple firmware revisions.
+
+<details>
+<summary><strong>Serial JSON schema and Cobolt 05-01 example</strong></summary>
 
 ```json
 {
@@ -236,58 +233,30 @@ itself a driver, whose id is the file name without the extension, `cobolt-05-01`
 }
 ```
 
-The driver id is the file name and the device name is an entry of `devices`:
+#### Top-Level Fields
 
-```text
-ScopeOneDevice,Laser 488,cobolt-05-01,Laser
-ScopeOneProperty,Laser 488,Port,COM3
-```
+| Field | Description |
+| --- | --- |
+| `name` | Display name shown in **Tools → Drivers** |
+| `devices` | Device names selectable in `ScopeOneDevice` |
+| `serial` | `BaudRate`, `parity` (`none`, `even`, `odd`), `stopBits` (`1`, `2`), `flowControl` (`none`, `hardware`, `software`) |
+| `terminator` | `write` appended to outgoing commands; `read` terminates each reply line |
+| `setReply` | Expected reply line for `set` commands |
+| `error` | Regex matching device error lines |
+| `ack` | Optional second acknowledgement line after a command |
+| `AnswerTimeout` | Reply line timeout in ms (default `500`) |
+| `properties` | Map of property names to descriptors |
+| `shutter` | Optional `{property, open, closed}` mapping that exposes the `Shutter` interface |
 
-The top level of the file has these fields.
+#### Property Fields
 
-| Field | Value |
-|---|---|
-| `name` | the name shown in Tools > Drivers |
-| `devices` | the device names of the file; a `ScopeOneDevice` line picks one of them |
-| `serial` | `BaudRate`, `parity` (`none`, `even` or `odd`), `stopBits` (1 or 2) and `flowControl` (`none`, `hardware` or `software`) |
-| `terminator` | `write` is appended to every command, and `read` ends every line of a reply |
-| `setReply` | the line the device answers to a set command |
-| `error` | a regular expression; a reply or ack line that matches it is reported as the device's error |
-| `ack` | optional; a second line that the device sends after a command, which must equal this text |
-| `AnswerTimeout` | the time in ms to wait for each line of a reply, 500 by default |
-| `properties` | the properties of the device, by name |
-| `shutter` | optional; `property`, `open` and `closed` name the property that moves the shutter and its two values, and the device then has the `Shutter` interface |
+| Field | Description |
+| --- | --- |
+| `type` | `float`, `int`, `enum`, `string`, or `action` (single value `Run`) |
+| `get` | Query command (omit for write-only cached properties) |
+| `set` | Write command using `{value}` placeholder (omit for read-only properties) |
+| `parse` | Optional regex applied to `get` reply (first capture group is used) |
+| `values` | For `enum`: map of UI labels to protocol tokens |
+| `min`, `max` | For `float`/`int`: numeric bounds (`max` may be `{"get": "..."}` queried on open) |
 
-Each command is sent with the write terminator, and the first line that is not its echo is the
-reply. A reply that matches `error` fails the command, and the set commands must answer
-`setReply`.
-
-Every property has these fields.
-
-| Field | Value |
-|---|---|
-| `type` | `float`, `int`, `enum`, `string` or `action` |
-| `get` | the query that reads the value; a property without it is written only and keeps its last value |
-| `set` | the command that sets the value, with `{value}` in place of the value; a property without it is read-only |
-| `parse` | optional; a regular expression applied to the reply of `get`, whose first group is the value |
-| `values` | for `enum`, the names shown in ScopeOne mapped to the tokens the device uses |
-| `min`, `max` | for `float` and `int`, the limits of a set value; `max` can be `{"get": "..."}`, a query that the device answers once when the device opens |
-
-An `enum` value goes out as its token, so `Laser` set to `On` sends `l1`. A `float` value is sent
-without exponent and trailing zeros, and an `int` is rounded to a whole number. An `action` property
-has the one value `Run`, which sends its `set` command. The pre-init properties of a serial device are
-`Port`, `BaudRate` and `AnswerTimeout`, with the same names as the MM serial device adapters, and
-`Description File`, which ScopeOne sets to the path of the file.
-
-When the device opens, every property with a `get` is read once. A property whose query the device
-answers with an error is left out, so one file covers firmware versions that lack some commands.
-
-## Installing a driver
-
-**Tools > Drivers** lists the drivers that ScopeOne finds, with their status and location, and the
-version of the driver libraries. **Install Driver...** copies the files of a folder that holds one driver library,
-and **Install Device Description...** copies one serial description file. Both go into the drivers
-folder of the user's application data directory. A driver is also found when its library, or its
-description file, is in `drivers/` beside the ScopeOne executable. Drivers are read when a
-configuration is loaded, so a driver installed while ScopeOne runs is used by the next configuration
-that declares it.
+</details>
