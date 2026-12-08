@@ -3922,14 +3922,6 @@ namespace scopeone::core
         {
             name = plan.positionLabels.at(static_cast<size_t>(positionIndex)).trimmed();
         }
-        // The name becomes a directory name of the output
-        for (QChar& character : name)
-        {
-            if (QStringLiteral("/\\:*?\"<>|").contains(character) || character.unicode() < 0x20)
-            {
-                character = QLatin1Char('_');
-            }
-        }
         return name.isEmpty() ? QStringLiteral("Position %1").arg(positionIndex + 1) : name;
     }
 

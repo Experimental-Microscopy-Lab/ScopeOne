@@ -140,6 +140,19 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSIONS }}
 
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # "latest" on the OME download server can point to a release candidate without artifacts
+      - name: Download Bio-Formats
+        shell: bash
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/bioformats_package.jar" https://downloads.openmicroscopy.org/bio-formats/8.5.0/artifacts/bioformats_package.jar
+          echo "BIOFORMATS_JAR=$RUNNER_TEMP/bioformats_package.jar" >> "$GITHUB_ENV"
+
       # Starts a headless ScopeOne with the Micro-Manager demo camera and the Example Microscope and
       # drives it through the Local API
       - name: Test the Local API
@@ -153,17 +166,23 @@ jobs:
           fi
 
           cat > "$RUNNER_TEMP/test_scopeone_api.py" <<'PY'
+          import datetime
           import os
           import signal
           import subprocess
+          import sys
           import time
           from pathlib import Path
 
           import numpy as np
+          import ome_types
           import pytest
           import tifffile
+          import zarr
 
           REPOSITORY = Path(os.environ["GITHUB_WORKSPACE"])
+          sys.path.insert(0, str(REPOSITORY / "ScopeOneCore" / "external" / "ScopeWriter" / "tests"))
+          import validate_outputs  # noqa: E402
           MICROSCOPE_CAMERA = "Example Microscope.1"
           MICROSCOPE_FOCUS = "Example Microscope.2"
           CAMERAS = ["Camera", MICROSCOPE_CAMERA]
@@ -292,16 +311,11 @@ jobs:
                       scope.stop_preview(camera)
 
 
-          @pytest.mark.parametrize("camera_ids", CAMERA_GROUPS)
-          def test_experiment_writes_ome_tiff(scope, camera_ids, tmp_path):
-              rois = {camera: full_roi(scope, camera) for camera in camera_ids}
-              document = scope.experiment_document()
-              document["plan"].update(cameraIds=list(camera_ids), framesPerBurst=3, zPositions=[], streamToDisk=True,
-                                      saveDir=str(tmp_path), baseName="series", format="OmeTiff")
+          def run_experiment(scope, document, timeout_s=60.0):
               scope.subscribe(["experiment_state"])
               try:
                   session = scope.start_experiment(document)
-                  deadline = time.monotonic() + 60
+                  deadline = time.monotonic() + timeout_s
                   while True:
                       remaining = deadline - time.monotonic()
                       assert remaining > 0, "experiment did not finish"
@@ -312,8 +326,17 @@ jobs:
                           break
               finally:
                   scope.unsubscribe(["experiment_state"])
-
               assert state["state"] == "Completed", state.get("error")
+              return session, state
+
+
+          @pytest.mark.parametrize("camera_ids", CAMERA_GROUPS)
+          def test_experiment_writes_ome_tiff(scope, camera_ids, tmp_path):
+              rois = {camera: full_roi(scope, camera) for camera in camera_ids}
+              document = scope.experiment_document()
+              document["plan"].update(cameraIds=list(camera_ids), framesPerBurst=3, zPositions=[], streamToDisk=True,
+                                      saveDir=str(tmp_path), baseName="series", format="OmeTiff")
+              session, state = run_experiment(scope, document)
               files = session.document()["output"]["files"]
               assert set(files) == set(camera_ids)
               assert len(state["paths"]) == len(camera_ids)
@@ -323,6 +346,87 @@ jobs:
                       assert tif.is_ome
                       assert tif.series[0].axes == "TYX"
                       assert tif.series[0].shape == (3, height, width)
+
+
+          # The OME files of a recording must pass the OME-TIFF and OME-NGFF checks of ScopeWriter, open in
+          # Bio-Formats as Fiji and OMERO open them, and describe what ScopeOne did: every plane carries the
+          # stage position, focus, exposure and time of the event that took it.
+          @pytest.mark.parametrize("format_name", ["OmeTiff", "OmeZarr"])
+          def test_recording_is_valid_ome(scope, format_name, tmp_path):
+              camera = "Camera"
+              _, _, width, height = full_roi(scope, camera)
+              pixel_size = scope.set_camera_pixel_size(camera, 0.25)
+              # The second position takes the default name "Position 2", which is no valid Zarr node name
+              positions = [{"x": 100.0, "y": 200.0, "label": "Well A1"}, {"x": -50.0, "y": 30.0}]
+              names = ["Well A1", "Position 2"]
+              channels = [{"preset": "DAPI", "exposureMs": 10.0, "zOffsetUm": 0.0, "zStack": True, "skipFrames": 0},
+                          {"preset": "FITC", "exposureMs": 20.0, "zOffsetUm": 0.0, "zStack": True, "skipFrames": 0}]
+              document = scope.experiment_document()
+              document["plan"].update(cameraIds=[camera], framesPerBurst=2, zPositions=[-1.0, 0.0, 1.0],
+                                      positions=positions, channelGroup="Channel", channels=channels,
+                                      order=["Time", "XY", "Channel", "Z"], streamToDisk=True,
+                                      enableCompression=True, saveDir=str(tmp_path), baseName="mda",
+                                      format=format_name, comment="OME check")
+              try:
+                  session, _ = run_experiment(scope, document)
+              finally:
+                  scope.set_camera_pixel_size(camera, 0.0)
+              record = session.document()
+              path = Path(record["output"]["files"][camera]["rawPath"])
+
+              validate_outputs.failures.clear()
+              if format_name == "OmeTiff":
+                  files = sorted(path.glob("*.ome.tiff"))
+                  assert len(files) == len(positions)
+                  for file in files:
+                      validate_outputs.validate_ome_tiff(file)
+                  with tifffile.TiffFile(files[0]) as tif:
+                      ome = ome_types.from_xml(tif.ome_metadata)
+                      stacks = [validate_outputs.tczyx(series.asarray(), series.axes) for series in tif.series]
+              else:
+                  validate_outputs.validate_ome_zarr(path)
+                  ome = ome_types.from_xml((path / "OME" / "METADATA.ome.xml").read_text(encoding="utf-8"))
+                  stacks = [zarr.open_group(path / str(index), mode="r")["0"][...] for index in range(len(positions))]
+              validate_outputs.check_bioformats(tmp_path, Path(os.environ["BIOFORMATS_JAR"]))
+              assert validate_outputs.failures == []
+
+              assert ome.creator == "ScopeOne"
+              assert len(ome.images) == len(positions)
+              for image, position, name in zip(ome.images, positions, names):
+                  pixels = image.pixels
+                  assert image.description == "OME check"
+                  assert (image.stage_label.name, image.stage_label.x, image.stage_label.y) == \
+                      (name, position["x"], position["y"])
+                  assert (pixels.size_x, pixels.size_y, pixels.size_z, pixels.size_c, pixels.size_t) == \
+                      (width, height, 3, len(channels), 2)
+                  assert pixels.physical_size_x == pytest.approx(pixel_size)
+                  assert pixels.physical_size_y == pytest.approx(pixel_size)
+                  assert pixels.physical_size_z == pytest.approx(1.0)
+                  assert [channel.name for channel in pixels.channels] == [channel["preset"] for channel in channels]
+                  assert len(pixels.planes) == 3 * len(channels) * 2
+
+              start = ome.images[0].acquisition_date
+              assert all(image.acquisition_date == start for image in ome.images)
+              events = record["events"]
+              assert len(events) == len(positions) * 2 * len(channels) * 3
+              planes = {(index, plane.the_t, plane.the_c, plane.the_z): plane
+                        for index, image in enumerate(ome.images) for plane in image.pixels.planes}
+              for number, entry in enumerate(events):
+                  event = entry["event"]
+                  # The frame ScopeOne reads back is the plane an independent reader finds at that place
+                  stored = session.frame(camera, number).image
+                  assert np.array_equal(stored, stacks[event["positionIndex"]][
+                      event["timeIndex"], event["channelIndex"], event["zIndex"]])
+                  plane = planes.pop((event["positionIndex"], event["timeIndex"], event["channelIndex"],
+                                      event["zIndex"]))
+                  assert plane.exposure_time == pytest.approx(channels[event["channelIndex"]]["exposureMs"])
+                  assert plane.exposure_time == pytest.approx(event["exposureMs"])
+                  assert (plane.position_x, plane.position_y, plane.position_z) == \
+                      (pytest.approx(event["x"]), pytest.approx(event["y"]), pytest.approx(event["z"]))
+                  taken = datetime.datetime.fromtimestamp(int(entry["frames"][camera]["timestampNs"]) / 1e9,
+                                                          datetime.timezone.utc)
+                  assert plane.delta_t == pytest.approx((taken - start).total_seconds() * 1e3, abs=1.0)
+              assert planes == {}
 
 
           # A scene with fine detail on each camera, which a blur visibly removes
@@ -444,7 +548,7 @@ jobs:
           while IFS= read -r version; do
             python="python$version"
             echo "::group::Python $version"
-            if ! "$python" -m pip install numpy tifffile pytest ||
+            if ! "$python" -m pip install numpy tifffile imagecodecs ome-types lxml xmlschema zarr ome-zarr-models pytest ||
                ! "$python" -m pytest "$RUNNER_TEMP/test_scopeone_api.py" -q; then
               echo "::error::Local API tests failed on Python $version"
               failed=1

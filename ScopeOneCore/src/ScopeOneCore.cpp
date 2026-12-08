@@ -1062,7 +1062,8 @@ namespace scopeone::core
             QString arrayPath = fileManifest.rawPath;
             if (multiPosition)
             {
-                arrayPath = QDir(arrayPath).filePath(positionName(m_manifest.plan, positionIndex));
+                // ScopeWriter names the position groups by index, as bioformats2raw does
+                arrayPath = QDir(arrayPath).filePath(QString::number(positionIndex));
             }
             arrayPath = QDir(arrayPath).filePath(QStringLiteral("0"));
 #if defined(_WIN32)
