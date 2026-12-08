@@ -6,7 +6,7 @@
   <a href="https://github.com/Experimental-Microscopy-Lab/ScopeOne/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Experimental-Microscopy-Lab/ScopeOne/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
   <a href="https://github.com/Experimental-Microscopy-Lab/ScopeOne/releases/latest"><img src="https://img.shields.io/github/v/release/Experimental-Microscopy-Lab/ScopeOne?style=flat-square" alt="Release"></a>
   <a href="https://pypi.org/project/scopeone/"><img src="https://img.shields.io/pypi/v/scopeone?style=flat-square&amp;logo=pypi&amp;label=scopeone" alt="scopeone on PyPI"></a>
-  <a href="https://pypi.org/project/napari-scopeone/"><img src="https://img.shields.io/pypi/v/napari-scopeone?style=flat-square&amp;logo=pypi&amp;label=napari-scopeone" alt="napari-scopeone on PyPI"></a>
+  <!-- <a href="https://pypi.org/project/napari-scopeone/"><img src="https://img.shields.io/pypi/v/napari-scopeone?style=flat-square&amp;logo=pypi&amp;label=napari-scopeone" alt="napari-scopeone on PyPI"></a> -->
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD--3--Clause-blue.svg?style=flat-square" alt="BSD 3-Clause License"></a>
   <!-- <a href="https://doi.org/10.48550/arXiv.2606.19384"><img src="https://img.shields.io/badge/arXiv-2606.19384-b31b1b.svg?style=flat-square" alt="Preprint DOI"></a> -->
 </p>
