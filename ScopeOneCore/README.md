@@ -51,7 +51,7 @@ ScopeOneCore/
 ├── include/scopeone/        # Core facade and public models consumed by the app
 ├── sdk/                     # Driver SDK headers (sdk/include/scopeone/) and scopeone::DriverSDK
 ├── internal/                # Private headers used only while building ScopeOneCore
-├── src/                     # C++ implementations (CUDA in src/cuda, ONNX in src/inference)
+├── src/                     # C++ implementations (processing in src/processing, CUDA in src/cuda, ONNX in src/inference)
 ├── python/scopeone/         # External Python client and processing module SDK
 ├── python/napari-scopeone/  # napari acquisition dock built on scopeone
 ├── cmake/                   # CMake package configuration templates
@@ -158,7 +158,7 @@ The installed headers in `include/scopeone/` and `sdk/include/scopeone/` are the
 
 ## Processing Modules
 
-Every C++ processing method is a `ProcessingModule` that self-registers at the end of its `.cpp` file:
+Every C++ processing method is a `ProcessingModule` in `src/processing/modules/` that self-registers at the end of its `.cpp` file:
 
 ```cpp
 SCOPEONE_REGISTER_PROCESSING_MODULE(
@@ -170,7 +170,7 @@ SCOPEONE_REGISTER_PROCESSING_MODULE(
      realParameter("sigma", "Sigma", 0.0, 0.0, 100.0, 0.1, 2)})
 ```
 
-- Parameters are declared with `integerParameter`, `realParameter`, `booleanParameter`, and `choiceParameter` (`internal/ProcessingParameters.h`).
+- Parameters are declared with `integerParameter`, `realParameter`, `booleanParameter`, and `choiceParameter` (`internal/processing/ProcessingParameters.h`).
 - Files whose modules depend on runtime machine capabilities (such as ONNX providers) call `addProcessingModuleRegistration` instead (see `inference/OnnxInferenceModule.cpp`).
 - CMake globs Core sources by folder, so adding a new module requires only adding its source file. The processing list is sorted alphabetically by name.
 
@@ -224,7 +224,7 @@ namespace scopeone::core::internal::cuda
 #include "internal/cuda/CudaInvertModule.h"
 
 #include "internal/cuda/CudaInvertKernels.h"
-#include "internal/ProcessingModuleRegistry.h"
+#include "internal/processing/ProcessingModuleRegistry.h"
 
 namespace scopeone::core::internal::cuda
 {

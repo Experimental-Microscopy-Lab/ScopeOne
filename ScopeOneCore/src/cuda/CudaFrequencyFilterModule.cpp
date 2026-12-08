@@ -1,8 +1,8 @@
 #include "internal/cuda/CudaFrequencyFilterModule.h"
 
 #include "internal/cuda/CudaFrequencyFilterKernels.h"
-#include "internal/ProcessingModuleRegistry.h"
-#include "internal/ProcessingParameters.h"
+#include "internal/processing/ProcessingModuleRegistry.h"
+#include "internal/processing/ProcessingParameters.h"
 
 #include <algorithm>
 #include <cuda_runtime.h>
