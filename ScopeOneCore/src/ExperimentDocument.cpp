@@ -659,10 +659,7 @@ namespace scopeone::core
             {DocumentLayerKind::Gallery, "Gallery"}};
         constexpr EnumName<DocumentMarkupType> kDocumentMarkupTypeNames[]{
             {DocumentMarkupType::Line, "Line"},
-            {DocumentMarkupType::Rect, "Rect"},
-            {DocumentMarkupType::Ellipse, "Ellipse"},
-            {DocumentMarkupType::Polygon, "Polygon"},
-            {DocumentMarkupType::Point, "Point"}};
+            {DocumentMarkupType::Rect, "Rect"}};
         constexpr EnumName<DocumentMarkupRole> kDocumentMarkupRoleNames[]{
             {DocumentMarkupRole::Generic, "Generic"},
             {DocumentMarkupRole::CrossSection, "CrossSection"},
@@ -1741,15 +1738,6 @@ namespace scopeone::core
             object.insert(QStringLiteral("start"), pointToJson(markup.start));
             object.insert(QStringLiteral("end"), pointToJson(markup.end));
             object.insert(QStringLiteral("rect"), rectToJson(markup.rect));
-            if (markup.type == DocumentMarkupType::Polygon)
-            {
-                QJsonArray points;
-                for (const QPointF& point : markup.points)
-                {
-                    points.append(pointToJson(point));
-                }
-                object.insert(QStringLiteral("points"), points);
-            }
             object.insert(QStringLiteral("visible"), markup.visible);
             object.insert(QStringLiteral("selected"), markup.selected);
             return canonicalJsonObject(object);
@@ -3034,7 +3022,7 @@ namespace scopeone::core
                          const QString& path,
                          QString* errorMessage)
         {
-            if (!checkObjectFields(withoutOptionalFields(object, {QStringLiteral("points")}),
+            if (!checkObjectFields(object,
                                    {QStringLiteral("id"),
                                     QStringLiteral("type"),
                                     QStringLiteral("role"),
@@ -3085,28 +3073,6 @@ namespace scopeone::core
                 || !readBool(object, QStringLiteral("selected"), parsed.selected, path, errorMessage))
             {
                 return false;
-            }
-            if (object.contains(QStringLiteral("points")))
-            {
-                QJsonArray points;
-                if (!readArray(object, QStringLiteral("points"), points, path, errorMessage))
-                {
-                    return false;
-                }
-                for (qsizetype index = 0; index < points.size(); ++index)
-                {
-                    const QString pointPath = elementPath(memberPath(path, QStringLiteral("points")), index);
-                    if (!points.at(index).isObject())
-                    {
-                        return fail(errorMessage, QStringLiteral("%1 must be an object").arg(pointPath));
-                    }
-                    QPointF point;
-                    if (!parsePoint(points.at(index).toObject(), point, pointPath, errorMessage))
-                    {
-                        return false;
-                    }
-                    parsed.points.append(point);
-                }
             }
             if (!parseDocumentMarkupType(type, parsed.type))
             {
@@ -3614,37 +3580,9 @@ namespace scopeone::core
                                 QStringLiteral("%1.layerId references missing layer '%2'")
                                     .arg(markupPath, markup.layerId));
                 }
-                switch (markup.type)
+                if (markup.type != DocumentMarkupType::Line && markup.type != DocumentMarkupType::Rect)
                 {
-                case DocumentMarkupType::Line:
-                case DocumentMarkupType::Rect:
-                case DocumentMarkupType::Ellipse:
-                case DocumentMarkupType::Polygon:
-                case DocumentMarkupType::Point:
-                    break;
-                default:
                     return fail(errorMessage, QStringLiteral("%1.type is invalid").arg(markupPath));
-                }
-                if (markup.type == DocumentMarkupType::Polygon)
-                {
-                    if (markup.points.size() < 3)
-                    {
-                        return fail(errorMessage,
-                                    QStringLiteral("%1.points must have at least three corners").arg(markupPath));
-                    }
-                    for (const QPointF& point : markup.points)
-                    {
-                        if (!isFinite(point.x()) || !isFinite(point.y()))
-                        {
-                            return fail(errorMessage,
-                                        QStringLiteral("%1.points must contain only finite values").arg(markupPath));
-                        }
-                    }
-                }
-                else if (!markup.points.isEmpty())
-                {
-                    return fail(errorMessage,
-                                QStringLiteral("%1.points is only for polygons").arg(markupPath));
                 }
                 switch (markup.role)
                 {
@@ -3664,7 +3602,7 @@ namespace scopeone::core
                     return fail(errorMessage,
                                 QStringLiteral("%1 geometry must contain only finite values").arg(markupPath));
                 }
-                if ((markup.type == DocumentMarkupType::Rect || markup.type == DocumentMarkupType::Ellipse)
+                if (markup.type == DocumentMarkupType::Rect
                     && (markup.rect.width() <= 0.0 || markup.rect.height() <= 0.0))
                 {
                     return fail(errorMessage,

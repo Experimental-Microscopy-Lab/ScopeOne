@@ -12,7 +12,6 @@
 #include "internal/HardwareRuntime.h"
 #include "internal/ScopeOneProvider.h"
 #include "internal/CameraFrameDelivery.h"
-#include "internal/ParticleAnalysis.h"
 #include "internal/RecordingManager.h"
 #include "internal/StageMosaicManager.h"
 #include "internal/DaqDeviceManager.h"
@@ -1493,8 +1492,6 @@ namespace scopeone::core
             "scopeone::core::ScopeOneCore::HistogramStats");
         qRegisterMetaType<scopeone::core::ScopeOneCore::LoadConfigResult>(
             "scopeone::core::ScopeOneCore::LoadConfigResult");
-        qRegisterMetaType<scopeone::core::ScopeOneCore::ParticleDetectionResult>(
-            "scopeone::core::ScopeOneCore::ParticleDetectionResult");
         qRegisterMetaType<scopeone::core::ImageFrame>("scopeone::core::ImageFrame");
         qRegisterMetaType<scopeone::core::SignalSourceState>(
             "scopeone::core::SignalSourceState");
@@ -1527,8 +1524,6 @@ namespace scopeone::core
         m_histogramThreadPool->setMaxThreadCount(1);
         m_hardwareThreadPool = std::make_unique<QThreadPool>();
         m_hardwareThreadPool->setMaxThreadCount(1);
-        m_analysisThreadPool = std::make_unique<QThreadPool>();
-        m_analysisThreadPool->setMaxThreadCount(1);
         m_sessionFrameThreadPool = std::make_unique<QThreadPool>();
         m_sessionFrameThreadPool->setMaxThreadCount(1);
         m_offlineProcessingThreadPool = std::make_unique<QThreadPool>();
@@ -1791,7 +1786,6 @@ namespace scopeone::core
     ScopeOneCore::~ScopeOneCore()
     {
         m_hardwareThreadPool->waitForDone();
-        m_analysisThreadPool->waitForDone();
         m_sessionFrameThreadPool->waitForDone();
         for (const auto& token : std::as_const(m_processingRequestCancelTokens))
         {
@@ -2080,7 +2074,6 @@ namespace scopeone::core
     // Stops camera runtime and clears state owned by the facade thread
     void ScopeOneCore::clearConfigurationRuntime(bool notify, bool stopCameras)
     {
-        ++m_analysisGeneration;
         m_managers->stageMosaicManager->cancel();
         const bool processingWasEnabled = isRealTimeProcessingEnabled();
         m_managers->imageProcessingManager->enableRealTimeProcessing(false);
@@ -3299,53 +3292,6 @@ namespace scopeone::core
         return omeSeries(text, cv::imcount(path.toStdString(), cv::IMREAD_UNCHANGED));
     }
 
-    QList<ImageFrame> ScopeOneCore::readImageFrames(const QString& filePath, QString* errorMessage)
-    {
-        std::vector<ImageFrame> slices;
-        if (!readImageSlices(QDir::cleanPath(filePath.trimmed()), QStringLiteral("batch:%1").arg(QFileInfo(filePath).completeBaseName()),
-                             slices, [](size_t, size_t) {}))
-        {
-            if (errorMessage)
-            {
-                *errorMessage = QStringLiteral("Failed to read image file: %1").arg(filePath);
-            }
-            return {};
-        }
-        QList<ImageFrame> frames;
-        for (ImageFrame& slice : slices)
-        {
-            frames.append(std::move(slice));
-        }
-        return frames;
-    }
-
-    bool ScopeOneCore::writeImageFrames(const QList<ImageFrame>& frames, const QString& filePath, QString* errorMessage)
-    {
-        std::vector<cv::Mat> images;
-        for (const ImageFrame& frame : frames)
-        {
-            cv::Mat image = internal::frameMatView(frame);
-            if (!image.empty())
-            {
-                images.push_back(std::move(image));
-            }
-        }
-        bool written = false;
-        try
-        {
-            written = !images.empty() && cv::imwritemulti(filePath.toStdString(), images);
-        }
-        catch (const cv::Exception&)
-        {
-            written = false;
-        }
-        if (!written && errorMessage)
-        {
-            *errorMessage = QStringLiteral("Failed to write image file: %1").arg(filePath);
-        }
-        return written;
-    }
-
     void ScopeOneCore::openImage(const QString& filePath, int series)
     {
         const QString cleanedPath = QDir::cleanPath(filePath.trimmed());
@@ -3796,66 +3742,6 @@ namespace scopeone::core
                           {
                               return sampleFrameValue(frame, point, value);
                           });
-    }
-
-    // Runs particle detection on the analysis worker
-    quint64 ScopeOneCore::detectParticles(const QString& layerKey,
-                                          int threshold,
-                                          int minArea,
-                                          int maxArea,
-                                          int maxParticles)
-    {
-        const QString key = layerKey.trimmed();
-        return detectParticles(graphFrame(key), key,
-                               threshold, minArea, maxArea, maxParticles);
-    }
-
-    quint64 ScopeOneCore::detectParticles(const ImageFrame& frame,
-                                          const QString& resultLayerKey,
-                                          int threshold,
-                                          int minArea,
-                                          int maxArea,
-                                          int maxParticles)
-    {
-        const QString key = resultLayerKey.trimmed();
-        if (key.isEmpty() || !frame.isValid())
-        {
-            return 0;
-        }
-
-        const quint64 requestId = ++m_nextAnalysisRequestId;
-        const quint64 generation = m_analysisGeneration;
-        auto* watcher = new QFutureWatcher<ParticleDetectionResult>(this);
-        connect(watcher, &QFutureWatcher<ParticleDetectionResult>::finished,
-                this, [this, watcher, requestId, key, generation]()
-        {
-            const ParticleDetectionResult result = watcher->result();
-            QString error;
-            if (generation != m_analysisGeneration)
-            {
-                error = QStringLiteral("Particle analysis invalidated by configuration change");
-            }
-            else if (!result.mask.isValid())
-            {
-                error = QStringLiteral("Particle analysis failed");
-            }
-            emit particleDetectionFinished(requestId, key, result, error);
-            watcher->deleteLater();
-        });
-        watcher->setFuture(QtConcurrent::run(
-            m_analysisThreadPool.get(),
-            [frame, threshold, minArea, maxArea, maxParticles]()
-            {
-                ParticleDetectionResult result;
-                internal::detectParticles(frame,
-                                          threshold,
-                                          minArea,
-                                          maxArea,
-                                          result,
-                                          maxParticles);
-                return result;
-            }));
-        return requestId;
     }
 
     bool ScopeOneCore::startStageMosaic(const StageMosaicPlan& plan,

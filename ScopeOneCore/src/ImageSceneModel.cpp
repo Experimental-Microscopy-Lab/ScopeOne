@@ -55,17 +55,6 @@ namespace scopeone::core
                 && left.zoomPercent == right.zoomPercent;
         }
 
-        // The smallest rectangle that holds all corners, which hit tests and clipping use
-        QRect polygonBounds(const QList<QPoint>& points)
-        {
-            QRect bounds(points.first(), QSize(1, 1));
-            for (const QPoint& point : points)
-            {
-                bounds = bounds.united(QRect(point, QSize(1, 1)));
-            }
-            return bounds;
-        }
-
         // Removes every markup the predicate selects and tells whether any was removed
         template <class Predicate>
         bool removeMarkupsIf(QList<scopeone::core::DocumentMarkup>& markups, Predicate&& selected)
@@ -106,10 +95,6 @@ namespace scopeone::core
             markup.start = documentMarkup.start.toPoint();
             markup.end = documentMarkup.end.toPoint();
             markup.rect = documentMarkup.rect.toRect();
-            for (const QPointF& point : documentMarkup.points)
-            {
-                markup.points.append(point.toPoint());
-            }
             markup.label = documentMarkup.label;
             markup.visible = documentMarkup.visible;
             markup.selected = documentMarkup.selected;
@@ -599,56 +584,13 @@ namespace scopeone::core
                                         const QString& label,
                                         MarkupRole role)
     {
-        return createBox(MarkupType::Rect, layerKey, rect, label, role);
-    }
-
-    QString ImageSceneModel::createEllipse(const QString& layerKey,
-                                           const QRect& rect,
-                                           const QString& label,
-                                           MarkupRole role)
-    {
-        return createBox(MarkupType::Ellipse, layerKey, rect, label, role);
-    }
-
-    QString ImageSceneModel::createBox(MarkupType type,
-                                       const QString& layerKey,
-                                       const QRect& rect,
-                                       const QString& label,
-                                       MarkupRole role)
-    {
         const QRect normalizedRect = rect.normalized();
         if (normalizedRect.width() <= 0 || normalizedRect.height() <= 0)
         {
             return {};
         }
-        Markup markup = newMarkup(type, role, layerKey, label);
+        Markup markup = newMarkup(MarkupType::Rect, role, layerKey, label);
         markup.rect = normalizedRect;
-        return addMarkup(markup);
-    }
-
-    QString ImageSceneModel::createPolygon(const QString& layerKey,
-                                           const QList<QPoint>& points,
-                                           const QString& label,
-                                           MarkupRole role)
-    {
-        if (points.size() < 3)
-        {
-            return {};
-        }
-        Markup markup = newMarkup(MarkupType::Polygon, role, layerKey, label);
-        markup.points = points;
-        markup.rect = polygonBounds(points);
-        return addMarkup(markup);
-    }
-
-    QString ImageSceneModel::createPoint(const QString& layerKey,
-                                         const QPoint& point,
-                                         const QString& label,
-                                         MarkupRole role)
-    {
-        Markup markup = newMarkup(MarkupType::Point, role, layerKey, label);
-        markup.start = point;
-        markup.end = point;
         return addMarkup(markup);
     }
 
@@ -663,10 +605,6 @@ namespace scopeone::core
         documentMarkup.start = markup.start;
         documentMarkup.end = markup.end;
         documentMarkup.rect = markup.rect;
-        for (const QPoint& point : markup.points)
-        {
-            documentMarkup.points.append(point);
-        }
         documentMarkup.visible = markup.visible;
         documentMarkup.selected = markup.selected;
         if (layerIndex(documentMarkup.layerId) < 0)
@@ -828,8 +766,7 @@ namespace scopeone::core
         const int index = markupIndex(id);
         const QRect normalizedRect = rect.normalized();
         if (index < 0
-            || (m_document.markups.at(index).type != scopeone::core::DocumentMarkupType::Rect
-                && m_document.markups.at(index).type != scopeone::core::DocumentMarkupType::Ellipse)
+            || m_document.markups.at(index).type != scopeone::core::DocumentMarkupType::Rect
             || normalizedRect.width() <= 0
             || normalizedRect.height() <= 0)
         {
@@ -841,49 +778,6 @@ namespace scopeone::core
             return true;
         }
         markup.rect = normalizedRect;
-        emit markupsChanged();
-        return true;
-    }
-
-    bool ImageSceneModel::updatePolygon(const QString& id, const QList<QPoint>& points)
-    {
-        const int index = markupIndex(id);
-        if (index < 0
-            || m_document.markups.at(index).type != scopeone::core::DocumentMarkupType::Polygon
-            || points.size() < 3)
-        {
-            return false;
-        }
-        scopeone::core::DocumentMarkup& markup = m_document.markups[index];
-        QList<QPointF> converted;
-        for (const QPoint& point : points)
-        {
-            converted.append(point);
-        }
-        if (markup.points == converted)
-        {
-            return true;
-        }
-        markup.points = converted;
-        markup.rect = polygonBounds(points);
-        emit markupsChanged();
-        return true;
-    }
-
-    bool ImageSceneModel::updatePoint(const QString& id, const QPoint& point)
-    {
-        const int index = markupIndex(id);
-        if (index < 0 || m_document.markups.at(index).type != scopeone::core::DocumentMarkupType::Point)
-        {
-            return false;
-        }
-        scopeone::core::DocumentMarkup& markup = m_document.markups[index];
-        if (markup.start == point && markup.end == point)
-        {
-            return true;
-        }
-        markup.start = point;
-        markup.end = point;
         emit markupsChanged();
         return true;
     }

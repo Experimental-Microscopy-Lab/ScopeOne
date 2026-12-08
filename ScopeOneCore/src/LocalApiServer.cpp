@@ -197,23 +197,6 @@ namespace scopeone::core
             return object;
         }
 
-        QJsonObject particleMeasurementToJson(const ScopeOneCore::ParticleMeasurement& particle)
-        {
-            QJsonObject bounds;
-            bounds.insert(QStringLiteral("x"), particle.bounds.x());
-            bounds.insert(QStringLiteral("y"), particle.bounds.y());
-            bounds.insert(QStringLiteral("width"), particle.bounds.width());
-            bounds.insert(QStringLiteral("height"), particle.bounds.height());
-            QJsonObject centroid;
-            centroid.insert(QStringLiteral("x"), particle.centroid.x());
-            centroid.insert(QStringLiteral("y"), particle.centroid.y());
-            QJsonObject object;
-            object.insert(QStringLiteral("area"), particle.area);
-            object.insert(QStringLiteral("bounds"), bounds);
-            object.insert(QStringLiteral("centroid"), centroid);
-            return object;
-        }
-
         // Converts one markup to local API JSON
         QJsonObject markupToJson(const ImageSceneModel::Markup& markup)
         {
@@ -235,28 +218,12 @@ namespace scopeone::core
                 object.insert(QStringLiteral("x2"), markup.end.x());
                 object.insert(QStringLiteral("y2"), markup.end.y());
             }
-            else if (markup.type == ImageSceneModel::MarkupType::Rect
-                     || markup.type == ImageSceneModel::MarkupType::Ellipse)
+            else if (markup.type == ImageSceneModel::MarkupType::Rect)
             {
-                // An ellipse is given by its bounding rectangle
                 object.insert(QStringLiteral("x"), markup.rect.x());
                 object.insert(QStringLiteral("y"), markup.rect.y());
                 object.insert(QStringLiteral("width"), markup.rect.width());
                 object.insert(QStringLiteral("height"), markup.rect.height());
-            }
-            else if (markup.type == ImageSceneModel::MarkupType::Point)
-            {
-                object.insert(QStringLiteral("x"), markup.start.x());
-                object.insert(QStringLiteral("y"), markup.start.y());
-            }
-            else if (markup.type == ImageSceneModel::MarkupType::Polygon)
-            {
-                QJsonArray points;
-                for (const QPoint& point : markup.points)
-                {
-                    points.append(QJsonObject{{QStringLiteral("x"), point.x()}, {QStringLiteral("y"), point.y()}});
-                }
-                object.insert(QStringLiteral("points"), points);
             }
             return object;
         }
@@ -738,7 +705,7 @@ namespace scopeone::core
             }));
             groups.insert(QStringLiteral("analysis"), QJsonArray::fromStringList(QStringList{
                 QStringLiteral("get_layer_histogram"), QStringLiteral("get_pixel_value"),
-                QStringLiteral("get_line_profile"), QStringLiteral("detect_particles")
+                QStringLiteral("get_line_profile")
             }));
             groups.insert(QStringLiteral("hardware"), QJsonArray::fromStringList(QStringList{
                 QStringLiteral("device_properties"), QStringLiteral("device_property_names"),
@@ -2439,140 +2406,6 @@ namespace scopeone::core
             return true;
         }
 
-        if (type == QStringLiteral("detect_particles"))
-        {
-            const QString layerKey = request.value(QStringLiteral("layerKey")).toString().trimmed();
-            int threshold = 0;
-            int minArea = 0;
-            int maxArea = 0;
-            int maxParticles = 1000;
-            const QJsonValue exportMaskValue = request.value(QStringLiteral("exportMask"));
-            const QJsonValue publishMaskValue = request.value(QStringLiteral("publishMask"));
-            const scopeone::core::ImageFrame frame = m_scopeonecore->graphFrame(layerKey);
-            if (layerKey.isEmpty()
-                || !intField(request, QStringLiteral("threshold"), threshold)
-                || !intField(request, QStringLiteral("minArea"), minArea)
-                || !intField(request, QStringLiteral("maxArea"), maxArea)
-                || (request.contains(QStringLiteral("maxParticles"))
-                    && !intField(request, QStringLiteral("maxParticles"), maxParticles))
-                || threshold < 0
-                || minArea <= 0
-                || maxArea < minArea
-                || maxParticles <= 0
-                || maxParticles > 10000
-                || (!exportMaskValue.isUndefined() && !exportMaskValue.isBool())
-                || (!publishMaskValue.isUndefined() && !publishMaskValue.isBool())
-                || !frame.isValid()
-                || (!frame.isMono8() && !frame.isMono16()))
-            {
-                finish(errorResponse(type, QStringLiteral("Invalid particle detection request")));
-                return true;
-            }
-            threshold = qMin(threshold, frame.maxValue());
-            // The mask of a window layer opens as a new window, the mask of any other layer is
-            // drawn over it as a static layer
-            const bool sourceIsWindow = m_scopeonecore->imageWorkspace()->documentForLayer(layerKey).isValid();
-            const quint64 analysisId = m_scopeonecore->detectParticles(
-                frame, layerKey, threshold, minArea, maxArea, maxParticles);
-            if (analysisId == 0)
-            {
-                finish(errorResponse(type, QStringLiteral("Failed to queue particle detection")));
-                return true;
-            }
-
-            auto* context = new QObject(this);
-            connect(m_scopeonecore, &scopeone::core::ScopeOneCore::particleDetectionFinished,
-                    context,
-                    [this, context, finish, type, analysisId, threshold, minArea, maxArea, sourceIsWindow,
-                     publishMask = publishMaskValue.toBool(false),
-                     exportMask = exportMaskValue.toBool(false)](
-                        quint64 completedId,
-                        const QString& resultLayerKey,
-                        const scopeone::core::ScopeOneCore::ParticleDetectionResult& result,
-                        const QString& errorMessage)
-                    {
-                        if (completedId != analysisId)
-                        {
-                            return;
-                        }
-                        context->deleteLater();
-                        if (!errorMessage.isEmpty())
-                        {
-                            finish(errorResponse(type, errorMessage));
-                            return;
-                        }
-
-                        QJsonArray particles;
-                        for (const auto& particle : result.particles)
-                        {
-                            particles.append(particleMeasurementToJson(particle));
-                        }
-                        QJsonObject response = makeResponse(type, true);
-                        response.insert(QStringLiteral("layerKey"), resultLayerKey);
-                        response.insert(QStringLiteral("threshold"), threshold);
-                        response.insert(QStringLiteral("minArea"), minArea);
-                        response.insert(QStringLiteral("maxArea"), maxArea);
-                        response.insert(QStringLiteral("particleCount"), particles.size());
-                        response.insert(QStringLiteral("truncated"), result.truncated);
-                        response.insert(QStringLiteral("particles"), particles);
-
-                        if (publishMask && sourceIsWindow)
-                        {
-                            const QString documentId = m_scopeonecore->imageWorkspace()->openFrame(
-                                result.mask, QStringLiteral("Particle Mask"));
-                            if (documentId.isEmpty())
-                            {
-                                finish(errorResponse(type, QStringLiteral("Failed to open particle mask")));
-                                return;
-                            }
-                            response.insert(QStringLiteral("maskDocumentId"), documentId);
-                        }
-                        else if (publishMask)
-                        {
-                            const QString maskLayerId = QStringLiteral("particle_mask");
-                            if (!m_scopeonecore->publishStaticFrame(
-                                    maskLayerId, result.mask, QStringLiteral("Particle Mask")).isValid())
-                            {
-                                finish(errorResponse(type, QStringLiteral("Failed to publish particle mask")));
-                                return;
-                            }
-                            const QString maskLayerKey = ScopeOneCore::staticLayerKey(maskLayerId);
-                            m_sceneModel->setLayerColormap(maskLayerKey, QStringLiteral("Magenta"));
-                            m_sceneModel->setLayerOpacityPercent(maskLayerKey, 70);
-                            m_sceneModel->setLayerBlending(maskLayerKey, QStringLiteral("Additive"));
-                            QStringList visibleLayers = m_sceneModel->visibleLayerIds();
-                            // A live overlay over an active window mixed in the window's layer and left
-                            // the window marked active, so the viewer leaves the window first
-                            const ImageDocumentInfo activeDocument = m_scopeonecore->imageWorkspace()->document();
-                            if (activeDocument.isValid())
-                            {
-                                visibleLayers.removeAll(activeDocument.layerKey);
-                                m_scopeonecore->imageWorkspace()->setActiveDocument({});
-                            }
-                            if (!visibleLayers.contains(resultLayerKey)) visibleLayers.append(resultLayerKey);
-                            if (!visibleLayers.contains(maskLayerKey)) visibleLayers.append(maskLayerKey);
-                            m_sceneModel->setVisibleLayers(visibleLayers);
-                            m_sceneModel->setLayerLayout(ImageSceneModel::LayerLayout::Overlay);
-                            response.insert(QStringLiteral("maskLayerKey"), maskLayerKey);
-                        }
-                        if (exportMask)
-                        {
-                            QString exportError;
-                            QJsonObject mask;
-                            if (!exportFrame(result.mask, mask, exportError))
-                            {
-                                finish(errorResponse(type, exportError.isEmpty()
-                                                               ? QStringLiteral("Failed to export particle mask")
-                                                               : exportError));
-                                return;
-                            }
-                            response.insert(QStringLiteral("mask"), mask);
-                        }
-                        finish(std::move(response));
-                    });
-            return true;
-        }
-
         return false;
     }
 
@@ -3696,13 +3529,8 @@ namespace scopeone::core
                 || request.contains(QStringLiteral("y"))
                 || request.contains(QStringLiteral("width"))
                 || request.contains(QStringLiteral("height"));
-            const bool isRectLike = markup.type == ImageSceneModel::MarkupType::Rect
-                || markup.type == ImageSceneModel::MarkupType::Ellipse;
             if ((markup.type == ImageSceneModel::MarkupType::Line && hasRectGeometry)
-                || (isRectLike && hasLineGeometry)
-                || ((markup.type == ImageSceneModel::MarkupType::Polygon
-                     || markup.type == ImageSceneModel::MarkupType::Point)
-                    && (hasRectGeometry || hasLineGeometry)))
+                || (markup.type == ImageSceneModel::MarkupType::Rect && hasLineGeometry))
             {
                 return errorResponse(type, QStringLiteral("Invalid markup geometry for type"));
             }
@@ -3723,7 +3551,7 @@ namespace scopeone::core
                 }
             }
 
-            if (isRectLike && hasRectGeometry)
+            if (markup.type == ImageSceneModel::MarkupType::Rect && hasRectGeometry)
             {
                 int x = markup.rect.x();
                 int y = markup.rect.y();
@@ -4598,24 +4426,6 @@ namespace scopeone::core
         }
 
         return errorResponse(type, QStringLiteral("Unknown request type"));
-    }
-
-    // Exports one frame and adds the mapping and the frame metadata to the response
-    bool LocalApiServer::exportFrame(const scopeone::core::ImageFrame& frame,
-                                     QJsonObject& response,
-                                     QString& errorMessage)
-    {
-        scopeone::core::ImageFrame exportedFrame;
-        if (!exportFrameToSharedMemory(frame, exportedFrame, errorMessage))
-        {
-            return false;
-        }
-        response.insert(QStringLiteral("mappingName"), kFrameMappingName);
-        response.insert(QStringLiteral("mappingSize"),
-                        static_cast<int>(scopeone::core::kSharedFrameHeaderSize
-                            + scopeone::core::kSharedFrameMaxBytes));
-        addFrameMetadata(response, exportedFrame);
-        return true;
     }
 
     // Reads one required integer field

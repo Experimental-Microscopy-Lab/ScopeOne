@@ -23,7 +23,7 @@ Dependencies point strictly one way. A lower layer never knows about a higher on
 
 | Layer | Location | Namespace | Allowed Dependencies |
 | --- | --- | --- | --- |
-| **Core** | `ScopeOneCore/` | `scopeone::core`, `core::internal`, `core::imageops`, `core::internal::cuda`, `core::internal::inference` | Qt Core, OpenCV, MMCore, ScopeWriter; CUDA & ONNX Runtime when enabled. **No Qt Widgets.** |
+| **Core** | `ScopeOneCore/` | `scopeone::core`, `core::internal`, `core::internal::cuda`, `core::internal::inference` | Qt Core, OpenCV, MMCore, ScopeWriter; CUDA & ONNX Runtime when enabled. **No Qt Widgets.** |
 | **Application** | `src/` | `scopeone::ui` | Core public headers, Qt Widgets |
 | **MCP Server** | `src/ScopeOneMcpServer.cpp` | *(none)* | Qt Core, Qt Network, Local API protocol. **Not Core.** |
 | **Drivers** | `drivers/` | Driver's own | `scopeone::DriverSDK` only |
@@ -34,7 +34,7 @@ Dependencies point strictly one way. A lower layer never knows about a higher on
 
 - **Narrow entry points.** External code enters Core only through `ScopeOneCore/include/scopeone/` and the `ScopeOneCore` facade. `ScopeOneCore/internal/` is private to Core. Drivers see only `ScopeOneCore/sdk/` (enforced by the build).
 - **Decide the layer first.** Anything that must work headless (acquisition, hardware, processing, recording, data models) goes in Core and is exposed through the Local API before getting a UI widget. Pure presentation changes go in `src/`. Hardware-specific code goes in `drivers/`.
-- **Tools (`src/tools/`).** A Tools-menu window with its own state and workflow lives in its own folder under `src/tools/`, uses only public Core headers plus `ToolContext` (`src/tools/ToolContext.h`), and self-registers with `SCOPEONE_REGISTER_TOOL` (no edits to `MainWindow` or CMake). Its underlying algorithm belongs in Core. Stateless image-in/image-out commands belong in the image menus, not Tools.
+- **Tools (`src/tools/`).** A Tools-menu window with its own state and workflow lives in its own folder under `src/tools/`, uses only public Core headers plus `ToolContext` (`src/tools/ToolContext.h`), and self-registers with `SCOPEONE_REGISTER_TOOL` (no edits to `MainWindow` or CMake). Its underlying algorithm belongs in Core.
 - **Public extension points.** Drivers and Python processing modules are the only public extension points, and both run out-of-process. Built-in C++, CUDA (`src/cuda`), and ONNX (`src/inference`) modules live in Core (`-DSCOPEONE_ENABLE_CUDA=OFF` builds without CUDA). DriverHost messages are internal and documented in [ScopeOneCore/DRIVERHOST_PROTOCOL.md](ScopeOneCore/DRIVERHOST_PROTOCOL.md).
 - **Python API scope.** `scopeone.ScopeOne` controls a running app and transfers frames as NumPy arrays; it does not reimplement analysis NumPy already provides. `scopeone.processing` runs user Python functions as pipeline modules.
 - **Namespaces.** Use the namespaces in the table above; do not introduce extra nesting levels.

@@ -22,7 +22,6 @@ class QTimer;
 
 namespace scopeone::ui
 {
-    class ImageAnalysis;
     class WelcomeOverlay;
     class UpdateChecker;
 }
@@ -138,7 +137,6 @@ namespace scopeone::ui
         void refreshRecentImagesMenu();
         void updateWelcome();
         void placeWelcome();
-        void showBottomPanel(QWidget* panel, const QString& title);
         void saveSession();
         void restoreSessionPrompt();
         void unloadConfigurationWithConfirmation();
@@ -177,8 +175,6 @@ namespace scopeone::ui
         bool m_welcomeClosed{false};
         QAction* m_liveAction{nullptr};
         QAction* m_recordAction{nullptr};
-        QHash<QWidget*, QDockWidget*> m_panelDocks;
-        QDockWidget* m_firstPanelDock{nullptr};
         QAction* m_openImageAction{nullptr};
         QList<QAction*> m_viewExportActions;
         QMenu* m_dockWidgetsMenu{nullptr};
@@ -198,7 +194,6 @@ namespace scopeone::ui
         bool m_statusIsError{false};
         QLabel* m_statusUpdateLabel{nullptr};
         QMenu* m_workspacesMenu{nullptr};
-        ImageAnalysis* m_imageAnalysis{nullptr};
         UpdateChecker* m_updateChecker{nullptr};
         bool m_updateCheckUserInitiated{false};
         QLabel* m_statusCursorLabel{nullptr};
