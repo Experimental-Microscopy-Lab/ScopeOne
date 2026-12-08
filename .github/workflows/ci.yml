@@ -73,7 +73,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Test (Linux)
+          - name: API tests
             sanitizers: false
             python-versions: |-
               3.11
@@ -81,7 +81,7 @@ jobs:
               3.13
               3.14
               3.15
-          - name: ASan + UBSan (Linux)
+          - name: ASan + UBSan
             sanitizers: true
             python-versions: '3.11'
     env:
@@ -140,49 +140,26 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSIONS }}
 
-      - name: Set up Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      # "latest" on the OME download server can point to a release candidate without artifacts
-      - name: Download Bio-Formats
-        shell: bash
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/bioformats_package.jar" https://downloads.openmicroscopy.org/bio-formats/8.5.0/artifacts/bioformats_package.jar
-          echo "BIOFORMATS_JAR=$RUNNER_TEMP/bioformats_package.jar" >> "$GITHUB_ENV"
-
       # Starts a headless ScopeOne with the Micro-Manager demo camera and the Example Microscope and
       # drives it through the Local API
-      - name: Test the Local API
+      - name: Local API
         env:
-          SANITIZERS: ${{ matrix.sanitizers }}
+          ASAN_OPTIONS: ${{ matrix.sanitizers && format('log_path={0}/scopeone-asan', runner.temp) || '' }}
+          UBSAN_OPTIONS: ${{ matrix.sanitizers && format('print_stacktrace=1:log_path={0}/scopeone-ubsan', runner.temp) || '' }}
         shell: bash
         run: |
-          if [[ "$SANITIZERS" == true ]]; then
-            export ASAN_OPTIONS="log_path=$RUNNER_TEMP/scopeone-asan"
-            export UBSAN_OPTIONS="print_stacktrace=1:log_path=$RUNNER_TEMP/scopeone-ubsan"
-          fi
-
           cat > "$RUNNER_TEMP/test_scopeone_api.py" <<'PY'
-          import datetime
           import os
           import signal
           import subprocess
-          import sys
           import time
           from pathlib import Path
 
           import numpy as np
-          import ome_types
           import pytest
           import tifffile
-          import zarr
 
           REPOSITORY = Path(os.environ["GITHUB_WORKSPACE"])
-          sys.path.insert(0, str(REPOSITORY / "ScopeOneCore" / "external" / "ScopeWriter" / "tests"))
-          import validate_outputs  # noqa: E402
           MICROSCOPE_CAMERA = "Example Microscope.1"
           MICROSCOPE_FOCUS = "Example Microscope.2"
           CAMERAS = ["Camera", MICROSCOPE_CAMERA]
@@ -353,6 +330,15 @@ jobs:
           # stage position, focus, exposure and time of the event that took it.
           @pytest.mark.parametrize("format_name", ["OmeTiff", "OmeZarr"])
           def test_recording_is_valid_ome(scope, format_name, tmp_path):
+              import datetime
+              import sys
+
+              import ome_types
+              import zarr
+
+              sys.path.insert(0, str(REPOSITORY / "ScopeOneCore" / "external" / "ScopeWriter" / "tests"))
+              import validate_outputs
+
               camera = "Camera"
               _, _, width, height = full_roi(scope, camera)
               pixel_size = scope.set_camera_pixel_size(camera, 0.25)
@@ -548,21 +534,60 @@ jobs:
           while IFS= read -r version; do
             python="python$version"
             echo "::group::Python $version"
-            if ! "$python" -m pip install numpy tifffile imagecodecs ome-types lxml xmlschema zarr ome-zarr-models pytest ||
-               ! "$python" -m pytest "$RUNNER_TEMP/test_scopeone_api.py" -q; then
+            if ! "$python" -m pip install numpy tifffile pytest ||
+               ! "$python" -m pytest "$RUNNER_TEMP/test_scopeone_api.py" -q -k "not recording_is_valid_ome"; then
               echo "::error::Local API tests failed on Python $version"
               failed=1
             fi
             echo "::endgroup::"
           done <<< "$PYTHON_VERSIONS"
+          exit "$failed"
 
-          if [[ "$SANITIZERS" == true ]]; then
-            shopt -s nullglob
-            for report in "$RUNNER_TEMP"/scopeone-{asan,ubsan}.*; do
-              cat "$report"
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # "latest" on the OME download server can point to a release candidate without artifacts
+      - name: Download Bio-Formats
+        shell: bash
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/bioformats_package.jar" https://downloads.openmicroscopy.org/bio-formats/8.5.0/artifacts/bioformats_package.jar
+          echo "BIOFORMATS_JAR=$RUNNER_TEMP/bioformats_package.jar" >> "$GITHUB_ENV"
+
+      # Records with the demo hardware and checks the OME-TIFF and OME-Zarr files with the ScopeWriter
+      # validator and Bio-Formats, the reader of Fiji and OMERO
+      - name: OME and Bio-Formats
+        env:
+          ASAN_OPTIONS: ${{ matrix.sanitizers && format('log_path={0}/scopeone-asan', runner.temp) || '' }}
+          UBSAN_OPTIONS: ${{ matrix.sanitizers && format('print_stacktrace=1:log_path={0}/scopeone-ubsan', runner.temp) || '' }}
+        shell: bash
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/ScopeOneCore/python/scopeone/src"
+          failed=0
+          while IFS= read -r version; do
+            python="python$version"
+            echo "::group::Python $version"
+            if ! "$python" -m pip install imagecodecs ome-types lxml xmlschema zarr ome-zarr-models ||
+               ! "$python" -m pytest "$RUNNER_TEMP/test_scopeone_api.py" -q -k recording_is_valid_ome; then
+              echo "::error::OME tests failed on Python $version"
               failed=1
-            done
-          fi
+            fi
+            echo "::endgroup::"
+          done <<< "$PYTHON_VERSIONS"
+          exit "$failed"
+
+      - name: Sanitizer reports
+        if: ${{ always() && matrix.sanitizers }}
+        shell: bash
+        run: |
+          shopt -s nullglob
+          failed=0
+          for report in "$RUNNER_TEMP"/scopeone-{asan,ubsan}.*; do
+            cat "$report"
+            failed=1
+          done
           exit "$failed"
 
   compile-installed-qt:
