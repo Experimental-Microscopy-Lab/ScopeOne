@@ -155,6 +155,9 @@ jobs:
     steps:
       - name: Check out ScopeOne
         uses: actions/checkout@v7
+        with:
+          # The release notes list the commits since the previous release tag
+          fetch-depth: 0
 
       - name: Read version
         id: version
@@ -178,6 +181,16 @@ jobs:
           - **Standard** (`win-x64`): live imaging, recording, image processing and inference on CPU.
           - **GPU** (`win-x64-gpu`): adds CUDA processing and ONNX inference on CUDA. Needs an NVIDIA GPU. ONNX inference on CUDA also needs cuDNN 9 and the cuBLAS of CUDA 12 on the `PATH`, which the package does not include.
           NOTES
+          previous=$(git describe --tags --abbrev=0 --match 'v*' HEAD)
+          {
+            echo
+            echo "## Changes"
+            echo
+            git log --no-merges --format='- %s' "$previous..HEAD"
+            echo
+            echo "**Full changelog**: https://github.com/$GITHUB_REPOSITORY/compare/$previous...v${{ steps.version.outputs.version }}"
+          } >> notes.md
+          cat notes.md
           gh release create "v${{ steps.version.outputs.version }}" packages/* \
             --target "$GITHUB_SHA" \
             --title "v${{ steps.version.outputs.version }}" \
