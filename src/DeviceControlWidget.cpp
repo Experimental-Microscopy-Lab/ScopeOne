@@ -258,9 +258,6 @@ namespace scopeone::ui
                                    labelHeight),
                              Qt::AlignRight | Qt::AlignVCenter,
                              QStringLiteral("Count"));
-
-            const QString readout = QStringLiteral("Min: %1  Max: %2").arg(m_minLevel).arg(m_maxLevel);
-            painter.drawText(QRect(plot.left(), 0, plot.width(), labelHeight), Qt::AlignRight | Qt::AlignVCenter, readout);
         }
 
         void mousePressEvent(QMouseEvent* event) override
@@ -655,6 +652,23 @@ namespace scopeone::ui
         histogramLayout->setContentsMargins(6, 6, 6, 6);
         m_layerHistogramWidget = new LayerHistogramWidget(layerHistogramGroup);
         histogramLayout->addWidget(m_layerHistogramWidget);
+
+        auto* histogramRangeLayout = new QHBoxLayout;
+        histogramRangeLayout->setSpacing(6);
+        m_layerMinLevelSpinBox = new QSpinBox(layerHistogramGroup);
+        m_layerMinLevelSpinBox->setRange(0, 65535);
+        m_layerMinLevelSpinBox->setKeyboardTracking(false);
+        m_layerMinLevelSpinBox->setToolTip(QStringLiteral("Lower display intensity bound"));
+        m_layerMaxLevelSpinBox = new QSpinBox(layerHistogramGroup);
+        m_layerMaxLevelSpinBox->setRange(0, 65535);
+        m_layerMaxLevelSpinBox->setKeyboardTracking(false);
+        m_layerMaxLevelSpinBox->setToolTip(QStringLiteral("Upper display intensity bound"));
+        histogramRangeLayout->addWidget(new QLabel(QStringLiteral("Min:"), layerHistogramGroup));
+        histogramRangeLayout->addWidget(m_layerMinLevelSpinBox, 1);
+        histogramRangeLayout->addWidget(new QLabel(QStringLiteral("Max:"), layerHistogramGroup));
+        histogramRangeLayout->addWidget(m_layerMaxLevelSpinBox, 1);
+        histogramLayout->addLayout(histogramRangeLayout);
+
         auto* histogramLevelsLayout = new QHBoxLayout;
         m_layerAutoButton = new QPushButton(QStringLiteral("Auto"), layerHistogramGroup);
         m_layerAutoButton->setToolTip(QStringLiteral("Set display levels from the current image"));
@@ -685,6 +699,11 @@ namespace scopeone::ui
 
         m_selectedLayerLabel = new QLabel(QStringLiteral("No layer selected"), m_layerSettingsGroup);
         m_selectedLayerLabel->setWordWrap(true);
+        {
+            QFont font = m_selectedLayerLabel->font();
+            font.setBold(true);
+            m_selectedLayerLabel->setFont(font);
+        }
 
 
         m_layerOpacitySpinBox = new QSpinBox(m_layerSettingsGroup);
@@ -706,37 +725,44 @@ namespace scopeone::ui
         m_scaleBarCheckBox->setToolTip(QStringLiteral("Display calibrated scale bar in viewport"));
         m_scaleBarCheckBox->setChecked(true);
 
-        layerSettingsLayout->addWidget(m_selectedLayerLabel, 0, 0, 1, 6);
+        layerSettingsLayout->addWidget(m_selectedLayerLabel, 0, 0, 1, 4);
         layerSettingsLayout->addWidget(new QLabel(QStringLiteral("Opacity:"), m_layerSettingsGroup), 1, 0);
-        layerSettingsLayout->addWidget(m_layerOpacitySpinBox, 1, 1, Qt::AlignLeft);
+        layerSettingsLayout->addWidget(m_layerOpacitySpinBox, 1, 1);
         layerSettingsLayout->addWidget(new QLabel(QStringLiteral("Gamma:"), m_layerSettingsGroup), 1, 2);
-        layerSettingsLayout->addWidget(m_layerGammaSpinBox, 1, 3, Qt::AlignLeft);
+        layerSettingsLayout->addWidget(m_layerGammaSpinBox, 1, 3);
         layerSettingsLayout->addWidget(new QLabel(QStringLiteral("Color:"), m_layerSettingsGroup), 2, 0);
         layerSettingsLayout->addWidget(m_layerColormapComboBox, 2, 1);
         layerSettingsLayout->addWidget(new QLabel(QStringLiteral("Blend:"), m_layerSettingsGroup), 2, 2);
-        layerSettingsLayout->addWidget(m_layerBlendingComboBox, 2, 3, 1, 3);
-        layerSettingsLayout->addWidget(m_clippingCheckBox, 3, 0, 1, 3);
-        layerSettingsLayout->addWidget(m_scaleBarCheckBox, 3, 3, 1, 3);
+        layerSettingsLayout->addWidget(m_layerBlendingComboBox, 2, 3);
+        layerSettingsLayout->addWidget(m_clippingCheckBox, 3, 0, 1, 2);
+        layerSettingsLayout->addWidget(m_scaleBarCheckBox, 3, 2, 1, 2);
+        layerSettingsLayout->setColumnStretch(1, 1);
+        layerSettingsLayout->setColumnStretch(3, 1);
 
         auto* transformGroup = new QGroupBox(QStringLiteral("Transform"), this);
         auto* transformLayout = new QGridLayout(transformGroup);
         transformLayout->setContentsMargins(6, 6, 6, 6);
+        transformLayout->setHorizontalSpacing(6);
+        transformLayout->setVerticalSpacing(4);
         auto* alignXLabel = new QLabel("X offset:", transformGroup);
         m_alignXSpinBox = new QSpinBox(transformGroup);
         m_alignXSpinBox->setRange(-1000, 1000);
         m_alignXSpinBox->setValue(0);
+        m_alignXSpinBox->setSuffix(QStringLiteral(" px"));
         m_alignXSpinBox->setKeyboardTracking(false);
 
         auto* alignYLabel = new QLabel("Y offset:", transformGroup);
         m_alignYSpinBox = new QSpinBox(transformGroup);
         m_alignYSpinBox->setRange(-1000, 1000);
         m_alignYSpinBox->setValue(0);
+        m_alignYSpinBox->setSuffix(QStringLiteral(" px"));
         m_alignYSpinBox->setKeyboardTracking(false);
 
         auto* alignZoomLabel = new QLabel("Scale:", transformGroup);
         m_alignZoomSpinBox = new QSpinBox(transformGroup);
         m_alignZoomSpinBox->setRange(10, 500);
         m_alignZoomSpinBox->setValue(100);
+        m_alignZoomSpinBox->setSuffix(QStringLiteral("%"));
         m_alignZoomSpinBox->setToolTip("Source camera display scale percent");
         m_alignZoomSpinBox->setKeyboardTracking(false);
 
@@ -746,20 +772,23 @@ namespace scopeone::ui
         fitButtonToText(alignResetButton);
         alignResetButton->setToolTip("Reset offset and flip");
 
-        transformLayout->addWidget(alignXLabel, 0, 0);
-        transformLayout->addWidget(m_alignXSpinBox, 0, 1, Qt::AlignLeft);
-        transformLayout->addWidget(alignYLabel, 0, 2);
-        transformLayout->addWidget(m_alignYSpinBox, 0, 3, Qt::AlignLeft);
-        transformLayout->addWidget(alignZoomLabel, 1, 0);
-        transformLayout->addWidget(m_alignZoomSpinBox, 1, 1, Qt::AlignLeft);
-        transformLayout->addWidget(m_alignFlipXCheckBox, 1, 2, Qt::AlignLeft);
-        transformLayout->addWidget(m_alignFlipYCheckBox, 1, 3, Qt::AlignLeft);
-        transformLayout->addWidget(alignResetButton, 1, 4, Qt::AlignLeft);
-        transformLayout->setColumnStretch(5, 1);
+        auto* transformActionsLayout = new QHBoxLayout();
+        transformActionsLayout->setContentsMargins(0, 0, 0, 0);
+        transformActionsLayout->setSpacing(6);
+        transformActionsLayout->addWidget(m_alignFlipXCheckBox);
+        transformActionsLayout->addWidget(m_alignFlipYCheckBox);
+        transformActionsLayout->addStretch(1);
+        transformActionsLayout->addWidget(alignResetButton);
 
-        alignXLabel->setMinimumWidth(20);
-        alignYLabel->setMinimumWidth(20);
-        alignZoomLabel->setMinimumWidth(60);
+        transformLayout->addWidget(alignXLabel, 0, 0);
+        transformLayout->addWidget(m_alignXSpinBox, 0, 1);
+        transformLayout->addWidget(alignYLabel, 0, 2);
+        transformLayout->addWidget(m_alignYSpinBox, 0, 3);
+        transformLayout->addWidget(alignZoomLabel, 1, 0);
+        transformLayout->addWidget(m_alignZoomSpinBox, 1, 1);
+        transformLayout->addLayout(transformActionsLayout, 1, 2, 1, 2);
+        transformLayout->setColumnStretch(1, 1);
+        transformLayout->setColumnStretch(3, 1);
 
         auto* surfaceViewGroup = new QGroupBox(QStringLiteral("Surface View"), this);
         auto* surfaceViewLayout = new QGridLayout(surfaceViewGroup);
@@ -794,14 +823,21 @@ namespace scopeone::ui
         auto* reset3dButton = new QPushButton(QStringLiteral("Reset View"), surfaceViewGroup);
         reset3dButton->setMaximumWidth(84);
 
+        auto* surfaceOptionsLayout = new QHBoxLayout();
+        surfaceOptionsLayout->setContentsMargins(0, 0, 0, 0);
+        surfaceOptionsLayout->setSpacing(6);
+        surfaceOptionsLayout->addWidget(m_3dWireframeCheckBox);
+        surfaceOptionsLayout->addWidget(m_3dColorbarCheckBox);
+        surfaceOptionsLayout->addStretch(1);
+        surfaceOptionsLayout->addWidget(reset3dButton);
+
         surfaceViewLayout->addWidget(new QLabel(QStringLiteral("Mode:"), surfaceViewGroup), 0, 0);
-        surfaceViewLayout->addWidget(m_viewDimensionCombo, 0, 1, 1, 3);
+        surfaceViewLayout->addWidget(m_viewDimensionCombo, 0, 1, 1, 2);
         surfaceViewLayout->addWidget(new QLabel(QStringLiteral("Z-Scale:"), surfaceViewGroup), 1, 0);
         surfaceViewLayout->addWidget(m_3dZScaleSlider, 1, 1);
         surfaceViewLayout->addWidget(m_3dZScaleSpinBox, 1, 2);
-        surfaceViewLayout->addWidget(m_3dWireframeCheckBox, 2, 0, 1, 2);
-        surfaceViewLayout->addWidget(m_3dColorbarCheckBox, 2, 2);
-        surfaceViewLayout->addWidget(reset3dButton, 2, 3, 1, 1, Qt::AlignLeft);
+        surfaceViewLayout->addLayout(surfaceOptionsLayout, 2, 0, 1, 3);
+        surfaceViewLayout->setColumnStretch(1, 1);
 
         connect(m_viewDimensionCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
                 this, [this](int index)
@@ -891,6 +927,36 @@ namespace scopeone::ui
                 m_sceneModel->setLayerDisplayLevels(layerKey, minLevel, maxLevel, layer.display.levelDomainMax);
             }
         });
+        const auto applyManualLevels = [this](bool editedMin)
+        {
+            const QString layerKey = currentLayerKey();
+            scopeone::core::DocumentLayer layer;
+            if (!m_sceneModel->findLayer(layerKey, layer))
+            {
+                return;
+            }
+            const int domainMax = qMax(1, layer.display.levelDomainMax);
+            int minLevel = std::clamp(m_layerMinLevelSpinBox->value(), 0, domainMax - 1);
+            int maxLevel = std::clamp(m_layerMaxLevelSpinBox->value(), 1, domainMax);
+            if (minLevel >= maxLevel)
+            {
+                if (editedMin)
+                {
+                    maxLevel = qMin(domainMax, minLevel + 1);
+                }
+                else
+                {
+                    minLevel = qMax(0, maxLevel - 1);
+                }
+            }
+            m_workspace->setLayerAutoStretchEnabled(layerKey, false);
+            m_layerAutoStretchCheckBox->setChecked(false);
+            m_sceneModel->setLayerDisplayLevels(layerKey, minLevel, maxLevel, domainMax);
+        };
+        connect(m_layerMinLevelSpinBox, QOverload<int>::of(&QSpinBox::valueChanged),
+                this, [applyManualLevels](int) { applyManualLevels(true); });
+        connect(m_layerMaxLevelSpinBox, QOverload<int>::of(&QSpinBox::valueChanged),
+                this, [applyManualLevels](int) { applyManualLevels(false); });
         m_layerHistogramWidget->setOnAutoLevelsRequested([this]()
         {
             m_workspace->autoLayerLevels(currentLayerKey());
@@ -932,12 +998,17 @@ namespace scopeone::ui
         int row = 0;
         const auto addLayerRow = [&](const QString& layerKey)
         {
-            QCheckBox* visibleCheckBox = new QCheckBox(m_layerTable);
+            auto* checkContainer = new QWidget(m_layerTable);
+            auto* checkLayout = new QHBoxLayout(checkContainer);
+            checkLayout->setContentsMargins(0, 0, 0, 0);
+            checkLayout->setAlignment(Qt::AlignCenter);
+            QCheckBox* visibleCheckBox = new QCheckBox(checkContainer);
             visibleCheckBox->setProperty("layerKey", layerKey);
             connect(visibleCheckBox, &QCheckBox::toggled,
                     this, &DeviceControlWidget::onPreviewLayerVisibleToggled);
             visibleCheckBox->installEventFilter(this);
-            m_layerTable->setCellWidget(row, 0, visibleCheckBox);
+            checkLayout->addWidget(visibleCheckBox);
+            m_layerTable->setCellWidget(row, 0, checkContainer);
 
             QTableWidgetItem* nameItem = new QTableWidgetItem(m_previewWidget->layerName(layerKey));
             nameItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable | Qt::ItemIsDragEnabled);
@@ -1044,6 +1115,8 @@ namespace scopeone::ui
         m_layerSettingsGroup->setEnabled(hasLayer);
         m_layerAutoButton->setEnabled(hasLayer);
         m_layerFullRangeButton->setEnabled(hasLayer);
+        m_layerMinLevelSpinBox->setEnabled(hasLayer);
+        m_layerMaxLevelSpinBox->setEnabled(hasLayer);
         m_layerAutoStretchCheckBox->setEnabled(hasLayer);
         if (!hasLayer)
         {
@@ -1063,6 +1136,8 @@ namespace scopeone::ui
         const QSignalBlocker colormapBlocker(m_layerColormapComboBox);
         const QSignalBlocker blendingBlocker(m_layerBlendingComboBox);
         const QSignalBlocker autoStretchBlocker(m_layerAutoStretchCheckBox);
+        const QSignalBlocker minLevelBlocker(m_layerMinLevelSpinBox);
+        const QSignalBlocker maxLevelBlocker(m_layerMaxLevelSpinBox);
         const QSignalBlocker xBlocker(m_alignXSpinBox);
         const QSignalBlocker yBlocker(m_alignYSpinBox);
         const QSignalBlocker zoomBlocker(m_alignZoomSpinBox);
@@ -1076,6 +1151,11 @@ namespace scopeone::ui
         m_layerOpacitySpinBox->setEnabled(layer.display.blending != QStringLiteral("Opaque"));
         m_layerHistogramWidget->setLevels(
             layer.display.levelMin, layer.display.levelMax, layer.display.levelDomainMax);
+        const int domainMax = qMax(1, layer.display.levelDomainMax);
+        m_layerMinLevelSpinBox->setRange(0, domainMax);
+        m_layerMaxLevelSpinBox->setRange(0, domainMax);
+        m_layerMinLevelSpinBox->setValue(layer.display.levelMin);
+        m_layerMaxLevelSpinBox->setValue(layer.display.levelMax);
         m_alignXSpinBox->setValue(transform.offsetX);
         m_alignYSpinBox->setValue(transform.offsetY);
         m_alignZoomSpinBox->setValue(transform.zoomPercent);

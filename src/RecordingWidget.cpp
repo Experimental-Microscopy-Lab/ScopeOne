@@ -512,21 +512,32 @@ namespace scopeone::ui
         captureLayout->setVerticalSpacing(4);
 
         m_detectorCombo = new QComboBox(this);
+        const int labelColWidth = fontMetrics().horizontalAdvance(QStringLiteral("Interval (ms):")) + 6;
+        auto* detectorLabel = new QLabel("Detector:", this);
+        detectorLabel->setMinimumWidth(labelColWidth);
         m_detectorCombo->addItem("All");
-        captureLayout->addWidget(new QLabel("Detector:", this), 0, 0);
+        captureLayout->addWidget(detectorLabel, 0, 0);
         captureLayout->addWidget(m_detectorCombo, 0, 1, 1, 2);
 
         m_saveDirLineEdit = new QLineEdit(this);
         m_browseButton = new QPushButton("Browse", this);
-        captureLayout->addWidget(new QLabel("Save Dir:", this), 1, 0);
+        auto* saveDirLabel = new QLabel("Save Dir:", this);
+        saveDirLabel->setMinimumWidth(labelColWidth);
+        captureLayout->addWidget(saveDirLabel, 1, 0);
         captureLayout->addWidget(m_saveDirLineEdit, 1, 1);
         captureLayout->addWidget(m_browseButton, 1, 2);
 
         m_fileNameLineEdit = new QLineEdit(this);
         m_autoNameButton = new QPushButton("Auto", this);
-        captureLayout->addWidget(new QLabel("File Name:", this), 2, 0);
+        const int actionButtonWidth = qMax(m_browseButton->sizeHint().width(), m_autoNameButton->sizeHint().width());
+        m_browseButton->setFixedWidth(actionButtonWidth);
+        m_autoNameButton->setFixedWidth(actionButtonWidth);
+        auto* fileNameLabel = new QLabel("File Name:", this);
+        fileNameLabel->setMinimumWidth(labelColWidth);
+        captureLayout->addWidget(fileNameLabel, 2, 0);
         captureLayout->addWidget(m_fileNameLineEdit, 2, 1);
         captureLayout->addWidget(m_autoNameButton, 2, 2);
+        captureLayout->setColumnStretch(1, 1);
 
         contentLayout->addWidget(captureGroup);
 
@@ -540,8 +551,11 @@ namespace scopeone::ui
         m_formatCombo->addItem("OME-Zarr", static_cast<int>(scopeone::core::RecordingFormat::OmeZarr));
         m_formatCombo->addItem("TIFF", static_cast<int>(scopeone::core::RecordingFormat::Tiff));
         m_formatCombo->addItem("Binary", static_cast<int>(scopeone::core::RecordingFormat::Binary));
-        formatLayout->addWidget(new QLabel("Raw Format:", this), 0, 0);
-        formatLayout->addWidget(m_formatCombo, 0, 1, 1, 2);
+        auto* rawFormatLabel = new QLabel("Raw Format:", this);
+        rawFormatLabel->setMinimumWidth(labelColWidth);
+        formatLayout->addWidget(rawFormatLabel, 0, 0);
+        formatLayout->addWidget(m_formatCombo, 0, 1);
+        formatLayout->setColumnStretch(1, 1);
 
         m_compressionCheck = new QCheckBox("Compression", this);
         m_compressionCheck->setChecked(false);
@@ -549,16 +563,21 @@ namespace scopeone::ui
         m_compressionLevelSpin->setRange(0, 9);
         m_compressionLevelSpin->setValue(6);
         m_compressionLevelSpin->setMaximumWidth(60);
-        formatLayout->addWidget(m_compressionCheck, 1, 0);
-        formatLayout->addWidget(new QLabel("Level:", this), 1, 1);
-        formatLayout->addWidget(m_compressionLevelSpin, 1, 2);
+        auto* compressionRow = new QHBoxLayout();
+        compressionRow->setContentsMargins(0, 0, 0, 0);
+        compressionRow->setSpacing(6);
+        compressionRow->addWidget(m_compressionCheck);
+        compressionRow->addStretch(1);
+        compressionRow->addWidget(new QLabel("Level:", this));
+        compressionRow->addWidget(m_compressionLevelSpin);
+        formatLayout->addLayout(compressionRow, 1, 0, 1, 2);
 
         m_pyramidCheck = new QCheckBox("Resolution pyramid", this);
         m_pyramidCheck->setChecked(false);
         m_pyramidCheck->setToolTip(
             "OME-Zarr only. Adds half-resolution levels so large images open quickly "
             "in viewers such as napari. Uses about one third more disk space.");
-        formatLayout->addWidget(m_pyramidCheck, 2, 0, 1, 3);
+        formatLayout->addWidget(m_pyramidCheck, 2, 0, 1, 2);
 
         contentLayout->addWidget(formatGroup);
 
@@ -574,13 +593,17 @@ namespace scopeone::ui
         m_framesSpin = new QSpinBox(this);
         m_framesSpin->setRange(1, 1000000);
         m_framesSpin->setValue(100);
-        mdaLayout->addRow("Frames:", m_framesSpin);
+        auto* framesLabel = new QLabel("Frames:", this);
+        framesLabel->setMinimumWidth(labelColWidth);
+        mdaLayout->addRow(framesLabel, m_framesSpin);
 
         m_mdaIntervalSpin = new QDoubleSpinBox(this);
         m_mdaIntervalSpin->setRange(0.0, 1000000.0);
         m_mdaIntervalSpin->setDecimals(1);
         m_mdaIntervalSpin->setValue(0.0);
-        mdaLayout->addRow("Interval (ms):", m_mdaIntervalSpin);
+        auto* intervalLabel = new QLabel("Interval (ms):", this);
+        intervalLabel->setMinimumWidth(labelColWidth);
+        mdaLayout->addRow(intervalLabel, m_mdaIntervalSpin);
 
         mdaLayout = m_zSection->form();
         m_mdaEnableZCheck = new QCheckBox("Enable Z Stack", this);

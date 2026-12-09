@@ -142,6 +142,8 @@ namespace scopeone::ui
         QComboBox* m_layerBlendingComboBox{nullptr};
         QPushButton* m_layerAutoButton{nullptr};
         QPushButton* m_layerFullRangeButton{nullptr};
+        QSpinBox* m_layerMinLevelSpinBox{nullptr};
+        QSpinBox* m_layerMaxLevelSpinBox{nullptr};
         QCheckBox* m_layerAutoStretchCheckBox{nullptr};
         QCheckBox* m_clippingCheckBox{nullptr};
         QCheckBox* m_scaleBarCheckBox{nullptr};
