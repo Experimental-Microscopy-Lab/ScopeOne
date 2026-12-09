@@ -138,6 +138,19 @@ namespace scopeone::ui
             }
         }
 
+        // Update a status bar indicator with a colored status dot
+        void setStatusIndicator(QLabel* label, const QString& text, const QString& tooltip, const QColor& dotColor)
+        {
+            const QString richText = QStringLiteral("<span style='color:%1;'>&#9679;</span> %2")
+                                         .arg(dotColor.name(), text.toHtmlEscaped());
+            setStatusLabelText(label, richText, tooltip);
+        }
+
+        constexpr QRgb kStatusIdleColor = 0x888d94;
+        constexpr QRgb kStatusLiveColor = 0x2ecc71;
+        constexpr QRgb kStatusProcessingColor = 0x3b82f6;
+        constexpr QRgb kStatusRecordingColor = 0xef4444;
+
         // Single key shortcuts stay out of the way while text is typed
         bool isTextInput(const QWidget* widget)
         {
@@ -406,9 +419,11 @@ namespace scopeone::ui
                     }
                     m_deviceControlWidget->setPreviewRunning(running);
                     m_deviceControlWidget->setControlTargetEnabled(!running);
-                    setStatusLabelText(m_statusPreviewLabel,
+                    setStatusIndicator(m_statusPreviewLabel,
                                        running ? tr("Preview: Live") : tr("Preview: Idle"),
-                                       running ? tr("Preview is running") : tr("Preview is idle"));
+                                       running ? tr("Preview is running (click to stop)")
+                                               : tr("Preview is idle (click to start)"),
+                                       QColor::fromRgb(running ? kStatusLiveColor : kStatusIdleColor));
                     showStatusMessage(running ? tr("Live preview started") : tr("Live preview stopped"), 3000);
                 });
         connect(m_scopeonecore,
@@ -614,9 +629,10 @@ namespace scopeone::ui
                 this, [this]()
                 {
                     m_scopeonecore->imageWorkspace()->setActiveDocument({});
-                    setStatusLabelText(m_statusProcessingLabel,
+                    setStatusIndicator(m_statusProcessingLabel,
                                        tr("Processing: Live"),
-                                       tr("Processing is running"));
+                                       tr("Processing is running (click to open Process panel)"),
+                                       QColor::fromRgb(kStatusProcessingColor));
                     showStatusMessage(tr("Image processing started"), 3000);
                     const QStringList availableCameraIds = m_previewWidget->availableCameraIds();
                     QStringList visibleLayerKeys;
@@ -631,9 +647,10 @@ namespace scopeone::ui
         connect(m_imageProcessingWidget, &ImageProcessingWidget::processingStopped,
                 this, [this]()
                 {
-                    setStatusLabelText(m_statusProcessingLabel,
+                    setStatusIndicator(m_statusProcessingLabel,
                                        tr("Processing: Off"),
-                                       tr("Processing is off"));
+                                       tr("Processing is off (click to open Process panel)"),
+                                       QColor::fromRgb(kStatusIdleColor));
                     showStatusMessage(tr("Image processing stopped"), 3000);
                     const QStringList visibleLayerKeys =
                         rawLayerKeys(m_previewWidget->availableCameraIds());
@@ -710,9 +727,11 @@ namespace scopeone::ui
         connect(m_scopeonecore, &scopeone::core::ScopeOneCore::recordingStateChanged,
                 this, [this](bool recording)
                 {
-                    setStatusLabelText(m_statusRecordingLabel,
+                    setStatusIndicator(m_statusRecordingLabel,
                                        recording ? tr("Recording: Active") : tr("Recording: Idle"),
-                                       recording ? tr("Recording is active") : tr("Recording is idle"));
+                                       recording ? tr("Recording is active (click to open Recording panel)")
+                                                 : tr("Recording is idle (click to open Recording panel)"),
+                                       QColor::fromRgb(recording ? kStatusRecordingColor : kStatusIdleColor));
                     {
                         const QSignalBlocker blocker(m_recordAction);
                         m_recordAction->setChecked(recording);
@@ -828,6 +847,22 @@ namespace scopeone::ui
         });
         setCentralWidget(m_imageWorkspace->viewerHost());
         m_welcome = new WelcomeOverlay(this);
+        {
+            QDir dir(QCoreApplication::applicationDirPath());
+            for (int depth = 0; depth < 4; ++depth)
+            {
+                const QString candidate = dir.filePath(QStringLiteral("config/MMConfig_demo.cfg"));
+                if (QFileInfo::exists(candidate))
+                {
+                    m_welcome->setDemoConfiguration(QFileInfo(candidate).absoluteFilePath());
+                    break;
+                }
+                if (!dir.cdUp())
+                {
+                    break;
+                }
+            }
+        }
         installEventFilter(this);
         m_imageWorkspace->viewerHost()->installEventFilter(this);
         connect(m_welcome, &WelcomeOverlay::openImageRequested, this, &MainWindow::openImageDialog);
@@ -1114,6 +1149,24 @@ namespace scopeone::ui
             QGuiApplication::clipboard()->setText(m_statusCursorLabel->text());
             showStatusMessage(tr("Copied the pixel readout"), 2500);
         }
+        else if (watched == m_statusPreviewLabel && event->type() == QEvent::MouseButtonRelease)
+        {
+            if (m_liveAction && m_liveAction->isEnabled())
+            {
+                m_liveAction->trigger();
+            }
+            return true;
+        }
+        else if (watched == m_statusProcessingLabel && event->type() == QEvent::MouseButtonRelease)
+        {
+            showDock(m_processDockWidget);
+            return true;
+        }
+        else if (watched == m_statusRecordingLabel && event->type() == QEvent::MouseButtonRelease)
+        {
+            showDock(m_recordingDockWidget);
+            return true;
+        }
         return QMainWindow::eventFilter(watched, event);
     }
 
@@ -1180,14 +1233,29 @@ namespace scopeone::ui
         m_statusCursorLabel->installEventFilter(this);
         configureStatusLabel(m_statusCursorLabel, 260, 480, tr("Pixel readout"));
 
-        m_statusPreviewLabel = new QLabel(tr("Preview: Idle"), this);
-        configureStatusLabel(m_statusPreviewLabel, 100, 130, tr("Preview state"));
+        m_statusPreviewLabel = new QLabel(this);
+        configureStatusLabel(m_statusPreviewLabel, 110, 145, tr("Preview state (click to toggle)"));
+        m_statusPreviewLabel->setTextFormat(Qt::RichText);
+        m_statusPreviewLabel->setCursor(Qt::PointingHandCursor);
+        m_statusPreviewLabel->installEventFilter(this);
+        setStatusIndicator(m_statusPreviewLabel, tr("Preview: Idle"),
+                           tr("Preview is idle (click to start)"), QColor::fromRgb(kStatusIdleColor));
 
-        m_statusProcessingLabel = new QLabel(tr("Processing: Off"), this);
-        configureStatusLabel(m_statusProcessingLabel, 120, 150, tr("Processing state"));
+        m_statusProcessingLabel = new QLabel(this);
+        configureStatusLabel(m_statusProcessingLabel, 130, 165, tr("Processing state (click to open Process panel)"));
+        m_statusProcessingLabel->setTextFormat(Qt::RichText);
+        m_statusProcessingLabel->setCursor(Qt::PointingHandCursor);
+        m_statusProcessingLabel->installEventFilter(this);
+        setStatusIndicator(m_statusProcessingLabel, tr("Processing: Off"),
+                           tr("Processing is off (click to open Process panel)"), QColor::fromRgb(kStatusIdleColor));
 
-        m_statusRecordingLabel = new QLabel(tr("Recording: Idle"), this);
-        configureStatusLabel(m_statusRecordingLabel, 120, 150, tr("Recording state"));
+        m_statusRecordingLabel = new QLabel(this);
+        configureStatusLabel(m_statusRecordingLabel, 130, 165, tr("Recording state (click to open Recording panel)"));
+        m_statusRecordingLabel->setTextFormat(Qt::RichText);
+        m_statusRecordingLabel->setCursor(Qt::PointingHandCursor);
+        m_statusRecordingLabel->installEventFilter(this);
+        setStatusIndicator(m_statusRecordingLabel, tr("Recording: Idle"),
+                           tr("Recording is idle (click to open Recording panel)"), QColor::fromRgb(kStatusIdleColor));
 
         m_imageOpenProgress = new QProgressBar(this);
         m_imageOpenProgress->setRange(0, 100);
@@ -1530,11 +1598,11 @@ namespace scopeone::ui
                 this, [this]() { AboutDialog::showAbout(this); });
 
         // A search field for the commands of all menus at the right end of the menu bar, like the
-        // search of ImageJ. The key L goes to it.
+        // search of ImageJ. L or Ctrl+K focuses it.
         auto* commandSearch = new CommandSearchBox(menuBar(), menuBar());
         menuBar()->setCornerWidget(commandSearch, Qt::TopRightCorner);
         auto* searchAction = new QAction(tr("Search Commands"), this);
-        searchAction->setShortcut(QKeySequence(Qt::Key_L));
+        searchAction->setShortcuts({QKeySequence(Qt::Key_L), QKeySequence(QStringLiteral("Ctrl+K"))});
         searchAction->setShortcutContext(Qt::ApplicationShortcut);
         connect(searchAction, &QAction::triggered, this, [this, commandSearch]()
         {
@@ -1794,9 +1862,10 @@ namespace scopeone::ui
     void MainWindow::applyNoCameraState()
     {
         m_previewWidget->setAvailableCameraIds({});
-        setStatusLabelText(m_statusPreviewLabel,
+        setStatusIndicator(m_statusPreviewLabel,
                            tr("Preview: Idle"),
-                           tr("Preview is idle"));
+                           tr("Preview is idle (click to start)"),
+                           QColor::fromRgb(kStatusIdleColor));
         clearCursorStatus();
         m_deviceControlWidget->setControlTargets({});
         m_deviceControlWidget->onCameraInitialized(false);

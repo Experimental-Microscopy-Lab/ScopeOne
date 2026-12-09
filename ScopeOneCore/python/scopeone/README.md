@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/license-BSD--3--Clause-green?style=flat-square" alt="BSD-3-Clause License">
 </p>
 
-**Python client and processing SDK for [ScopeOne](https://github.com/Experimental-Microscopy-Lab/ScopeOne)** — control microscopes from scripts or notebooks, transfer frames as NumPy arrays over shared memory, automate multi-dimensional acquisitions, and write live Python image-processing modules.
+**Python client and processing SDK for [ScopeOne](https://github.com/Experimental-Microscopy-Lab/ScopeOne).** Control microscopes from scripts or notebooks, transfer frames as NumPy arrays over shared memory, automate multi-dimensional acquisitions, and write live Python image-processing modules.
 
 > **Looking for a napari GUI?** See [`napari-scopeone`](https://github.com/Experimental-Microscopy-Lab/ScopeOne/blob/main/ScopeOneCore/python/napari-scopeone/README.md), a napari dock plugin built on this package.
 
@@ -14,12 +14,12 @@
 
 ## Highlights
 
-- **Fast NumPy frame transfer** — Pull live frames, recorded stacks, or viewer layers into `np.ndarray` over local shared memory, and push processed arrays back to ScopeOne.
-- **Full hardware control** — Manage cameras, exposure, ROI, XY/Z stages, configuration presets, and light sources with hardware safety limits enforced by ScopeOne Core.
-- **Multi-dimensional acquisition (MDA)** — Run burst, time-lapse, Z-stack, multi-position, and multi-channel experiments with OME-TIFF / OME-Zarr streaming, autofocus, and hardware sequencing.
-- **Live Python processing modules** — Decorate any NumPy/SciPy/PyTorch function with `@module` to run it inside ScopeOne's real-time pipeline with auto-generated GUI controls and live measurements.
-- **Reactive automation** — Subscribe to Core events, configure zero-latency Core triggers (with pre-trigger ring buffers), or step into every acquisition event with `before_event` / `after_event` hooks.
-- **GUI or headless** — Connects to a running ScopeOne desktop app or a headless instance (`ScopeOne --headless --config ...`).
+- **Out-of-process, compute/control split:** Runs in your own `venv`, `conda`, or `uv` environment without an embedded Python runtime in ScopeOne. In-pipeline `@module` functions (`scopeone.processing`) stay isolated to image computation and measurements, while `scopeone.ScopeOne` handles hardware control, MDA, and hooks over the Local API.
+- **Fast NumPy frame transfer:** Pull live frames, recorded stacks, or viewer layers into `np.ndarray` over local shared memory, and push processed arrays back to ScopeOne.
+- **Full hardware control:** Manage cameras, exposure, ROI, XY/Z stages, configuration presets, and light sources with hardware safety limits enforced by ScopeOne Core.
+- **Multi-dimensional acquisition (MDA):** Run burst, time-lapse, Z-stack, multi-position, and multi-channel experiments with OME-TIFF / OME-Zarr streaming, autofocus, and hardware sequencing.
+- **Reactive automation:** Subscribe to Core events, configure Core triggers (with pre-trigger ring buffers), or step into every acquisition event with `before_event` / `after_event` hooks.
+- **GUI or headless:** Connects to a running ScopeOne desktop app or a headless instance (`ScopeOne --headless --config ...`).
 
 ---
 
@@ -77,7 +77,7 @@ with ScopeOne() as scope:
 
 ## Core Workflows
 
-### 1. Hardware, Stages & Presets
+### 1. Hardware, Stages, and Presets
 
 ```python
 with ScopeOne() as scope:
@@ -95,7 +95,7 @@ with ScopeOne() as scope:
     scope.move_xy_relative(100.0, 0.0)
     scope.move_z_to(12.5)
 
-    # Configuration groups & presets
+    # Configuration groups and presets
     scope.set_config("Channel", "FITC")
 ```
 
@@ -134,7 +134,7 @@ with ScopeOne() as scope:
 
 > **Tip:** Both `scope.record(...)` and `scope.start_experiment(...)` return a `RecordingSession`. Use it as a context manager (`with ... as session:`) or call `session.close()` when done to release retained frames from memory.
 
-### 3. Live Viewer, Processing & Analysis
+### 3. Live Viewer, Processing, and Analysis
 
 Pull frames from ScopeOne, process them in Python, and push results straight back into the live viewer or pipeline:
 
@@ -147,7 +147,7 @@ with ScopeOne() as scope:
     flipped = np.flipud(live.image)
     layer_key = scope.show_frame(live, image=flipped, layer_id="py_live", name="Flipped")
 
-    # Adjust layer display & inspect image statistics
+    # Adjust layer display and inspect image statistics
     scope.set_layer_layout("overlay")
     scope.set_layer_display(layer_key, colormap="Fire", opacity_percent=80)
     scope.auto_layer_levels(layer_key)
@@ -202,7 +202,7 @@ def peak(image):
     return image, [{"name": "peak", "value": float(image[y, x]), "x": int(x), "y": int(y)}]
 ```
 
-### Registering & configuring the Python interpreter
+### Registering and configuring the Python interpreter
 
 1. Save your script anywhere and add it in ScopeOne via **Python → Add Script…** in the pipeline panel, or programmatically via `scope.add_python_script("path/to/script.py")`.
 2. ScopeOne remembers added scripts across restarts and records them in saved pipelines/experiments. Re-add a script after modifying its module list or parameters; remove it with **Python → Remove Script** or `scope.remove_python_script(...)`.
@@ -211,7 +211,7 @@ def peak(image):
 
 ---
 
-## Events, Triggers & Hooks
+## Events, Triggers, and Hooks
 
 ### Events
 
@@ -305,7 +305,7 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 `Frame` exposes image data as `frame.image` (`np.ndarray`) and typed metadata attributes: `camera`, `width`, `height`, `pixel_format`, `bits_per_sample`, `frame_index`, `timestamp_ns`, `source_roi`, `module_index`, `next_module_index`, and `start_module_index`.
 
 <details>
-<summary><strong>Lifecycle, State &amp; Events</strong></summary>
+<summary><strong>Lifecycle, State, and Events</strong></summary>
 
 - `ScopeOne.version()`
 - `ScopeOne.status()`
@@ -323,7 +323,7 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 </details>
 
 <details>
-<summary><strong>Hardware, Cameras, Stages, Presets &amp; Light Sources</strong></summary>
+<summary><strong>Hardware, Cameras, Stages, Presets, and Light Sources</strong></summary>
 
 - `ScopeOne.camera_ids()`
 - `ScopeOne.loaded_devices()`
@@ -356,7 +356,7 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 </details>
 
 <details>
-<summary><strong>Preview, Image Windows, Layers, Analysis &amp; Markups</strong></summary>
+<summary><strong>Preview, Image Windows, Layers, Analysis, and Markups</strong></summary>
 
 - `ScopeOne.start_preview(camera="All")` / `ScopeOne.stop_preview(camera="All")`
 - `ScopeOne.image_windows()` / `ScopeOne.open_image_window(session_id, title=None, camera_id=None)`
@@ -381,7 +381,7 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 </details>
 
 <details>
-<summary><strong>Processing Pipeline, Triggers &amp; Hooks</strong></summary>
+<summary><strong>Processing Pipeline, Triggers, and Hooks</strong></summary>
 
 - `ScopeOne.processing_state()` / `ScopeOne.processing_modules()`
 - `ScopeOne.set_processing_bit_depth(bit_depth)`
@@ -404,7 +404,7 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 </details>
 
 <details>
-<summary><strong>Experiments &amp; RecordingSession</strong></summary>
+<summary><strong>Experiments and RecordingSession</strong></summary>
 
 - `ScopeOne.experiment_document()` / `ScopeOne.validate_experiment(document)`
 - `ScopeOne.save_experiment(file_path, document)` / `ScopeOne.load_experiment(file_path)`
@@ -421,12 +421,12 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 
 ---
 
-## Advanced & Protocol Reference
+## Advanced and Protocol Reference
 
 For developers building custom clients, agent adapters, or inspecting the underlying Local API wire protocol:
 
 <details>
-<summary><strong>Local API Transport, Framing &amp; Frame Transfer</strong></summary>
+<summary><strong>Local API Transport, Framing, and Frame Transfer</strong></summary>
 
 ScopeOne uses one local control channel for JSON commands and one shared-memory block for frame transfer.
 
@@ -448,14 +448,14 @@ ScopeOne uses one local control channel for JSON commands and one shared-memory 
 </details>
 
 <details>
-<summary><strong>Multi-Channel &amp; MDA Experiment Plan Fields</strong></summary>
+<summary><strong>Multi-Channel and MDA Experiment Plan Fields</strong></summary>
 
 Experiment documents (schema version 2) are parsed strictly: every schema field is required, unknown fields are rejected, and plans whose exposures, positions, Z positions, or channel presets exceed `ScopeOneLimit` ranges are rejected by `validate_experiment`.
 
 - **Multi-channel fields:**
-  - `channelGroup` & `channels`: each channel entry takes `preset`, `exposureMs` (`0` keeps `plan.exposureMs`), `zOffsetUm`, `zStack` (`false` acquires only the middle Z slice), `skipFrames` (`n` acquires every `(n + 1)`-th time point), optional `color` (`#RRGGBB`), and optional `cameraId`.
+  - `channelGroup` and `channels`: each channel entry takes `preset`, `exposureMs` (`0` keeps `plan.exposureMs`), `zOffsetUm`, `zStack` (`false` acquires only the middle Z slice), `skipFrames` (`n` acquires every `(n + 1)`-th time point), optional `color` (`#RRGGBB`), and optional `cameraId`.
   - `order`: axes from slowest to fastest (must include `Channel` when `channels` is non-empty; must start with `Time` for timed multi-frame MDA).
-- **Positions, timing, shutter & autofocus:**
+- **Positions, timing, shutter, and autofocus:**
   - `positions[i].label` (unique name) and `positions[i].z` (per-position focus; Z positions become relative offsets).
   - `timeIntervalsMs`: explicit gap list (`framesPerBurst - 1` values), mutually exclusive with `mdaIntervalMs`.
   - `keepShutterOpenSlices` / `keepShutterOpenChannels`: keep shutter open within Z or channel blocks; restored on completion.
@@ -467,7 +467,7 @@ Experiment documents (schema version 2) are parsed strictly: every schema field 
 </details>
 
 <details>
-<summary><strong>Action Log, Application Log &amp; Agent Adapters</strong></summary>
+<summary><strong>Action Log, Application Log, and Agent Adapters</strong></summary>
 
 - **Action log (`action_log(since=None)`):** Records every hardware/filesystem mutation, pipeline edit, trigger action, and equivalent GUI action (up to 10,000 entries) with `time`, `origin` (`api`, `console`, `trigger`, `gui`), `operation`, `parameters`, `success`, and `error`. Saved recordings include relevant entries as `actionLog` in `<baseName>_metadata.json`.
 - **Application log (`log(since=None, after=None)`):** Human-readable messages from ScopeOne, driver hosts (`driverhost:<driver>`), and Python modules (`python:<module>`), also written to `ScopeOne.log` / `ScopeOne.previous.log` in the app data `logs` folder. Micro-Manager adapters write to `CoreLog.txt` / `CoreLog-<camera>.txt`.

@@ -2039,11 +2039,11 @@ namespace scopeone::ui
                 const int textWidth = fm.horizontalAdvance(labelText);
                 const QRect badgeRect(item.area.left() + 8, item.area.top() + 8, textWidth + 14, fm.height() + 6);
 
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(QColor(15, 18, 22, 180));
+                painter.setPen(QPen(QColor(255, 255, 255, 55), 1));
+                painter.setBrush(QColor(15, 18, 22, 210));
                 painter.drawRoundedRect(badgeRect, 4, 4);
 
-                painter.setPen(QColor(230, 235, 240));
+                painter.setPen(QColor(240, 244, 248));
                 painter.drawText(badgeRect, Qt::AlignCenter, labelText);
                 overlayBadgeDrawn = true;
             }
@@ -4546,11 +4546,20 @@ namespace scopeone::ui
             event->accept();
             return;
         }
-        if (m_draft.purpose != DraftPurpose::None && event->key() == Qt::Key_Escape)
+        if (event->key() == Qt::Key_Escape)
         {
-            cancelDraft();
-            event->accept();
-            return;
+            if (m_draft.purpose != DraftPurpose::None)
+            {
+                cancelDraft();
+                event->accept();
+                return;
+            }
+            if (m_analysisTool != AnalysisTool::Select)
+            {
+                setAnalysisTool(AnalysisTool::Select);
+                event->accept();
+                return;
+            }
         }
         if (m_draft.polygonActive)
         {

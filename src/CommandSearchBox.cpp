@@ -32,8 +32,10 @@ namespace scopeone::ui
         , m_menuBar(menuBar)
     {
         setPlaceholderText(tr("Search commands (L)"));
+        setToolTip(tr("Search menu commands (L or Ctrl+K)"));
         setClearButtonEnabled(true);
-        setFixedWidth(240);
+        setMinimumWidth(140);
+        setMaximumWidth(200);
 
         // The list takes no focus, so that typing goes on in the field
         m_popup = new QListWidget(nullptr);
