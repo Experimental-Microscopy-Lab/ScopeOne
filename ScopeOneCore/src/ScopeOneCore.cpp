@@ -5,14 +5,13 @@
 
 #include "internal/FrameBufferUtils.h"
 #include "internal/FrameDeliveryMode.h"
-#include "internal/ImageProcessingFramework.h"
-#include "internal/ProcessingModuleRegistry.h"
-#include "internal/PythonProcessingModule.h"
+#include "internal/processing/ProcessingManager.h"
+#include "internal/processing/ProcessingModuleRegistry.h"
+#include "internal/processing/PythonProcessingModule.h"
 #include "internal/DriverHostClient.h"
 #include "internal/HardwareRuntime.h"
 #include "internal/ScopeOneProvider.h"
 #include "internal/CameraFrameDelivery.h"
-#include "internal/ParticleAnalysis.h"
 #include "internal/RecordingManager.h"
 #include "internal/StageMosaicManager.h"
 #include "internal/DaqDeviceManager.h"
@@ -755,7 +754,7 @@ namespace
 
 namespace scopeone::core
 {
-    using scopeone::core::internal::ImageProcessingManager;
+    using scopeone::core::internal::ProcessingManager;
     using scopeone::core::internal::HardwareRuntime;
     using scopeone::core::internal::ProcessingPipelineDefinition;
     using scopeone::core::internal::RecordingManager;
@@ -1279,7 +1278,7 @@ namespace scopeone::core
 
         HardwareRuntime* hardwareRuntime{nullptr};
         RecordingManager* recordingManager{nullptr};
-        ImageProcessingManager* imageProcessingManager{nullptr};
+        ProcessingManager* processingManager{nullptr};
         std::unique_ptr<internal::ProcessingModuleRegistry> processingModuleRegistry;
         // The module ids of each Python script that was read, by the absolute path of the script
         QHash<QString, QStringList> pythonScripts;
@@ -1493,8 +1492,6 @@ namespace scopeone::core
             "scopeone::core::ScopeOneCore::HistogramStats");
         qRegisterMetaType<scopeone::core::ScopeOneCore::LoadConfigResult>(
             "scopeone::core::ScopeOneCore::LoadConfigResult");
-        qRegisterMetaType<scopeone::core::ScopeOneCore::ParticleDetectionResult>(
-            "scopeone::core::ScopeOneCore::ParticleDetectionResult");
         qRegisterMetaType<scopeone::core::ImageFrame>("scopeone::core::ImageFrame");
         qRegisterMetaType<scopeone::core::SignalSourceState>(
             "scopeone::core::SignalSourceState");
@@ -1527,8 +1524,6 @@ namespace scopeone::core
         m_histogramThreadPool->setMaxThreadCount(1);
         m_hardwareThreadPool = std::make_unique<QThreadPool>();
         m_hardwareThreadPool->setMaxThreadCount(1);
-        m_analysisThreadPool = std::make_unique<QThreadPool>();
-        m_analysisThreadPool->setMaxThreadCount(1);
         m_sessionFrameThreadPool = std::make_unique<QThreadPool>();
         m_sessionFrameThreadPool->setMaxThreadCount(1);
         m_offlineProcessingThreadPool = std::make_unique<QThreadPool>();
@@ -1566,7 +1561,7 @@ namespace scopeone::core
                 this, &ScopeOneCore::signalSourcesChanged);
         connect(m_managers->daqDeviceManager, &internal::DaqDeviceManager::devicesChanged,
                 this, &ScopeOneCore::daqDevicesChanged);
-        m_managers->imageProcessingManager = new ImageProcessingManager(this);
+        m_managers->processingManager = new ProcessingManager(this);
         m_managers->stageMosaicManager = new StageMosaicManager(this, this);
         m_managers->recordingWriterStatus.reset(
             m_managers->recordingManager->recordedMaxBytes());
@@ -1748,13 +1743,13 @@ namespace scopeone::core
         connect(m_managers->stageMosaicManager, &StageMosaicManager::finished,
                 this, &ScopeOneCore::stageMosaicFinished);
 
-        connect(m_managers->imageProcessingManager, &ImageProcessingManager::imageProcessed,
+        connect(m_managers->processingManager, &ProcessingManager::imageProcessed,
                 this, &ScopeOneCore::handleProcessedFrame,
                 Qt::DirectConnection);
-        connect(m_managers->imageProcessingManager, &ImageProcessingManager::processingFrameFinished,
+        connect(m_managers->processingManager, &ProcessingManager::processingFrameFinished,
                 m_managers->hardwareRuntime, &HardwareRuntime::finishProcessingFrame,
                 Qt::DirectConnection);
-        connect(m_managers->imageProcessingManager, &ImageProcessingManager::processingError,
+        connect(m_managers->processingManager, &ProcessingManager::processingError,
                 this, [this](const QString& errorMessage)
                 {
                     // Logged once until another error comes or the processing starts again, as a
@@ -1766,7 +1761,7 @@ namespace scopeone::core
                     }
                     emit processingError(errorMessage);
                 });
-        connect(m_managers->imageProcessingManager, &ImageProcessingManager::measurementsReady,
+        connect(m_managers->processingManager, &ProcessingManager::measurementsReady,
                 this, &ScopeOneCore::handleMeasurements, Qt::QueuedConnection);
 
         // The stored settings that change how the core records and finds device adapters, the
@@ -1791,7 +1786,6 @@ namespace scopeone::core
     ScopeOneCore::~ScopeOneCore()
     {
         m_hardwareThreadPool->waitForDone();
-        m_analysisThreadPool->waitForDone();
         m_sessionFrameThreadPool->waitForDone();
         for (const auto& token : std::as_const(m_processingRequestCancelTokens))
         {
@@ -1803,8 +1797,8 @@ namespace scopeone::core
         m_configurationOperationRunning = false;
         unloadConfigurationForShutdown();
         m_histogramThreadPool->waitForDone();
-        delete m_managers->imageProcessingManager;
-        m_managers->imageProcessingManager = nullptr;
+        delete m_managers->processingManager;
+        m_managers->processingManager = nullptr;
     }
 
     // Return the public configuration lifecycle state
@@ -2080,10 +2074,9 @@ namespace scopeone::core
     // Stops camera runtime and clears state owned by the facade thread
     void ScopeOneCore::clearConfigurationRuntime(bool notify, bool stopCameras)
     {
-        ++m_analysisGeneration;
         m_managers->stageMosaicManager->cancel();
         const bool processingWasEnabled = isRealTimeProcessingEnabled();
-        m_managers->imageProcessingManager->enableRealTimeProcessing(false);
+        m_managers->processingManager->enableRealTimeProcessing(false);
         const QStringList cameraIds = m_cameraIds;
         m_managers->hardwareRuntime->stopAllPreviews();
         if (stopCameras)
@@ -2931,7 +2924,7 @@ namespace scopeone::core
     void ScopeOneCore::submitProcessingFrame(const ImageFrame& frame, quint64 processingToken)
     {
         if (!frame.isValid()
-            || !m_managers->imageProcessingManager->isRealTimeProcessingEnabled()
+            || !m_managers->processingManager->isRealTimeProcessingEnabled()
             || (!m_realTimeProcessingSource.isEmpty()
                 && frame.cameraId != m_realTimeProcessingSource))
         {
@@ -2939,11 +2932,11 @@ namespace scopeone::core
         }
         if (processingToken == 0)
         {
-            m_managers->imageProcessingManager->processFrameAsync(frame);
+            m_managers->processingManager->processFrameAsync(frame);
             return;
         }
         const QString cameraId = frame.cameraId;
-        m_managers->imageProcessingManager->processFrameAsync(
+        m_managers->processingManager->processFrameAsync(
             frame,
             processingToken,
             [this, cameraId, processingToken]()
@@ -2965,7 +2958,7 @@ namespace scopeone::core
         bool queueFlush = false;
         {
             QMutexLocker locker(&m_managers->processedDeliveryMutex);
-            if (!m_managers->imageProcessingManager->isRealTimeProcessingEnabled())
+            if (!m_managers->processingManager->isRealTimeProcessingEnabled())
             {
                 return;
             }
@@ -3297,53 +3290,6 @@ namespace scopeone::core
             return {};
         }
         return omeSeries(text, cv::imcount(path.toStdString(), cv::IMREAD_UNCHANGED));
-    }
-
-    QList<ImageFrame> ScopeOneCore::readImageFrames(const QString& filePath, QString* errorMessage)
-    {
-        std::vector<ImageFrame> slices;
-        if (!readImageSlices(QDir::cleanPath(filePath.trimmed()), QStringLiteral("batch:%1").arg(QFileInfo(filePath).completeBaseName()),
-                             slices, [](size_t, size_t) {}))
-        {
-            if (errorMessage)
-            {
-                *errorMessage = QStringLiteral("Failed to read image file: %1").arg(filePath);
-            }
-            return {};
-        }
-        QList<ImageFrame> frames;
-        for (ImageFrame& slice : slices)
-        {
-            frames.append(std::move(slice));
-        }
-        return frames;
-    }
-
-    bool ScopeOneCore::writeImageFrames(const QList<ImageFrame>& frames, const QString& filePath, QString* errorMessage)
-    {
-        std::vector<cv::Mat> images;
-        for (const ImageFrame& frame : frames)
-        {
-            cv::Mat image = internal::frameMatView(frame);
-            if (!image.empty())
-            {
-                images.push_back(std::move(image));
-            }
-        }
-        bool written = false;
-        try
-        {
-            written = !images.empty() && cv::imwritemulti(filePath.toStdString(), images);
-        }
-        catch (const cv::Exception&)
-        {
-            written = false;
-        }
-        if (!written && errorMessage)
-        {
-            *errorMessage = QStringLiteral("Failed to write image file: %1").arg(filePath);
-        }
-        return written;
     }
 
     void ScopeOneCore::openImage(const QString& filePath, int series)
@@ -3796,66 +3742,6 @@ namespace scopeone::core
                           {
                               return sampleFrameValue(frame, point, value);
                           });
-    }
-
-    // Runs particle detection on the analysis worker
-    quint64 ScopeOneCore::detectParticles(const QString& layerKey,
-                                          int threshold,
-                                          int minArea,
-                                          int maxArea,
-                                          int maxParticles)
-    {
-        const QString key = layerKey.trimmed();
-        return detectParticles(graphFrame(key), key,
-                               threshold, minArea, maxArea, maxParticles);
-    }
-
-    quint64 ScopeOneCore::detectParticles(const ImageFrame& frame,
-                                          const QString& resultLayerKey,
-                                          int threshold,
-                                          int minArea,
-                                          int maxArea,
-                                          int maxParticles)
-    {
-        const QString key = resultLayerKey.trimmed();
-        if (key.isEmpty() || !frame.isValid())
-        {
-            return 0;
-        }
-
-        const quint64 requestId = ++m_nextAnalysisRequestId;
-        const quint64 generation = m_analysisGeneration;
-        auto* watcher = new QFutureWatcher<ParticleDetectionResult>(this);
-        connect(watcher, &QFutureWatcher<ParticleDetectionResult>::finished,
-                this, [this, watcher, requestId, key, generation]()
-        {
-            const ParticleDetectionResult result = watcher->result();
-            QString error;
-            if (generation != m_analysisGeneration)
-            {
-                error = QStringLiteral("Particle analysis invalidated by configuration change");
-            }
-            else if (!result.mask.isValid())
-            {
-                error = QStringLiteral("Particle analysis failed");
-            }
-            emit particleDetectionFinished(requestId, key, result, error);
-            watcher->deleteLater();
-        });
-        watcher->setFuture(QtConcurrent::run(
-            m_analysisThreadPool.get(),
-            [frame, threshold, minArea, maxArea, maxParticles]()
-            {
-                ParticleDetectionResult result;
-                internal::detectParticles(frame,
-                                          threshold,
-                                          minArea,
-                                          maxArea,
-                                          result,
-                                          maxParticles);
-                return result;
-            }));
-        return requestId;
     }
 
     bool ScopeOneCore::startStageMosaic(const StageMosaicPlan& plan,
@@ -4824,7 +4710,7 @@ namespace scopeone::core
 
     bool ScopeOneCore::isRealTimeProcessingEnabled() const
     {
-        return m_managers->imageProcessingManager->isRealTimeProcessingEnabled();
+        return m_managers->processingManager->isRealTimeProcessingEnabled();
     }
 
     void ScopeOneCore::setDisplayRefreshRate(double hertz)
@@ -4849,11 +4735,11 @@ namespace scopeone::core
             return false;
         }
         m_lastProcessingError.clear();
-        if (enabled && !m_managers->imageProcessingManager->anyModules())
+        if (enabled && !m_managers->processingManager->anyModules())
         {
             return false;
         }
-        if (m_managers->imageProcessingManager->isRealTimeProcessingEnabled() == enabled)
+        if (m_managers->processingManager->isRealTimeProcessingEnabled() == enabled)
         {
             action.skip();
             if (!m_managers->hardwareRuntime->setHighRateFrameDeliveryEnabled(
@@ -4869,11 +4755,11 @@ namespace scopeone::core
         }
         if (enabled)
         {
-            m_managers->imageProcessingManager->enableRealTimeProcessing(true);
+            m_managers->processingManager->enableRealTimeProcessing(true);
             if (!m_managers->hardwareRuntime->setHighRateFrameDeliveryEnabled(
                     m_cameraIds, true))
             {
-                m_managers->imageProcessingManager->enableRealTimeProcessing(false);
+                m_managers->processingManager->enableRealTimeProcessing(false);
                 return false;
             }
         }
@@ -4884,7 +4770,7 @@ namespace scopeone::core
             {
                 return false;
             }
-            m_managers->imageProcessingManager->enableRealTimeProcessing(false);
+            m_managers->processingManager->enableRealTimeProcessing(false);
             clearProcessedFrames();
         }
         emit processingSettingsChanged();
@@ -4894,7 +4780,7 @@ namespace scopeone::core
     // Return the configured processing precision exposed to the UI
     ScopeOneCore::ProcessingBitDepth ScopeOneCore::processingBitDepth() const
     {
-        return m_managers->imageProcessingManager->processingBitDepth() >= 16
+        return m_managers->processingManager->processingBitDepth() >= 16
                    ? ProcessingBitDepth::Bit16
                    : ProcessingBitDepth::Bit8;
     }
@@ -4908,13 +4794,13 @@ namespace scopeone::core
         {
             return false;
         }
-        if (m_managers->imageProcessingManager->processingBitDepth() == nextBitDepth)
+        if (m_managers->processingManager->processingBitDepth() == nextBitDepth)
         {
             action.skip();
             return true;
         }
 
-        m_managers->imageProcessingManager->setProcessingBitDepth(nextBitDepth);
+        m_managers->processingManager->setProcessingBitDepth(nextBitDepth);
         emit processingSettingsChanged();
         return action.done(true);
     }
@@ -5075,7 +4961,7 @@ namespace scopeone::core
             return false;
         }
 
-        ImageProcessingManager* manager = m_managers->imageProcessingManager;
+        ProcessingManager* manager = m_managers->processingManager;
         const auto replace = [](ProcessingPipelineDefinition& definition, Modules& modules)
         {
             while (definition.moduleCount() > 0)
@@ -5118,7 +5004,7 @@ namespace scopeone::core
             return frame;
         }
 
-        return m_managers->imageProcessingManager->processFrame(frame);
+        return m_managers->processingManager->processFrame(frame);
     }
 
     // Continue processing one frame from a pipeline module index
@@ -5129,7 +5015,7 @@ namespace scopeone::core
             return frame;
         }
 
-        return m_managers->imageProcessingManager->processFrameFrom(startModuleIndex, frame);
+        return m_managers->processingManager->processFrameFrom(startModuleIndex, frame);
     }
 
     // Process one frame through a pipeline module index
@@ -5140,7 +5026,7 @@ namespace scopeone::core
             return frame;
         }
 
-        return m_managers->imageProcessingManager->processFrameThrough(endModuleIndex, frame);
+        return m_managers->processingManager->processFrameThrough(endModuleIndex, frame);
     }
 
     // Lists every registered processing module type
@@ -5280,12 +5166,12 @@ namespace scopeone::core
     bool ScopeOneCore::hasOwnProcessingPipeline(const QString& cameraId) const
     {
         return !cameraId.trimmed().isEmpty()
-               && m_managers->imageProcessingManager->cameraDefinition(cameraId) != nullptr;
+               && m_managers->processingManager->cameraDefinition(cameraId) != nullptr;
     }
 
     QStringList ScopeOneCore::camerasWithOwnProcessingPipeline() const
     {
-        return m_managers->imageProcessingManager->cameraDefinitionIds();
+        return m_managers->processingManager->cameraDefinitionIds();
     }
 
     // Gives a camera a pipeline of its own, which starts as a copy of the shared one, or takes it away
@@ -5298,7 +5184,7 @@ namespace scopeone::core
         {
             return false;
         }
-        ImageProcessingManager* manager = m_managers->imageProcessingManager;
+        ProcessingManager* manager = m_managers->processingManager;
         if (own)
         {
             if (manager->cameraDefinition(camera))
@@ -5333,7 +5219,7 @@ namespace scopeone::core
     // None while real-time processing runs, which keeps the pipelines fixed.
     ProcessingPipelineDefinition* ScopeOneCore::editableDefinition(const QString& cameraId) const
     {
-        ImageProcessingManager* const manager = m_managers->imageProcessingManager;
+        ProcessingManager* const manager = m_managers->processingManager;
         if (manager->isRealTimeProcessingEnabled())
         {
             return nullptr;
@@ -5346,7 +5232,7 @@ namespace scopeone::core
         const QString& cameraId) const
     {
         QList<ProcessingModuleInfo> out;
-        ProcessingPipelineDefinition& definition = m_managers->imageProcessingManager->definitionFor(
+        ProcessingPipelineDefinition& definition = m_managers->processingManager->definitionFor(
             cameraId.trimmed().isEmpty() ? QString() : cameraId);
 
         out.reserve(definition.moduleCount());
@@ -5379,7 +5265,7 @@ namespace scopeone::core
         if (!module) return false;
 
         definition.addModule(std::move(module));
-        m_managers->imageProcessingManager->clearRuntimePipelines();
+        m_managers->processingManager->clearRuntimePipelines();
         emit processingModulesChanged();
         return action.done(true);
     }
@@ -5399,8 +5285,8 @@ namespace scopeone::core
         {
             return false;
         }
-        m_managers->imageProcessingManager->clearRuntimePipelines();
-        if (!m_managers->imageProcessingManager->anyModules())
+        m_managers->processingManager->clearRuntimePipelines();
+        if (!m_managers->processingManager->anyModules())
         {
             setRealTimeProcessingEnabled(false);
         }
@@ -5423,7 +5309,7 @@ namespace scopeone::core
         {
             return false;
         }
-        m_managers->imageProcessingManager->clearRuntimePipelines();
+        m_managers->processingManager->clearRuntimePipelines();
         emit processingModulesChanged();
         return action.done(true);
     }
@@ -5451,7 +5337,7 @@ namespace scopeone::core
         }
         if (updated)
         {
-            m_managers->imageProcessingManager->clearRuntimePipelines();
+            m_managers->processingManager->clearRuntimePipelines();
             emit processingModulesChanged();
         }
         else
@@ -5493,7 +5379,7 @@ namespace scopeone::core
         {
             action.skip();
         }
-        m_managers->imageProcessingManager->clearRuntimePipelines();
+        m_managers->processingManager->clearRuntimePipelines();
         emit processingModuleParametersChanged(index);
         return action.done(true);
     }
@@ -5520,7 +5406,7 @@ namespace scopeone::core
         }
         if (resetRuntimeState)
         {
-            m_managers->imageProcessingManager->clearRuntimePipelines();
+            m_managers->processingManager->clearRuntimePipelines();
             emit processingModuleParametersChanged(index);
         }
         return action.done(true);
@@ -5538,7 +5424,7 @@ namespace scopeone::core
         const quint64 requestId = ++m_nextProcessingRequestId;
         auto cancelToken = std::make_shared<std::atomic_bool>(false);
         m_processingRequestCancelTokens.insert(requestId, cancelToken);
-        auto pipeline = m_managers->imageProcessingManager->createRuntimeFor(frame.cameraId);
+        auto pipeline = m_managers->processingManager->createRuntimeFor(frame.cameraId);
         const int bitDepth = static_cast<int>(processingBitDepth());
         auto* watcher = new QFutureWatcher<ProcessingResult>(this);
         connect(watcher, &QFutureWatcher<ProcessingResult>::finished,
@@ -5587,7 +5473,7 @@ namespace scopeone::core
         const quint64 requestId = ++m_nextProcessingRequestId;
         auto cancelToken = std::make_shared<std::atomic_bool>(false);
         m_processingRequestCancelTokens.insert(requestId, cancelToken);
-        auto pipeline = m_managers->imageProcessingManager->createRuntimeFor(sourceCameraId);
+        auto pipeline = m_managers->processingManager->createRuntimeFor(sourceCameraId);
         const int bitDepth = static_cast<int>(processingBitDepth());
         const ProcessingRecipe recipe = processingRecipe(sourceCameraId);
         auto* watcher = new QFutureWatcher<OfflineProcessingResult>(this);
@@ -5710,7 +5596,7 @@ namespace scopeone::core
         const quint64 requestId = ++m_nextProcessingRequestId;
         auto cancelToken = std::make_shared<std::atomic_bool>(false);
         m_processingRequestCancelTokens.insert(requestId, cancelToken);
-        auto pipeline = m_managers->imageProcessingManager->createRuntimeFor(sourceId);
+        auto pipeline = m_managers->processingManager->createRuntimeFor(sourceId);
         const int bitDepth = static_cast<int>(processingBitDepth());
 
         struct LayerStackProcessingResult

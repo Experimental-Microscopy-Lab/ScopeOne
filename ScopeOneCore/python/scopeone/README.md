@@ -370,13 +370,10 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 - `ScopeOne.get_source_display_transform(source_id)` / `ScopeOne.set_source_display_transform(source_id, offset_x=None, offset_y=None, zoom_percent=None, flip_x=None, flip_y=None)` / `ScopeOne.reset_source_display_transform(source_id)`
 - `ScopeOne.remove_static_layer(layer_key)` / `ScopeOne.clear_static_layers()`
 - `ScopeOne.get_layer_histogram(layer_key)` / `ScopeOne.get_pixel_value(layer_key, x, y)` / `ScopeOne.get_line_profile(layer_key, x1, y1, x2, y2)`
-- `ScopeOne.detect_particles(layer_key, threshold, min_area, max_area, max_particles=1000, export_mask=False, publish_mask=False)`
 - `ScopeOne.create_line_markup(layer_key, x1, y1, x2, y2, label="", role="generic")`
 - `ScopeOne.create_rect_markup(layer_key, x, y, width, height, label="", role="generic")`
 - `ScopeOne.list_markups(layer_key=None)` / `ScopeOne.update_markup(markup_id, label=None, visible=None, selected=None, **geometry)`
 - `ScopeOne.remove_markup(markup_id)` / `ScopeOne.clear_markups(layer_key=None)`
-
-*(Shapes drawn in the Analyze panel can also be ellipses, polygons, and points. `list_markups` returns `Ellipse` with `x`/`y`/`width`/`height`, `Polygon` with `points`, and `Point` with `x`/`y`; `update_markup` can move/resize ellipses like rectangles.)*
 
 </details>
 

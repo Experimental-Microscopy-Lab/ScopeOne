@@ -1,6 +1,6 @@
 #include "scopeone/ProcessingPipeline.h"
 
-#include "internal/ImageProcessingFramework.h"
+#include "internal/processing/ProcessingManager.h"
 
 namespace scopeone::core
 {

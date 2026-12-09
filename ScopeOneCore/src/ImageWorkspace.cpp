@@ -358,31 +358,6 @@ namespace scopeone::core
                                              savedMarkup.label,
                                              savedMarkup.role);
                 break;
-            case DocumentMarkupType::Ellipse:
-                markupId = scene->createEllipse(document.activeLayerKey,
-                                                savedMarkup.rect.toRect(),
-                                                savedMarkup.label,
-                                                savedMarkup.role);
-                break;
-            case DocumentMarkupType::Polygon:
-            {
-                QList<QPoint> corners;
-                for (const QPointF& corner : savedMarkup.points)
-                {
-                    corners.append(corner.toPoint());
-                }
-                markupId = scene->createPolygon(document.activeLayerKey,
-                                                corners,
-                                                savedMarkup.label,
-                                                savedMarkup.role);
-                break;
-            }
-            case DocumentMarkupType::Point:
-                markupId = scene->createPoint(document.activeLayerKey,
-                                              savedMarkup.start.toPoint(),
-                                              savedMarkup.label,
-                                              savedMarkup.role);
-                break;
             }
             scene->setVisible(markupId, savedMarkup.visible);
             scene->setSelected(markupId, savedMarkup.selected);

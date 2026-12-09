@@ -9,12 +9,7 @@ namespace scopeone::ui
     {
         Select,
         Rectangle,
-        Ellipse,
-        Polygon,
-        Freehand,
         Line,
-        Point,
-        Wand,
         Open,
         Live,
         Snap,

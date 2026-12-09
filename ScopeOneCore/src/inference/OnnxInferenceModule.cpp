@@ -1,5 +1,5 @@
 #include "scopeone/ProcessingTypes.h"
-#include "internal/ProcessingModuleRegistry.h"
+#include "internal/processing/ProcessingModuleRegistry.h"
 #include "internal/inference/OnnxSession.h"
 
 #include <QByteArray>

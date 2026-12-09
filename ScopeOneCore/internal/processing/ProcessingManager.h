@@ -48,13 +48,13 @@ namespace scopeone::core::internal
         mutable QMutex m_modulesMutex;
     };
 
-    class ImageProcessingManager : public QObject
+    class ProcessingManager : public QObject
     {
         Q_OBJECT
 
     public:
-        explicit ImageProcessingManager(QObject* parent = nullptr);
-        ~ImageProcessingManager() override;
+        explicit ProcessingManager(QObject* parent = nullptr);
+        ~ProcessingManager() override;
 
         // The pipeline that cameras without one of their own use
         ProcessingPipelineDefinition& definition();

@@ -1,6 +1,5 @@
 #include "MainWindow.h"
 #include "CommandSearchBox.h"
-#include "ImageAnalysis.h"
 #include "ToolIcons.h"
 #include "UpdateChecker.h"
 #include "WelcomeOverlay.h"
@@ -885,37 +884,6 @@ namespace scopeone::ui
         });
     }
 
-    // Shows a panel of the analysis in a dock at the bottom, where it stays beside the image
-    void MainWindow::showBottomPanel(QWidget* panel, const QString& title)
-    {
-        QDockWidget* dock = m_panelDocks.value(panel);
-        if (!dock)
-        {
-            dock = new QDockWidget(title, this);
-            dock->setObjectName(title.simplified().remove(QLatin1Char(' ')) + QStringLiteral("PanelDock"));
-            dock->setWidget(panel);
-            dock->setAllowedAreas(Qt::BottomDockWidgetArea | Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-            if (!m_firstPanelDock)
-            {
-                addDockWidget(Qt::BottomDockWidgetArea, dock);
-                m_firstPanelDock = dock;
-            }
-            else if (title == tr("Profile"))
-            {
-                tabifyDockWidget(m_firstPanelDock, dock);
-            }
-            else
-            {
-                addDockWidget(Qt::BottomDockWidgetArea, dock);
-                splitDockWidget(m_firstPanelDock, dock, Qt::Horizontal);
-            }
-            m_panelDocks.insert(panel, dock);
-            // A height that shows a few rows of a table; it can be dragged to another
-            resizeDocks({dock}, {qMax(200, height() / 4)}, Qt::Vertical);
-        }
-        showDock(dock);
-    }
-
     // Lists the built-in and the saved arrangements of the panels
     void MainWindow::rebuildWorkspacesMenu()
     {
@@ -1464,14 +1432,6 @@ namespace scopeone::ui
         auto* toolsMenu = menuBar()->addMenu(tr("&Tools"));
         connect(toolsMenu->addAction(tr("Hardware Configuration...")), &QAction::triggered,
                 this, [this]() { openHardwareConfiguration(); });
-        // Image, Process and Analyze come before Tools, as in ImageJ
-        m_imageAnalysis = new ImageAnalysis(m_scopeonecore, m_imageWorkspace, this, this);
-        m_imageAnalysis->setPresenter([this](
-            const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session,
-            const QString& title) { presentSession(session, title); });
-        m_imageAnalysis->addMenus(menuBar(), toolsMenu->menuAction());
-        m_imageAnalysis->setContextActions(m_viewExportActions);
-        m_imageAnalysis->setPanelPresenter([this](QWidget* panel, const QString& title) { showBottomPanel(panel, title); });
         connect(m_previewWidget, &PreviewWidget::analysisToolChanged, this, [this](PreviewWidget::AnalysisTool tool)
         {
             for (const AnalysisToolSpec& spec : analysisToolSpecs())
@@ -1482,13 +1442,11 @@ namespace scopeone::ui
                 }
             }
         });
-        connect(m_previewWidget, &PreviewWidget::contextMenuRequested,
-                m_imageAnalysis, &ImageAnalysis::showContextMenu);
-        connect(m_imageAnalysis, &ImageAnalysis::pipelineStepRequested, this,
-                [this](const QString& moduleId, const QVariantMap& parameters)
+        connect(m_previewWidget, &PreviewWidget::contextMenuRequested, this, [this](const QPoint& globalPosition)
         {
-            m_imageProcessingWidget->addModule(moduleId, parameters);
-            showDock(m_processDockWidget);
+            QMenu menu(this);
+            menu.addActions(m_viewExportActions);
+            menu.exec(globalPosition);
         });
         m_toolRegistry->populateMenu(toolsMenu, this);
         toolsMenu->addSeparator();

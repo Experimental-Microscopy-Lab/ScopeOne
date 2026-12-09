@@ -1,8 +1,8 @@
-#include "internal/PythonProcessingModule.h"
+#include "internal/processing/PythonProcessingModule.h"
 #include "scopeone/Log.h"
 
 #include "internal/DriverHostProtocol.h"
-#include "internal/ProcessingModuleRegistry.h"
+#include "internal/processing/ProcessingModuleRegistry.h"
 
 #include <QDebug>
 #include <QJsonArray>

@@ -13,8 +13,6 @@
 #include <QMap>
 #include <QMutex>
 #include <QPoint>
-#include <QPointF>
-#include <QRect>
 #include <QSet>
 #include <QVariantMap>
 #include <QVector>
@@ -105,20 +103,6 @@ namespace scopeone::core
             int autoMaxLevel{255};
 
             bool hasData() const { return totalPixels > 0; }
-        };
-
-        struct ParticleMeasurement
-        {
-            int area{0};
-            QRect bounds;
-            QPointF centroid;
-        };
-
-        struct ParticleDetectionResult
-        {
-            QList<ParticleMeasurement> particles;
-            ImageFrame mask;
-            bool truncated{false};
         };
 
         struct StageMosaicPlan
@@ -417,11 +401,6 @@ namespace scopeone::core
         static QList<ImageSeries> imageSeries(const QString& filePath);
         // Opens an image file. A negative series opens all of its planes as one image.
         void openImage(const QString& filePath, int series = -1);
-        // Reads all the planes of an image file at once, for work that goes through many files
-        static QList<ImageFrame> readImageFrames(const QString& filePath, QString* errorMessage = nullptr);
-        // Writes planes as a multi page TIFF file
-        static bool writeImageFrames(const QList<ImageFrame>& frames, const QString& filePath,
-                                     QString* errorMessage = nullptr);
         int layerSliceCount(const QString& layerKey) const;
         void setLayerSliceIndex(const QString& layerKey, int sliceIndex);
         ImageFrame publishToolStreamFrame(const QString& sourceId,
@@ -444,17 +423,6 @@ namespace scopeone::core
                             const QPoint& start,
                             const QPoint& end,
                             QVector<int>& values) const;
-        quint64 detectParticles(const QString& layerKey,
-                                int threshold,
-                                int minArea,
-                                int maxArea,
-                                int maxParticles = 10000);
-        quint64 detectParticles(const ImageFrame& frame,
-                                const QString& resultLayerKey,
-                                int threshold,
-                                int minArea,
-                                int maxArea,
-                                int maxParticles = 10000);
         static bool computeHistogramStats(const ImageFrame& frame, HistogramStats& stats);
 
         bool startStageMosaic(const StageMosaicPlan& plan,
@@ -694,10 +662,6 @@ namespace scopeone::core
         void lineProfileUpdated(const QString& cameraId, bool processed, const QVector<int>& values);
         void layerLineProfileUpdated(const QString& layerKey, const QVector<int>& values);
         void lineProfileCleared();
-        void particleDetectionFinished(quint64 requestId,
-                                       const QString& layerKey,
-                                       const ParticleDetectionResult& result,
-                                       const QString& errorMessage);
         void stageMosaicProgress(int completedTiles, int totalTiles, const QString& message);
         void stageMosaicFrameUpdated(const ImageFrame& frame);
         void stageMosaicFinished(
@@ -958,7 +922,6 @@ namespace scopeone::core
         QHash<QString, HistogramStats> m_latestHistogramStats;
         std::unique_ptr<QThreadPool> m_histogramThreadPool;
         std::unique_ptr<QThreadPool> m_hardwareThreadPool;
-        std::unique_ptr<QThreadPool> m_analysisThreadPool;
         std::unique_ptr<QThreadPool> m_sessionFrameThreadPool;
         std::unique_ptr<QThreadPool> m_offlineProcessingThreadPool;
         QString m_activeHistogramLayerKey;
@@ -985,8 +948,6 @@ namespace scopeone::core
         bool m_configurationOperationRunning{false};
         int m_pendingStageCommands{0};
         quint64 m_nextStageCommandId{0};
-        quint64 m_nextAnalysisRequestId{0};
-        quint64 m_analysisGeneration{0};
         quint64 m_nextSessionFrameRequestId{0};
         QString m_realTimeProcessingSource;
         QHash<quint64, std::shared_ptr<std::atomic_bool>> m_processingRequestCancelTokens;
@@ -1031,4 +992,3 @@ Q_DECLARE_METATYPE(scopeone::core::ScopeOneCore::HistogramStats)
 
 Q_DECLARE_METATYPE(scopeone::core::ScopeOneCore::LoadConfigResult)
 
-Q_DECLARE_METATYPE(scopeone::core::ScopeOneCore::ParticleDetectionResult)

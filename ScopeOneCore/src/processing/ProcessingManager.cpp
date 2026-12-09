@@ -1,4 +1,4 @@
-#include "internal/ImageProcessingFramework.h"
+#include "internal/processing/ProcessingManager.h"
 #include "internal/FrameBufferUtils.h"
 #include <QMutexLocker>
 #include <QThread>
@@ -221,7 +221,7 @@ namespace scopeone::core::internal
     }
 
     // Creates the processing manager and sizes the worker pool
-    ImageProcessingManager::ImageProcessingManager(QObject* parent)
+    ProcessingManager::ProcessingManager(QObject* parent)
         : QObject(parent)
           , m_realTimeEnabled(false)
     {
@@ -230,33 +230,33 @@ namespace scopeone::core::internal
     }
 
     // Waits for owned processing workers to finish
-    ImageProcessingManager::~ImageProcessingManager()
+    ProcessingManager::~ProcessingManager()
     {
         m_threadPool.waitForDone();
     }
 
     // Returns the editable processing definition
-    ProcessingPipelineDefinition& ImageProcessingManager::definition()
+    ProcessingPipelineDefinition& ProcessingManager::definition()
     {
         return m_definition;
     }
 
     // Returns the pipeline a camera runs: its own, or else the shared one
-    ProcessingPipelineDefinition& ImageProcessingManager::definitionFor(const QString& cameraId)
+    ProcessingPipelineDefinition& ProcessingManager::definitionFor(const QString& cameraId)
     {
         QMutexLocker locker(&m_definitionsMutex);
         const auto it = m_cameraDefinitions.constFind(cameraId.trimmed());
         return it != m_cameraDefinitions.constEnd() ? *it.value() : m_definition;
     }
 
-    ProcessingPipelineDefinition* ImageProcessingManager::cameraDefinition(const QString& cameraId)
+    ProcessingPipelineDefinition* ProcessingManager::cameraDefinition(const QString& cameraId)
     {
         QMutexLocker locker(&m_definitionsMutex);
         const auto it = m_cameraDefinitions.constFind(cameraId.trimmed());
         return it != m_cameraDefinitions.constEnd() ? it.value().get() : nullptr;
     }
 
-    ProcessingPipelineDefinition& ImageProcessingManager::createCameraDefinition(const QString& cameraId)
+    ProcessingPipelineDefinition& ProcessingManager::createCameraDefinition(const QString& cameraId)
     {
         QMutexLocker locker(&m_definitionsMutex);
         auto& slot = m_cameraDefinitions[cameraId.trimmed()];
@@ -267,13 +267,13 @@ namespace scopeone::core::internal
         return *slot;
     }
 
-    bool ImageProcessingManager::removeCameraDefinition(const QString& cameraId)
+    bool ProcessingManager::removeCameraDefinition(const QString& cameraId)
     {
         QMutexLocker locker(&m_definitionsMutex);
         return m_cameraDefinitions.remove(cameraId.trimmed());
     }
 
-    QStringList ImageProcessingManager::cameraDefinitionIds() const
+    QStringList ProcessingManager::cameraDefinitionIds() const
     {
         QMutexLocker locker(&m_definitionsMutex);
         QStringList ids = m_cameraDefinitions.keys();
@@ -281,7 +281,7 @@ namespace scopeone::core::internal
         return ids;
     }
 
-    bool ImageProcessingManager::anyModules() const
+    bool ProcessingManager::anyModules() const
     {
         if (m_definition.moduleCount() > 0)
         {
@@ -298,13 +298,13 @@ namespace scopeone::core::internal
         return false;
     }
 
-    std::shared_ptr<ProcessingPipelineRuntime> ImageProcessingManager::createRuntimeFor(const QString& cameraId)
+    std::shared_ptr<ProcessingPipelineRuntime> ProcessingManager::createRuntimeFor(const QString& cameraId)
     {
         return definitionFor(cameraId).createRuntime();
     }
 
     // Enables or disables real time processing for incoming frames
-    void ImageProcessingManager::enableRealTimeProcessing(bool enabled)
+    void ProcessingManager::enableRealTimeProcessing(bool enabled)
     {
         QMutexLocker locker(&m_frameMutex);
         if (m_realTimeEnabled.load() == enabled)
@@ -322,14 +322,14 @@ namespace scopeone::core::internal
     }
 
     // Sets the processing bit depth and rebuilds runtime pipelines
-    void ImageProcessingManager::setProcessingBitDepth(int bitDepth)
+    void ProcessingManager::setProcessingBitDepth(int bitDepth)
     {
         m_processingBitDepth = bitDepth >= 16 ? 16 : 8;
         clearRuntimePipelines();
     }
 
     // Drops per camera runtime pipelines so they rebuild from configuration
-    void ImageProcessingManager::clearRuntimePipelines()
+    void ProcessingManager::clearRuntimePipelines()
     {
         QMutexLocker locker(&m_frameMutex);
         m_livePipelines.clear();
@@ -343,7 +343,7 @@ namespace scopeone::core::internal
     }
 
     // Stores the newest frame and starts a worker when needed
-    void ImageProcessingManager::processFrameAsync(const ImageFrame& frame,
+    void ProcessingManager::processFrameAsync(const ImageFrame& frame,
                                                    quint64 processingToken,
                                                    const std::function<bool()>& tokenIsCurrent)
     {
@@ -398,7 +398,7 @@ namespace scopeone::core::internal
     }
 
     // Runs one frame through the runtime pipeline for its source
-    ImageFrame ImageProcessingManager::processFrame(const ImageFrame& frame)
+    ImageFrame ProcessingManager::processFrame(const ImageFrame& frame)
     {
         if (!frame.isValid())
         {
@@ -412,7 +412,7 @@ namespace scopeone::core::internal
     }
 
     // Continues one frame through the runtime pipeline for its source
-    ImageFrame ImageProcessingManager::processFrameFrom(int startModuleIndex, const ImageFrame& frame)
+    ImageFrame ProcessingManager::processFrameFrom(int startModuleIndex, const ImageFrame& frame)
     {
         if (!frame.isValid())
         {
@@ -427,7 +427,7 @@ namespace scopeone::core::internal
     }
 
     // Runs one frame through a runtime pipeline stage for its source
-    ImageFrame ImageProcessingManager::processFrameThrough(int endModuleIndex, const ImageFrame& frame)
+    ImageFrame ProcessingManager::processFrameThrough(int endModuleIndex, const ImageFrame& frame)
     {
         if (!frame.isValid())
         {
@@ -442,7 +442,7 @@ namespace scopeone::core::internal
     }
 
     // Converts a processing result into the existing frame API
-    ImageFrame ImageProcessingManager::frameFromResult(ProcessingResult result)
+    ImageFrame ProcessingManager::frameFromResult(ProcessingResult result)
     {
         if (!result.succeeded())
         {
@@ -457,7 +457,7 @@ namespace scopeone::core::internal
     }
 
     // Splits the measurements of a pipeline result into one signal per module
-    void ImageProcessingManager::publishMeasurements(const ImageFrame& frame, const QVariantList& measurements)
+    void ProcessingManager::publishMeasurements(const ImageFrame& frame, const QVariantList& measurements)
     {
         QString moduleId;
         QVariantList moduleMeasurements;
@@ -479,28 +479,28 @@ namespace scopeone::core::internal
     }
 
     // Builds a stable key for camera specific processing state
-    QString ImageProcessingManager::getCameraKey(const ImageFrame& frame) const
+    QString ProcessingManager::getCameraKey(const ImageFrame& frame) const
     {
         const QString key = frame.cameraId.trimmed();
         return key.isEmpty() ? QStringLiteral("__default__") : key;
     }
 
     // Returns the live runtime pipeline owned by one camera preview stream
-    std::shared_ptr<ProcessingPipelineRuntime> ImageProcessingManager::livePipelineForCamera(
+    std::shared_ptr<ProcessingPipelineRuntime> ProcessingManager::livePipelineForCamera(
         const QString& cameraKey)
     {
         return pipelineForCamera(m_livePipelines, cameraKey);
     }
 
     // Returns the offline runtime pipeline used by synchronous frame processing
-    std::shared_ptr<ProcessingPipelineRuntime> ImageProcessingManager::offlinePipelineForCamera(
+    std::shared_ptr<ProcessingPipelineRuntime> ProcessingManager::offlinePipelineForCamera(
         const QString& cameraKey)
     {
         return pipelineForCamera(m_offlinePipelines, cameraKey);
     }
 
     // Returns a runtime pipeline from the selected state table
-    std::shared_ptr<ProcessingPipelineRuntime> ImageProcessingManager::pipelineForCamera(
+    std::shared_ptr<ProcessingPipelineRuntime> ProcessingManager::pipelineForCamera(
         QHash<QString, std::shared_ptr<ProcessingPipelineRuntime>>& pipelines,
         const QString& cameraKey)
     {
@@ -517,7 +517,7 @@ namespace scopeone::core::internal
     }
 
     // Drains the newest frame queue for one camera processing state
-    void ImageProcessingManager::processCameraQueue(const QString& cameraKey)
+    void ProcessingManager::processCameraQueue(const QString& cameraKey)
     {
         while (true)
         {
