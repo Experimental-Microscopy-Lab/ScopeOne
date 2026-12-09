@@ -15,9 +15,9 @@
   <a href="#-key-features">Key Features</a> ·
   <a href="#-quick-start">Quick Start</a> ·
   <a href="#-python">Python</a> ·
-  <a href="#-automation-and-ai-agents">Automation &amp; MCP</a> ·
+  <a href="#-automation-and-ai-agents">Automation and MCP</a> ·
   <a href="#-for-developers">Build from Source</a> ·
-  <a href="#-tested-devices--systems">Tested Hardware</a>
+  <a href="#-tested-devices-and-systems">Tested Hardware</a>
 </p>
 
 **ScopeOne** is a high-performance open-source microscopy control platform built with C++ and Qt. It is designed as an extensible platform for advanced microscopy applications, including multi-camera live imaging, GPU-accelerated online processing, ONNX deep learning inference, and automated multi-dimensional experiments, while retaining full compatibility with the [Micro-Manager](https://micro-manager.org/) device ecosystem.
@@ -34,24 +34,16 @@ Built in close collaboration with optics and biology teams, ScopeOne aims to red
 ## ✨ Key Features
 
 - **Native desktop app:** Ready-to-run C++/Qt application with a fast built-in OpenGL 2D/3D viewer and persistent layouts, ready to start imaging out of the box.
-- **Micro-Manager compatible & unified configuration:** Load existing `.cfg` files and device adapters directly, manage hardware and presets in one place, and run multi-camera or custom SDK drivers in isolated processes.
+- **Micro-Manager compatible with unified configuration:** Load existing `.cfg` files and device adapters directly, manage hardware and presets in one place, and run multi-camera or custom SDK drivers in isolated processes.
 - **Spec-compliant OME recording:** Stream multi-dimensional acquisitions (time, Z, XY, channels) to OME-TIFF, OME-Zarr (OME-NGFF), TIFF, or high-speed binary via `ScopeWriter`, ready to open in Fiji and Python analysis tools.
-- **GPU-accelerated online processing & ONNX inference:** Run real-time CUDA/CPU filtering, FFT, ONNX deep learning models, and custom [Python processing modules](ScopeOneCore/python/scopeone/README.md#python-processing-modules) directly on live streams or recorded stacks.
-- **Out-of-process Python & composable architecture:** Pair ScopeOne's native C++ engine with NumPy, SciPy, PyTorch, and Jupyter via [`scopeone`](ScopeOneCore/python/scopeone/README.md) in your own Python environment, keeping in-pipeline compute isolated from hardware control<!-- , or acquire straight into 3D/tracking workflows with [`napari-scopeone`](ScopeOneCore/python/napari-scopeone/README.md) -->.
-- **Headless & AI Agent ready:** Run Core and the Local API without a window (`ScopeOne --headless`), automate with Core triggers and acquisition hooks, or connect MCP-compatible AI agents via `ScopeOneMcpServer`.
-
-### Deep Learning Inference
-
-Import pre-trained models in the widely supported ONNX format and apply them directly to live camera streams or recorded images on either CPU or GPU.
+- **GPU-accelerated online processing and ONNX inference:** Run real-time CUDA/CPU filtering, background subtraction, FFT, ONNX deep learning models, and custom [Python processing modules](ScopeOneCore/python/scopeone/README.md#python-processing-modules) directly on live streams or recorded stacks.
+- **Out-of-process Python integration:** Pair ScopeOne with NumPy, SciPy, PyTorch, and Jupyter via [`scopeone`](ScopeOneCore/python/scopeone/README.md) in your own Python environment<!-- , or acquire straight into 3D/tracking workflows with [`napari-scopeone`](ScopeOneCore/python/napari-scopeone/README.md) -->.
+- **Headless and AI Agent ready:** Run Core and the Local API without a window (`ScopeOne --headless`), automate with Core triggers and acquisition hooks, or connect MCP-compatible AI agents via `ScopeOneMcpServer`.
 
 <p align="center">
   <img src="resources/ONNX.png" width="720" alt="ONNX Real-Time Denoising Demo"><br>
-  <sub>Real-time denoising demo using <a href="https://huggingface.co/qualcomm/DnCNN">DnCNN</a> at approximately 150 FPS for 256 × 256 images, tested on an NVIDIA RTX 4070 Ti</sub>
+  <sub>Real-time ONNX denoising demo using <a href="https://huggingface.co/qualcomm/DnCNN">DnCNN</a> at approximately 150 FPS for 256 × 256 images, tested on an NVIDIA RTX 4070 Ti</sub>
 </p>
-
-### GPU-Accelerated Online Image Processing
-
-Traditional image processing remains essential alongside deep learning. ScopeOne's GPU-accelerated pipeline runs on live camera streams or recorded images, including filtering, background subtraction, FFT, and more, and can be extended with custom Python processing modules.
 
 ---
 
@@ -69,7 +61,7 @@ Download the latest Windows installer or portable package from the [Releases](ht
 
 Open [`config/MMConfig_demo.cfg`](config/MMConfig_demo.cfg) or [`config/ScopeOne_microscope_demo.cfg`](config/ScopeOne_microscope_demo.cfg) in ScopeOne to explore live preview, processing, Z-stacks, and recording using simulated cameras and stages.
 
-### Hardware & Multi-Camera Setup
+### Hardware and Multi-Camera Setup
 
 - **Micro-Manager adapters:** ScopeOne loads `.cfg` files directly and bundles basic adapters for its demo configs. For real hardware, install [Micro-Manager 2.0](https://download.micro-manager.org/nightly/2.0/Windows/). ScopeOne auto-detects `C:\Program Files\Micro-Manager-2.0`; for custom paths, set **Tools → Settings… → Micro-Manager Directory** to the folder containing `mmgr_dal_*.dll`. Bundled adapters take precedence over external ones. Confirming hardware works in Micro-Manager first is recommended.
 - **Dual-camera setup:** Start from the example dual-camera `.cfg` in [`config/`](config/) and update the camera labels in the `Devices` section to match your camera models.
@@ -78,14 +70,13 @@ Open [`config/MMConfig_demo.cfg`](config/MMConfig_demo.cfg) or [`config/ScopeOne
 
 ## 🐍 Python
 
-ScopeOne handles real-time multi-camera acquisition, hardware isolation, GPU/ONNX processing, and OME recording in C++, and pairs with Python's rich scientific ecosystem (NumPy, SciPy, PyTorch, Jupyter) out of process in your own Python environment. In-pipeline `@module` scripts (`scopeone.processing`) handle pure image computation and live measurements isolated from hardware, while the external `scopeone` client handles hardware control, MDA experiments, and hooks over the Local API.
+ScopeOne runs acquisition, processing, and OME recording in C++, while Python integrates out of process in your own environment. In-pipeline `@module` scripts (`scopeone.processing`) handle pure image computation and live measurements isolated from hardware, and the external `scopeone` client handles hardware control, MDA experiments, and hooks over the Local API.
 
-The official Python package is available on PyPI (requires **Python 3.11+** and the matching ScopeOne release running on the same machine):
+Install [`scopeone`](ScopeOneCore/python/scopeone/README.md) from PyPI (requires **Python 3.11+** and the matching ScopeOne release):
 
-- **[`scopeone`](ScopeOneCore/python/scopeone/README.md):** Control cameras, stages, presets, multi-dimensional experiments, triggers, acquisition hooks, and write live `@module` Python processing steps:
-  ```bash
-  python -m pip install scopeone
-  ```
+```bash
+python -m pip install scopeone
+```
 <!--
 - **[`napari-scopeone`](ScopeOneCore/python/napari-scopeone/README.md):** Live view, snaps, and OME-TIFF time/Z-stack recording directly into physically scaled napari layers:
   ```bash
@@ -100,9 +91,9 @@ The official Python package is available on PyPI (requires **Python 3.11+** and 
 
 ScopeOne exposes a language-neutral **Local API** (control socket/pipe + shared-memory frame transfer) shared by the desktop UI, Python client, <!-- `napari-scopeone`, --> and `ScopeOneMcpServer`:
 
-- **Discovery & state:** `capabilities` reports operation groups and safety classifications (hardware/filesystem mutations, destructive, long-running); `state_snapshot` returns structured inventory, preview/processing/experiment state, and active `ScopeOneLimit` ranges under `hardware.limits`.
-- **Events, triggers & hooks:** `subscribe` / `wait_event` eliminate polling; `set_triggers` lets Core react to live processing measurements within the same frame (start recording with optional pre-trigger buffer, apply preset, or stop preview); `set_hooks` lets a client intercept every experiment event (`before_event` / `after_event`) to adjust XY/Z/exposure, skip, or stop.
-- **Safety & provenance:** Core enforces `ScopeOneLimit` ranges across GUI, Local API, and MCP (see [Declaring devices in the configuration](drivers/README.md#declaring-devices-in-the-configuration)). `action_log` records all hardware/file mutations (and embeds relevant entries as `actionLog` in recording metadata); `log` returns structured app, driver, and Python module console logs. Recordings default to `ome-tiff` and also support `ome-zarr`, `tiff`, and `binary`.
+- **Discovery and state:** `capabilities` reports operation groups and safety classifications (hardware/filesystem mutations, destructive, long-running); `state_snapshot` returns structured inventory, preview/processing/experiment state, and active `ScopeOneLimit` ranges under `hardware.limits`.
+- **Events, triggers, and hooks:** `subscribe` / `wait_event` eliminate polling; `set_triggers` lets Core react to live processing measurements within the same frame (start recording with optional pre-trigger buffer, apply preset, or stop preview); `set_hooks` lets a client intercept every experiment event (`before_event` / `after_event`) to adjust XY/Z/exposure, skip, or stop.
+- **Safety and provenance:** Core enforces `ScopeOneLimit` ranges across GUI, Local API, and MCP (see [Declaring devices in the configuration](drivers/README.md#declaring-devices-in-the-configuration)). `action_log` records all hardware/file mutations (and embeds relevant entries as `actionLog` in recording metadata); `log` returns structured app, driver, and Python module console logs.
 
 See the [Python client guide](ScopeOneCore/python/scopeone/README.md) for runnable examples and the [Local API protocol](ScopeOneCore/README.md#local-api-protocol) for the wire format.
 
@@ -196,7 +187,7 @@ ScopeOne requires **Qt 6.8+** (including the **Qt Serial Port** module, linked b
 - **Let vcpkg build Qt** automatically by omitting `--qt`.
 
 <details>
-<summary><strong>Windows, step by step &amp; build script options</strong></summary>
+<summary><strong>Windows, step by step and build script options</strong></summary>
 
 1. **Install C++ build tools:**
    ```powershell
@@ -212,7 +203,7 @@ ScopeOne requires **Qt 6.8+** (including the **Qt Serial Port** module, linked b
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 --run
    ```
-   *(Run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once to launch directly as `.\scripts\build.ps1 --run`.)* The script detects Visual Studio, offers to install vcpkg into `%USERPROFILE%\vcpkg` (`VCPKG_ROOT`), and builds MMCore (with DemoCamera & Utilities), ScopeOneCore, drivers, and GUI.
+   *(Run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once to launch directly as `.\scripts\build.ps1 --run`.)* The script detects Visual Studio, offers to install vcpkg into `%USERPROFILE%\vcpkg` (`VCPKG_ROOT`), and builds MMCore (with DemoCamera and Utilities), ScopeOneCore, drivers, and GUI.
 4. **Try without hardware:** Run `build\Release\ScopeOne.exe` and open `config\MMConfig_demo.cfg`.
 
 | Option | Effect |
@@ -280,7 +271,7 @@ ScopeOne has two out-of-process public extension points: **drivers** (loaded fro
 
 ---
 
-## 🔬 Tested Devices & Systems
+## 🔬 Tested Devices and Systems
 
 **Verified Micro-Manager hardware:**
 - Yokogawa CSU X1
