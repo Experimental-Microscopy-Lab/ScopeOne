@@ -33,11 +33,12 @@ Built in close collaboration with optics and biology teams, ScopeOne aims to red
 
 ## ✨ Key Features
 
-- **Micro-Manager compatible:** Load existing `.cfg` files and device adapters directly, with process-isolated multi-camera support and a native Driver SDK for custom hardware.
-- **GPU-accelerated online processing:** Apply real-time filtering, background subtraction, FFT, and custom [Python processing modules](ScopeOneCore/python/scopeone/README.md#python-processing-modules) directly to live streams or recorded stacks.
-- **Live deep learning inference (ONNX):** Run pre-trained AI models on live camera streams or recorded images on CPU or NVIDIA GPU.
-- **Python integration:** Control microscopes and stream frames as NumPy arrays via [`scopeone`](ScopeOneCore/python/scopeone/README.md)<!-- , or acquire straight into 3D/tracking workflows with [`napari-scopeone`](ScopeOneCore/python/napari-scopeone/README.md) -->.
-- **Headless & AI Agent ready:** Run without a window (`ScopeOne --headless`), automate with Core triggers and acquisition hooks, or connect MCP-compatible AI agents via `ScopeOneMcpServer`.
+- **Native desktop app:** Ready-to-run C++/Qt application with a fast built-in OpenGL 2D/3D viewer and persistent layouts, ready to start imaging out of the box.
+- **Micro-Manager compatible & unified configuration:** Load existing `.cfg` files and device adapters directly, manage hardware and presets in one place, and run multi-camera or custom SDK drivers in isolated processes.
+- **Spec-compliant OME recording:** Stream multi-dimensional acquisitions (time, Z, XY, channels) to OME-TIFF, OME-Zarr (OME-NGFF), TIFF, or high-speed binary via `ScopeWriter`, ready to open in Fiji and Python analysis tools.
+- **GPU-accelerated online processing & ONNX inference:** Run real-time CUDA/CPU filtering, FFT, ONNX deep learning models, and custom [Python processing modules](ScopeOneCore/python/scopeone/README.md#python-processing-modules) directly on live streams or recorded stacks.
+- **Out-of-process Python & composable architecture:** Pair ScopeOne's native C++ engine with NumPy, SciPy, PyTorch, and Jupyter via [`scopeone`](ScopeOneCore/python/scopeone/README.md) in your own Python environment, keeping in-pipeline compute isolated from hardware control<!-- , or acquire straight into 3D/tracking workflows with [`napari-scopeone`](ScopeOneCore/python/napari-scopeone/README.md) -->.
+- **Headless & AI Agent ready:** Run Core and the Local API without a window (`ScopeOne --headless`), automate with Core triggers and acquisition hooks, or connect MCP-compatible AI agents via `ScopeOneMcpServer`.
 
 ### Deep Learning Inference
 
@@ -77,7 +78,7 @@ Open [`config/MMConfig_demo.cfg`](config/MMConfig_demo.cfg) or [`config/ScopeOne
 
 ## 🐍 Python
 
-ScopeOne handles real-time multi-camera acquisition, hardware isolation, GPU/ONNX processing, and OME recording in C++, and exposes a Python client and Local API for experiment scripting, custom processing modules, and workflow automation. This lets you pair ScopeOne's real-time engine with Python's rich scientific ecosystem, including NumPy, SciPy, PyTorch, and Jupyter notebooks.
+ScopeOne handles real-time multi-camera acquisition, hardware isolation, GPU/ONNX processing, and OME recording in C++, and pairs with Python's rich scientific ecosystem (NumPy, SciPy, PyTorch, Jupyter) out of process in your own Python environment. In-pipeline `@module` scripts (`scopeone.processing`) handle pure image computation and live measurements isolated from hardware, while the external `scopeone` client handles hardware control, MDA experiments, and hooks over the Local API.
 
 The official Python package is available on PyPI (requires **Python 3.11+** and the matching ScopeOne release running on the same machine):
 

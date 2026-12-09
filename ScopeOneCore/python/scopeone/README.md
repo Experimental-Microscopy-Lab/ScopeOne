@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/license-BSD--3--Clause-green?style=flat-square" alt="BSD-3-Clause License">
 </p>
 
-**Python client and processing SDK for [ScopeOne](https://github.com/Experimental-Microscopy-Lab/ScopeOne)** — control microscopes from scripts or notebooks, transfer frames as NumPy arrays over shared memory, automate multi-dimensional acquisitions, and write live Python image-processing modules.
+**Python client and processing SDK for [ScopeOne](https://github.com/Experimental-Microscopy-Lab/ScopeOne).** Control microscopes from scripts or notebooks, transfer frames as NumPy arrays over shared memory, automate multi-dimensional acquisitions, and write live Python image-processing modules.
 
 > **Looking for a napari GUI?** See [`napari-scopeone`](https://github.com/Experimental-Microscopy-Lab/ScopeOne/blob/main/ScopeOneCore/python/napari-scopeone/README.md), a napari dock plugin built on this package.
 
@@ -14,12 +14,12 @@
 
 ## Highlights
 
-- **Fast NumPy frame transfer** — Pull live frames, recorded stacks, or viewer layers into `np.ndarray` over local shared memory, and push processed arrays back to ScopeOne.
-- **Full hardware control** — Manage cameras, exposure, ROI, XY/Z stages, configuration presets, and light sources with hardware safety limits enforced by ScopeOne Core.
-- **Multi-dimensional acquisition (MDA)** — Run burst, time-lapse, Z-stack, multi-position, and multi-channel experiments with OME-TIFF / OME-Zarr streaming, autofocus, and hardware sequencing.
-- **Live Python processing modules** — Decorate any NumPy/SciPy/PyTorch function with `@module` to run it inside ScopeOne's real-time pipeline with auto-generated GUI controls and live measurements.
-- **Reactive automation** — Subscribe to Core events, configure zero-latency Core triggers (with pre-trigger ring buffers), or step into every acquisition event with `before_event` / `after_event` hooks.
-- **GUI or headless** — Connects to a running ScopeOne desktop app or a headless instance (`ScopeOne --headless --config ...`).
+- **Out-of-process, compute/control split:** Runs in your own `venv`, `conda`, or `uv` environment without an embedded Python runtime in ScopeOne. In-pipeline `@module` functions (`scopeone.processing`) stay isolated to image computation and measurements, while `scopeone.ScopeOne` handles hardware control, MDA, and hooks over the Local API.
+- **Fast NumPy frame transfer:** Pull live frames, recorded stacks, or viewer layers into `np.ndarray` over local shared memory, and push processed arrays back to ScopeOne.
+- **Full hardware control:** Manage cameras, exposure, ROI, XY/Z stages, configuration presets, and light sources with hardware safety limits enforced by ScopeOne Core.
+- **Multi-dimensional acquisition (MDA):** Run burst, time-lapse, Z-stack, multi-position, and multi-channel experiments with OME-TIFF / OME-Zarr streaming, autofocus, and hardware sequencing.
+- **Reactive automation:** Subscribe to Core events, configure Core triggers (with pre-trigger ring buffers), or step into every acquisition event with `before_event` / `after_event` hooks.
+- **GUI or headless:** Connects to a running ScopeOne desktop app or a headless instance (`ScopeOne --headless --config ...`).
 
 ---
 
