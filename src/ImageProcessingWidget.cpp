@@ -84,6 +84,64 @@ namespace scopeone::ui
             settings.setValue(QStringLiteral("ProcessingPresets"), QJsonDocument(presets).toJson(QJsonDocument::Compact));
         }
 
+        // Builds a compact inline parameter summary for a pipeline list row (up to 3 key=value items)
+        QString formatModuleSummary(const ProcessingModuleInfo& module)
+        {
+            const QVariantMap values = module.parameters();
+            QStringList parts;
+            for (const ProcessingParameterDescriptor& param : module.descriptor().parameters)
+            {
+                if (!values.contains(param.key))
+                {
+                    continue;
+                }
+                const QVariant value = values.value(param.key);
+                QString text;
+                switch (param.type)
+                {
+                case ProcessingParameterType::Integer:
+                    text = QString::number(value.toInt());
+                    break;
+                case ProcessingParameterType::Real:
+                    text = QString::number(value.toDouble(), 'g', 4);
+                    break;
+                case ProcessingParameterType::Boolean:
+                    text = value.toBool() ? QStringLiteral("on") : QStringLiteral("off");
+                    break;
+                case ProcessingParameterType::Choice:
+                    for (const auto& choice : param.choices)
+                    {
+                        if (choice.value == value)
+                        {
+                            text = choice.name;
+                            break;
+                        }
+                    }
+                    if (text.isEmpty())
+                    {
+                        text = value.toString();
+                    }
+                    break;
+                case ProcessingParameterType::FilePath:
+                {
+                    const QString path = value.toString().trimmed();
+                    if (path.isEmpty())
+                    {
+                        continue;
+                    }
+                    text = QFileInfo(path).fileName();
+                    break;
+                }
+                }
+                parts.append(QStringLiteral("%1=%2").arg(param.name, text));
+                if (parts.size() >= 3)
+                {
+                    break;
+                }
+            }
+            return parts.join(QStringLiteral(", "));
+        }
+
         class MaskPreviewWidget final : public QWidget
         {
         public:
@@ -544,14 +602,25 @@ namespace scopeone::ui
         connect(core, &scopeone::core::ScopeOneCore::processingModuleParametersChanged,
                 this, [this](int moduleIndex)
                 {
-                    if (moduleIndex == m_moduleList->currentRow())
+                    const auto modules = m_scopeonecore->processingModules(m_targetCamera);
+                    if (moduleIndex < 0 || moduleIndex >= modules.size())
                     {
-                        const auto modules = m_scopeonecore->processingModules(m_targetCamera);
-                        if (moduleIndex >= 0 && moduleIndex < modules.size())
-                        {
-                            static_cast<ModuleConfigWidget*>(m_configStack->currentWidget())
-                                ->setParameters(modules.at(moduleIndex).parameters());
-                        }
+                        return;
+                    }
+                    const ProcessingModuleInfo& module = modules.at(moduleIndex);
+                    if (QListWidgetItem* item = m_moduleList->item(moduleIndex))
+                    {
+                        const QSignalBlocker blocker(m_moduleList);
+                        const QString summary = formatModuleSummary(module);
+                        item->setText(summary.isEmpty()
+                                          ? tr("%1. %2").arg(moduleIndex + 1).arg(module.name())
+                                          : tr("%1. %2  (%3)").arg(moduleIndex + 1).arg(module.name(), summary));
+                    }
+                    if (moduleIndex == m_moduleList->currentRow()
+                        && m_configStack->currentWidget() != m_emptyConfigWidget)
+                    {
+                        static_cast<ModuleConfigWidget*>(m_configStack->currentWidget())
+                            ->setParameters(module.parameters());
                     }
                 });
         connect(core, &scopeone::core::ScopeOneCore::processingSettingsChanged,
@@ -726,8 +795,16 @@ namespace scopeone::ui
         connect(m_liveSourceCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
                 this, [this]()
                 {
-                    m_scopeonecore->setRealTimeProcessingSource(
-                        m_liveSourceCombo->currentData().toString());
+                    const QString sourceCamera = m_liveSourceCombo->currentData().toString();
+                    m_scopeonecore->setRealTimeProcessingSource(sourceCamera);
+                    // Keep the pipeline editor aligned with the chosen live camera target
+                    if (m_targetCombo && m_targetCamera != sourceCamera)
+                    {
+                        m_targetCamera = sourceCamera;
+                        refreshTargets();
+                        updateModuleList();
+                        updateConfigWidget();
+                    }
                     updateRunButtons();
                 });
         connect(m_sourceCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
@@ -791,36 +868,60 @@ namespace scopeone::ui
     {
         auto* group = new QGroupBox(tr("Pipeline"), this);
         auto* layout = new QVBoxLayout(group);
-        // Which camera the steps below are for, and whether it has steps of its own
-        auto* targetRow = new QHBoxLayout;
-        targetRow->addWidget(new QLabel(tr("Steps for"), group));
-        m_targetCombo = new QComboBox(group);
+        layout->setSpacing(6);
+
+        // Top row: multi-camera target selector (hidden when single camera) + pipeline-level Presets/Python menus
+        auto* headerRow = new QHBoxLayout;
+        headerRow->setSpacing(6);
+        m_targetRowWidget = new QWidget(group);
+        auto* targetRow = new QHBoxLayout(m_targetRowWidget);
+        targetRow->setContentsMargins(0, 0, 0, 0);
+        targetRow->setSpacing(6);
+        targetRow->addWidget(new QLabel(tr("Pipeline:"), m_targetRowWidget));
+        m_targetCombo = new QComboBox(m_targetRowWidget);
         targetRow->addWidget(m_targetCombo, 1);
-        layout->addLayout(targetRow);
+        headerRow->addWidget(m_targetRowWidget, 1);
+
+        m_presetButton = new QToolButton(group);
+        m_presetButton->setText(tr("Presets"));
+        m_presetButton->setPopupMode(QToolButton::InstantPopup);
+        m_presetMenu = new QMenu(m_presetButton);
+        m_presetButton->setMenu(m_presetMenu);
+        connect(m_presetMenu, &QMenu::aboutToShow, this, &ImageProcessingWidget::fillPresetMenu);
+
+        m_pythonButton = new QToolButton(group);
+        m_pythonButton->setText(tr("Python"));
+        m_pythonButton->setPopupMode(QToolButton::InstantPopup);
+        m_pythonMenu = new QMenu(m_pythonButton);
+        m_pythonButton->setMenu(m_pythonMenu);
+        connect(m_pythonMenu, &QMenu::aboutToShow, this, &ImageProcessingWidget::fillPythonMenu);
+
+        headerRow->addWidget(m_presetButton);
+        headerRow->addWidget(m_pythonButton);
+        layout->addLayout(headerRow);
+
+        m_customPipelineCheck = new QCheckBox(group);
+        connect(m_customPipelineCheck, &QCheckBox::toggled,
+                this, &ImageProcessingWidget::onCustomPipelineToggled);
+        layout->addWidget(m_customPipelineCheck);
+
         m_targetInfo = new QLabel(group);
         m_targetInfo->setWordWrap(true);
         layout->addWidget(m_targetInfo);
-        m_targetButton = new QPushButton(group);
-        layout->addWidget(m_targetButton);
+
         connect(m_targetCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
                 [this](int) { onTargetChanged(); });
-        connect(m_targetButton, &QPushButton::clicked, this, &ImageProcessingWidget::onTargetButtonClicked);
-        m_moduleList = new QListWidget(group);
-        connect(m_moduleList, &QListWidget::currentRowChanged,
-                this, &ImageProcessingWidget::onModuleSelectionChanged);
-        connect(m_moduleList, &QListWidget::itemChanged,
-                this, &ImageProcessingWidget::onModuleItemChanged);
-        // The buttons stand to the right of the list, which leaves the whole width below it to the search box
-        auto* listRow = new QHBoxLayout;
-        listRow->addWidget(m_moduleList, 1);
-        auto* controls = new QVBoxLayout;
+
+        // Unified search + Add row right above the step list
+        auto* addRow = new QHBoxLayout;
+        addRow->setSpacing(6);
         m_moduleTypeCombo = new QComboBox(group);
         fillModuleTypes();
         m_moduleTypeCombo->setEditable(true);
         m_moduleTypeCombo->setInsertPolicy(QComboBox::NoInsert);
         m_moduleTypeCombo->completer()->setFilterMode(Qt::MatchContains);
         m_moduleTypeCombo->completer()->setCaseSensitivity(Qt::CaseInsensitive);
-        m_moduleTypeCombo->lineEdit()->setPlaceholderText(tr("Search steps"));
+        m_moduleTypeCombo->lineEdit()->setPlaceholderText(tr("Search or pick a step..."));
         connect(m_moduleTypeCombo->lineEdit(), &QLineEdit::returnPressed, this, [this]()
         {
             const int found = m_moduleTypeCombo->findText(m_moduleTypeCombo->currentText(), Qt::MatchContains);
@@ -830,49 +931,59 @@ namespace scopeone::ui
                 onAddModuleClicked();
             }
         });
-        m_addModuleButton = new QPushButton(tr("Add"), group);
-        m_removeModuleButton = new QPushButton(tr("Remove"), group);
+        m_addModuleButton = new QPushButton(tr("+ Add"), group);
+        fitButtonToText(m_addModuleButton);
+        connect(m_addModuleButton, &QPushButton::clicked, this, &ImageProcessingWidget::onAddModuleClicked);
+        addRow->addWidget(m_moduleTypeCombo, 1);
+        addRow->addWidget(m_addModuleButton);
+        layout->addLayout(addRow);
+
+        // Full-width step list with drag-and-drop reordering
+        m_moduleList = new QListWidget(group);
+        m_moduleList->setDragDropMode(QAbstractItemView::InternalMove);
+        m_moduleList->setDefaultDropAction(Qt::MoveAction);
+        m_moduleList->setSelectionMode(QAbstractItemView::SingleSelection);
+        m_moduleList->setMinimumHeight(110);
+        connect(m_moduleList, &QListWidget::currentRowChanged,
+                this, &ImageProcessingWidget::onModuleSelectionChanged);
+        connect(m_moduleList, &QListWidget::itemChanged,
+                this, &ImageProcessingWidget::onModuleItemChanged);
+        connect(m_moduleList->model(), &QAbstractItemModel::rowsMoved,
+                this, &ImageProcessingWidget::onModuleRowsMoved);
+        layout->addWidget(m_moduleList);
+
+        m_emptyPipelineHint = new QLabel(
+            tr("No steps yet. Search for a module above and click + Add, or load a preset."), group);
+        m_emptyPipelineHint->setWordWrap(true);
+        {
+            QPalette pal = m_emptyPipelineHint->palette();
+            pal.setColor(QPalette::WindowText, pal.color(QPalette::Disabled, QPalette::WindowText));
+            m_emptyPipelineHint->setPalette(pal);
+        }
+        layout->addWidget(m_emptyPipelineHint);
+
+        // Compact per-step action bar below the list
+        auto* stepActionsRow = new QHBoxLayout;
+        stepActionsRow->setSpacing(6);
         m_moveModuleUpButton = new QPushButton(tr("Up"), group);
         m_moveModuleDownButton = new QPushButton(tr("Down"), group);
-        int buttonWidth = 0;
-        for (QPushButton* button : {m_addModuleButton, m_removeModuleButton, m_moveModuleUpButton, m_moveModuleDownButton})
+        m_removeModuleButton = new QPushButton(tr("Remove"), group);
+        for (QPushButton* button : {m_moveModuleUpButton, m_moveModuleDownButton, m_removeModuleButton})
         {
-            buttonWidth = (std::max)(buttonWidth, button->fontMetrics().horizontalAdvance(button->text()) + 20);
+            fitButtonToText(button);
         }
-        for (QPushButton* button : {m_addModuleButton, m_removeModuleButton, m_moveModuleUpButton, m_moveModuleDownButton})
-        {
-            button->setFixedWidth(buttonWidth);
-        }
-        connect(m_addModuleButton, &QPushButton::clicked, this, &ImageProcessingWidget::onAddModuleClicked);
-        connect(m_removeModuleButton, &QPushButton::clicked, this, &ImageProcessingWidget::onRemoveModuleClicked);
         connect(m_moveModuleUpButton, &QPushButton::clicked,
                 this, &ImageProcessingWidget::onMoveModuleUpClicked);
         connect(m_moveModuleDownButton, &QPushButton::clicked,
                 this, &ImageProcessingWidget::onMoveModuleDownClicked);
-        controls->addWidget(m_addModuleButton);
-        controls->addWidget(m_moveModuleUpButton);
-        controls->addWidget(m_moveModuleDownButton);
-        controls->addWidget(m_removeModuleButton);
-        m_presetButton = new QToolButton(group);
-        m_presetButton->setText(tr("Presets"));
-        m_presetButton->setPopupMode(QToolButton::InstantPopup);
-        m_presetMenu = new QMenu(m_presetButton);
-        m_presetButton->setMenu(m_presetMenu);
-        connect(m_presetMenu, &QMenu::aboutToShow, this, &ImageProcessingWidget::fillPresetMenu);
-        m_presetButton->setFixedWidth(buttonWidth);
-        controls->addWidget(m_presetButton);
-        m_pythonButton = new QToolButton(group);
-        m_pythonButton->setText(tr("Python"));
-        m_pythonButton->setPopupMode(QToolButton::InstantPopup);
-        m_pythonMenu = new QMenu(m_pythonButton);
-        m_pythonButton->setMenu(m_pythonMenu);
-        connect(m_pythonMenu, &QMenu::aboutToShow, this, &ImageProcessingWidget::fillPythonMenu);
-        m_pythonButton->setFixedWidth(buttonWidth);
-        controls->addWidget(m_pythonButton);
-        controls->addStretch();
-        listRow->addLayout(controls);
-        layout->addLayout(listRow);
-        layout->addWidget(m_moduleTypeCombo);
+        connect(m_removeModuleButton, &QPushButton::clicked,
+                this, &ImageProcessingWidget::onRemoveModuleClicked);
+        stepActionsRow->addWidget(m_moveModuleUpButton);
+        stepActionsRow->addWidget(m_moveModuleDownButton);
+        stepActionsRow->addStretch(1);
+        stepActionsRow->addWidget(m_removeModuleButton);
+        layout->addLayout(stepActionsRow);
+
         return group;
     }
 
@@ -897,16 +1008,32 @@ namespace scopeone::ui
         const auto modules = m_scopeonecore->processingModules(m_targetCamera);
         const QSignalBlocker blocker(m_moduleList);
         m_moduleList->clear();
+        const QColor disabledColor = m_moduleList->palette().color(QPalette::Disabled, QPalette::Text);
         for (int index = 0; index < modules.size(); ++index)
         {
             const ProcessingModuleInfo& module = modules.at(index);
-            auto* item = new QListWidgetItem(
-                tr("%1. %2").arg(index + 1).arg(module.name()), m_moduleList);
+            const QString summary = formatModuleSummary(module);
+            const QString label = summary.isEmpty()
+                                      ? tr("%1. %2").arg(index + 1).arg(module.name())
+                                      : tr("%1. %2  (%3)").arg(index + 1).arg(module.name(), summary);
+            auto* item = new QListWidgetItem(label, m_moduleList);
             item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
             item->setCheckState(module.enabled() ? Qt::Checked : Qt::Unchecked);
+            if (!module.enabled())
+            {
+                QFont font = item->font();
+                font.setItalic(true);
+                item->setFont(font);
+                item->setForeground(disabledColor);
+            }
             item->setToolTip(module.enabled()
-                                 ? tr("Enabled")
-                                 : tr("Bypassed"));
+                                 ? (summary.isEmpty() ? tr("Enabled (drag to reorder)")
+                                                      : tr("Enabled: %1 (drag to reorder)").arg(summary))
+                                 : tr("Bypassed (check to enable)"));
+        }
+        if (m_emptyPipelineHint)
+        {
+            m_emptyPipelineHint->setVisible(modules.isEmpty());
         }
         if (!modules.isEmpty())
         {
@@ -949,6 +1076,7 @@ namespace scopeone::ui
         const bool editable = !running && idle && pipelineEditable();
         m_processingBitDepthCombo->setEnabled(!running && idle);
         m_moduleList->setEnabled(editable);
+        m_moduleList->setDragEnabled(editable);
         m_moduleTypeCombo->setEnabled(editable);
         m_addModuleButton->setEnabled(editable);
         m_removeModuleButton->setEnabled(editable && m_moduleList->currentRow() >= 0);
@@ -959,7 +1087,7 @@ namespace scopeone::ui
         m_configStack->setEnabled(editable);
         m_presetButton->setEnabled(editable);
         m_targetCombo->setEnabled(!running && idle);
-        m_targetButton->setEnabled(!running && idle);
+        m_customPipelineCheck->setEnabled(!running && idle);
 
         const bool liveMode = m_liveModeRadio->isChecked();
         const QString sourceType = m_sourceCombo->currentData(Qt::UserRole).toString();
@@ -1253,30 +1381,45 @@ namespace scopeone::ui
         return false;
     }
 
-    // Lists the cameras to choose from, each saying whether it has steps of its own, and explains the choice
+    // Lists the cameras to choose from, hiding multi-camera controls when only one camera is active
     void ImageProcessingWidget::refreshTargets()
     {
         if (!m_targetCombo)
         {
             return;
         }
-        const QSignalBlocker blocker(m_targetCombo);
-        m_targetCombo->clear();
-        m_targetCombo->addItem(tr("All cameras (shared steps)"), QString{});
         QStringList cameras = m_scopeonecore->cameraIds();
-        for (const QString& cameraId : m_scopeonecore->camerasWithOwnProcessingPipeline())
+        const QStringList customCameras = m_scopeonecore->camerasWithOwnProcessingPipeline();
+        for (const QString& cameraId : customCameras)
         {
             if (!cameras.contains(cameraId))
             {
                 cameras.append(cameraId);
             }
         }
+        const bool showMultiCamera = cameras.size() > 1 || !customCameras.isEmpty();
+        if (!showMultiCamera)
+        {
+            m_targetCamera.clear();
+        }
+
+        const QSignalBlocker blocker(m_targetCombo);
+        m_targetCombo->clear();
+        const int sharedSteps = static_cast<int>(m_scopeonecore->processingModules().size());
+        m_targetCombo->addItem(
+            sharedSteps > 0 ? tr("Shared (%1)").arg(sharedSteps) : tr("Shared"),
+            QString{});
         for (const QString& cameraId : cameras)
         {
-            m_targetCombo->addItem(m_scopeonecore->hasOwnProcessingPipeline(cameraId)
-                                       ? tr("%1  \u2014 own steps").arg(cameraId)
-                                       : tr("%1  \u2014 shared steps").arg(cameraId),
-                                   cameraId);
+            if (m_scopeonecore->hasOwnProcessingPipeline(cameraId))
+            {
+                const int count = static_cast<int>(m_scopeonecore->processingModules(cameraId).size());
+                m_targetCombo->addItem(tr("%1 (custom, %2)").arg(cameraId).arg(count), cameraId);
+            }
+            else
+            {
+                m_targetCombo->addItem(tr("%1 (uses shared)").arg(cameraId), cameraId);
+            }
         }
         int index = m_targetCombo->findData(m_targetCamera);
         if (index < 0)
@@ -1286,23 +1429,23 @@ namespace scopeone::ui
         }
         m_targetCombo->setCurrentIndex(index);
 
-        if (m_targetCamera.isEmpty())
+        m_targetRowWidget->setVisible(showMultiCamera);
+        const bool hasSpecificCamera = showMultiCamera && !m_targetCamera.isEmpty();
+        m_customPipelineCheck->setVisible(hasSpecificCamera);
+        if (hasSpecificCamera)
         {
-            m_targetInfo->setText(tr("Every camera that has no steps of its own runs these."));
-            m_targetButton->hide();
-        }
-        else if (m_scopeonecore->hasOwnProcessingPipeline(m_targetCamera))
-        {
-            m_targetInfo->setText(tr("%1 runs its own steps.").arg(m_targetCamera));
-            m_targetButton->setText(tr("Use the shared steps instead"));
-            m_targetButton->show();
+            const bool hasOwn = m_scopeonecore->hasOwnProcessingPipeline(m_targetCamera);
+            const QSignalBlocker checkBlocker(m_customPipelineCheck);
+            m_customPipelineCheck->setText(tr("Use custom pipeline for %1").arg(m_targetCamera));
+            m_customPipelineCheck->setChecked(hasOwn);
+            m_targetInfo->setVisible(!hasOwn);
+            m_targetInfo->setText(
+                tr("Showing shared steps (read-only). Check the box above to customize %1 separately.")
+                    .arg(m_targetCamera));
         }
         else
         {
-            m_targetInfo->setText(tr("%1 runs the shared steps, shown here as they are. To change them for this camera only, give it its own.")
-                                      .arg(m_targetCamera));
-            m_targetButton->setText(tr("Give %1 its own steps").arg(m_targetCamera));
-            m_targetButton->show();
+            m_targetInfo->setVisible(false);
         }
     }
 
@@ -1315,20 +1458,22 @@ namespace scopeone::ui
         updateRunButtons();
     }
 
-    // Gives the camera steps of its own, starting from a copy of the shared ones, or takes them away
-    void ImageProcessingWidget::onTargetButtonClicked()
+    // Gives the camera steps of its own (starting from a copy of the shared ones) or reverts it to shared
+    void ImageProcessingWidget::onCustomPipelineToggled(bool enabled)
     {
         if (m_targetCamera.isEmpty())
         {
             return;
         }
-        if (m_scopeonecore->hasOwnProcessingPipeline(m_targetCamera))
+        if (!enabled)
         {
             if (!m_scopeonecore->processingModules(m_targetCamera).isEmpty()
-                && QMessageBox::question(this, tr("Use the shared steps"),
-                                         tr("Remove the steps of %1? It will run the shared steps again.")
+                && QMessageBox::question(this, tr("Use shared pipeline"),
+                                         tr("Discard custom steps for %1 and use the shared pipeline?")
                                              .arg(m_targetCamera)) != QMessageBox::Yes)
             {
+                const QSignalBlocker blocker(m_customPipelineCheck);
+                m_customPipelineCheck->setChecked(true);
                 return;
             }
             m_scopeonecore->setOwnProcessingPipeline(m_targetCamera, false);
@@ -1336,6 +1481,25 @@ namespace scopeone::ui
         else
         {
             m_scopeonecore->setOwnProcessingPipeline(m_targetCamera, true);
+        }
+    }
+
+    void ImageProcessingWidget::onModuleRowsMoved(const QModelIndex&, int start, int,
+                                                  const QModelIndex&, int row)
+    {
+        // Qt reports the insertion index before removal when dragging downward
+        const int targetIndex = (row > start) ? (row - 1) : row;
+        if (start == targetIndex)
+        {
+            return;
+        }
+        if (m_scopeonecore->moveProcessingModule(start, targetIndex, m_targetCamera))
+        {
+            m_moduleList->setCurrentRow(targetIndex);
+        }
+        else
+        {
+            updateModuleList();
         }
     }
 

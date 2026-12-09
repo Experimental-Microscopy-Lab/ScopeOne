@@ -45,7 +45,9 @@ namespace scopeone::ui
     private:
         void onAddModuleClicked();
         void onTargetChanged();
-        void onTargetButtonClicked();
+        void onCustomPipelineToggled(bool enabled);
+        void onModuleRowsMoved(const QModelIndex& parent, int start, int end,
+                               const QModelIndex& destination, int row);
         void refreshTargets();
         bool pipelineEditable() const;
         bool anyPipelineHasSteps() const;
@@ -99,9 +101,11 @@ namespace scopeone::ui
         QToolButton* m_presetButton{nullptr};
         // The camera whose pipeline the list shows, or empty for the shared one that cameras without a pipeline of their own use
         QString m_targetCamera;
+        QWidget* m_targetRowWidget{nullptr};
         QComboBox* m_targetCombo{nullptr};
+        QCheckBox* m_customPipelineCheck{nullptr};
         QLabel* m_targetInfo{nullptr};
-        QPushButton* m_targetButton{nullptr};
+        QLabel* m_emptyPipelineHint{nullptr};
         QMenu* m_presetMenu{nullptr};
         QToolButton* m_pythonButton{nullptr};
         QMenu* m_pythonMenu{nullptr};

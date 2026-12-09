@@ -77,7 +77,7 @@ Open [`config/MMConfig_demo.cfg`](config/MMConfig_demo.cfg) or [`config/ScopeOne
 
 ## 🐍 Python
 
-ScopeOne's C++ core handles the heavy lifting: real-time multi-camera streaming, hardware isolation, GPU/ONNX processing, and high-throughput OME writing. Python and the Local API cover the **last mile**, letting researchers plug in custom experiment logic, analysis modules, and automated workflows without rebuilding a microscopy platform from scratch.
+ScopeOne handles real-time multi-camera acquisition, hardware isolation, GPU/ONNX processing, and OME recording in C++, and exposes a Python client and Local API for experiment scripting, custom processing modules, and workflow automation. This lets you pair ScopeOne's real-time engine with Python's rich scientific ecosystem, including NumPy, SciPy, PyTorch, and Jupyter notebooks.
 
 The official Python package is available on PyPI (requires **Python 3.11+** and the matching ScopeOne release running on the same machine):
 
