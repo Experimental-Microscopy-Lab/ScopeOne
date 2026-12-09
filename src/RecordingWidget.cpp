@@ -434,7 +434,7 @@ namespace scopeone::ui
                     {
                         m_progressBar->hide();
                     }
-                    m_startStopButton->setText(recording ? "Stop" : "Start");
+                    m_startStopButton->setText(recording ? "Stop" : "Record");
                     m_startStopButton->setStyleSheet(recording
                                                          ? QStringLiteral(
                                                              "QPushButton { background-color: #c0392b; color: white; font-weight: bold; }")
@@ -552,10 +552,10 @@ namespace scopeone::ui
 
         m_detectorCombo = new QComboBox(this);
         const int labelColWidth = fontMetrics().horizontalAdvance(QStringLiteral("Interval (ms):")) + 6;
-        auto* detectorLabel = new QLabel("Detector:", this);
-        detectorLabel->setMinimumWidth(labelColWidth);
+        m_detectorLabel = new QLabel("Detector:", this);
+        m_detectorLabel->setMinimumWidth(labelColWidth);
         m_detectorCombo->addItem("All");
-        captureLayout->addWidget(detectorLabel, 0, 0);
+        captureLayout->addWidget(m_detectorLabel, 0, 0);
         captureLayout->addWidget(m_detectorCombo, 0, 1, 1, 2);
 
         m_saveDirLineEdit = new QLineEdit(this);
@@ -1024,7 +1024,7 @@ namespace scopeone::ui
         m_failureLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         m_failureLabel->setStyleSheet(QStringLiteral("QLabel { color: #c0392b; font-weight: bold; }"));
         m_failureLabel->hide();
-        m_startStopButton = new QPushButton("Start", this);
+        m_startStopButton = new QPushButton("Record", this);
         m_startStopButton->setMinimumHeight(28);
 
         contentLayout->addStretch(1);
@@ -1074,6 +1074,12 @@ namespace scopeone::ui
                 m_detectorCombo->setCurrentIndex(idx);
             }
         }
+        const bool showDetector = cameraIds.size() > 1;
+        if (m_detectorLabel)
+        {
+            m_detectorLabel->setVisible(showDetector);
+        }
+        m_detectorCombo->setVisible(showDetector);
 
         updateUiState();
     }

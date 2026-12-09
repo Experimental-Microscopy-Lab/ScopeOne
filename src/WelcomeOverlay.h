@@ -2,6 +2,7 @@
 
 #include <QWidget>
 
+class QPushButton;
 class QVBoxLayout;
 
 namespace scopeone::ui
@@ -16,6 +17,8 @@ namespace scopeone::ui
 
         // Lists the recent images and configurations again
         void setRecent(const QStringList& images, const QStringList& configurations);
+        // Offers a one-click Try Demo button when a bundled demo configuration exists
+        void setDemoConfiguration(const QString& path);
 
     signals:
         void openImageRequested();
@@ -32,5 +35,7 @@ namespace scopeone::ui
     private:
         QWidget* m_recentHost{nullptr};
         QVBoxLayout* m_recentLayout{nullptr};
+        QPushButton* m_demoButton{nullptr};
+        QString m_demoConfigPath;
     };
 }

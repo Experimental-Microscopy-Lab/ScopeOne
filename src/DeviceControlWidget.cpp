@@ -1,4 +1,5 @@
 #include "DeviceControlWidget.h"
+#include "CollapsibleSection.h"
 #include "ImageWorkspace.h"
 #include "LightSourceWidget.h"
 #include "scopeone/ImageSceneModel.h"
@@ -27,6 +28,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFontMetrics>
+#include <QFormLayout>
 #include <QGroupBox>
 #include <QGridLayout>
 #include <QHeaderView>
@@ -778,9 +780,11 @@ namespace scopeone::ui
         layerSettingsLayout->setColumnStretch(1, 1);
         layerSettingsLayout->setColumnStretch(3, 1);
 
-        auto* transformGroup = new QGroupBox(QStringLiteral("Transform"), this);
+        auto* transformSection = new CollapsibleSection(QStringLiteral("Transform"), previewControlsGroup);
+        transformSection->setExpanded(false);
+        auto* transformGroup = new QWidget(transformSection);
         auto* transformLayout = new QGridLayout(transformGroup);
-        transformLayout->setContentsMargins(6, 6, 6, 6);
+        transformLayout->setContentsMargins(0, 0, 0, 0);
         transformLayout->setHorizontalSpacing(6);
         transformLayout->setVerticalSpacing(4);
         auto* alignXLabel = new QLabel("X offset:", transformGroup);
@@ -828,10 +832,13 @@ namespace scopeone::ui
         transformLayout->addLayout(transformActionsLayout, 1, 2, 1, 2);
         transformLayout->setColumnStretch(1, 1);
         transformLayout->setColumnStretch(3, 1);
+        transformSection->form()->addRow(transformGroup);
 
-        auto* surfaceViewGroup = new QGroupBox(QStringLiteral("Surface View"), this);
+        auto* surfaceViewSection = new CollapsibleSection(QStringLiteral("Surface View"), previewControlsGroup);
+        surfaceViewSection->setExpanded(false);
+        auto* surfaceViewGroup = new QWidget(surfaceViewSection);
         auto* surfaceViewLayout = new QGridLayout(surfaceViewGroup);
-        surfaceViewLayout->setContentsMargins(6, 6, 6, 6);
+        surfaceViewLayout->setContentsMargins(0, 0, 0, 0);
         surfaceViewLayout->setHorizontalSpacing(6);
         surfaceViewLayout->setVerticalSpacing(4);
 
@@ -877,6 +884,7 @@ namespace scopeone::ui
         surfaceViewLayout->addWidget(m_3dZScaleSpinBox, 1, 2);
         surfaceViewLayout->addLayout(surfaceOptionsLayout, 2, 0, 1, 3);
         surfaceViewLayout->setColumnStretch(1, 1);
+        surfaceViewSection->form()->addRow(surfaceViewGroup);
 
         connect(m_viewDimensionCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
                 this, [this](int index)
@@ -918,8 +926,8 @@ namespace scopeone::ui
         controlLayout->addWidget(m_layerTable, 0, 0, 1, 6);
         controlLayout->addWidget(layerHistogramGroup, 1, 0, 1, 6);
         controlLayout->addWidget(m_layerSettingsGroup, 2, 0, 1, 6);
-        controlLayout->addWidget(transformGroup, 3, 0, 1, 6);
-        controlLayout->addWidget(surfaceViewGroup, 4, 0, 1, 6);
+        controlLayout->addWidget(transformSection, 3, 0, 1, 6);
+        controlLayout->addWidget(surfaceViewSection, 4, 0, 1, 6);
 
         controlLayout->setColumnStretch(5, 1);
 

@@ -4546,11 +4546,20 @@ namespace scopeone::ui
             event->accept();
             return;
         }
-        if (m_draft.purpose != DraftPurpose::None && event->key() == Qt::Key_Escape)
+        if (event->key() == Qt::Key_Escape)
         {
-            cancelDraft();
-            event->accept();
-            return;
+            if (m_draft.purpose != DraftPurpose::None)
+            {
+                cancelDraft();
+                event->accept();
+                return;
+            }
+            if (m_analysisTool != AnalysisTool::Select)
+            {
+                setAnalysisTool(AnalysisTool::Select);
+                event->accept();
+                return;
+            }
         }
         if (m_draft.polygonActive)
         {

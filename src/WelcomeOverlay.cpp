@@ -19,7 +19,7 @@ namespace scopeone::ui
     {
         // A card of its own, a window over the main window that does not take the place of the viewer
         setAttribute(Qt::WA_ShowWithoutActivating);
-        setFixedWidth(480);
+        setFixedWidth(540);
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(24, 14, 24, 20);
         layout->setSpacing(10);
@@ -53,15 +53,26 @@ namespace scopeone::ui
 
         auto* buttons = new QHBoxLayout;
         buttons->setSpacing(8);
+        m_demoButton = new QPushButton(tr("Try Demo"), this);
+        m_demoButton->setToolTip(tr("Load the built-in simulated microscope configuration"));
+        m_demoButton->hide();
         auto* openImage = new QPushButton(tr("Open Image..."), this);
         auto* loadConfiguration = new QPushButton(tr("Load Configuration..."), this);
         auto* newConfiguration = new QPushButton(tr("New Configuration..."), this);
         buttons->addStretch(1);
+        buttons->addWidget(m_demoButton);
         buttons->addWidget(openImage);
         buttons->addWidget(loadConfiguration);
         buttons->addWidget(newConfiguration);
         buttons->addStretch(1);
         layout->addLayout(buttons);
+        connect(m_demoButton, &QPushButton::clicked, this, [this]()
+        {
+            if (!m_demoConfigPath.isEmpty())
+            {
+                emit configurationChosen(m_demoConfigPath);
+            }
+        });
         connect(openImage, &QPushButton::clicked, this, &WelcomeOverlay::openImageRequested);
         connect(loadConfiguration, &QPushButton::clicked, this, &WelcomeOverlay::loadConfigurationRequested);
         connect(newConfiguration, &QPushButton::clicked, this, &WelcomeOverlay::newConfigurationRequested);
@@ -94,6 +105,12 @@ namespace scopeone::ui
             return;
         }
         QWidget::keyPressEvent(event);
+    }
+
+    void WelcomeOverlay::setDemoConfiguration(const QString& path)
+    {
+        m_demoConfigPath = path;
+        m_demoButton->setVisible(!path.isEmpty() && QFileInfo::exists(path));
     }
 
     void WelcomeOverlay::setRecent(const QStringList& images, const QStringList& configurations)

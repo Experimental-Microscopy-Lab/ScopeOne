@@ -847,6 +847,22 @@ namespace scopeone::ui
         });
         setCentralWidget(m_imageWorkspace->viewerHost());
         m_welcome = new WelcomeOverlay(this);
+        {
+            QDir dir(QCoreApplication::applicationDirPath());
+            for (int depth = 0; depth < 4; ++depth)
+            {
+                const QString candidate = dir.filePath(QStringLiteral("config/MMConfig_demo.cfg"));
+                if (QFileInfo::exists(candidate))
+                {
+                    m_welcome->setDemoConfiguration(QFileInfo(candidate).absoluteFilePath());
+                    break;
+                }
+                if (!dir.cdUp())
+                {
+                    break;
+                }
+            }
+        }
         installEventFilter(this);
         m_imageWorkspace->viewerHost()->installEventFilter(this);
         connect(m_welcome, &WelcomeOverlay::openImageRequested, this, &MainWindow::openImageDialog);
