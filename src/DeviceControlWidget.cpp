@@ -6,6 +6,7 @@
 #include "PreviewWidget.h"
 
 #include <QAbstractItemView>
+#include <QAbstractSpinBox>
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
@@ -15,6 +16,7 @@
 #include <QDropEvent>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
+#include <QEvent>
 #include <QIcon>
 #include <QLinearGradient>
 #include <QMessageBox>
@@ -59,6 +61,43 @@ namespace scopeone::ui
         void fitButtonToText(QPushButton* button)
         {
             button->setFixedWidth(button->fontMetrics().horizontalAdvance(button->text()) + 20);
+        }
+
+        // Ignore mouse wheel events on unfocused spinboxes and comboboxes inside scrollable panels
+        class UnfocusedWheelFilter final : public QObject
+        {
+        public:
+            explicit UnfocusedWheelFilter(QObject* parent) : QObject(parent) {}
+
+        protected:
+            bool eventFilter(QObject* watched, QEvent* event) override
+            {
+                if (event->type() == QEvent::Wheel)
+                {
+                    if (const auto* widget = qobject_cast<const QWidget*>(watched);
+                        widget && !widget->hasFocus())
+                    {
+                        event->ignore();
+                        return true;
+                    }
+                }
+                return QObject::eventFilter(watched, event);
+            }
+        };
+
+        void installUnfocusedWheelFilter(QWidget* root)
+        {
+            auto* filter = new UnfocusedWheelFilter(root);
+            for (QAbstractSpinBox* spin : root->findChildren<QAbstractSpinBox*>())
+            {
+                spin->setFocusPolicy(Qt::StrongFocus);
+                spin->installEventFilter(filter);
+            }
+            for (QComboBox* combo : root->findChildren<QComboBox*>())
+            {
+                combo->setFocusPolicy(Qt::StrongFocus);
+                combo->installEventFilter(filter);
+            }
         }
 
         // Formats exposure with compact decimal precision
@@ -984,6 +1023,7 @@ namespace scopeone::ui
         connect(alignResetButton, &QPushButton::clicked,
                 this, [this]() { m_sceneModel->resetSourceDisplayTransform(selectedLayerSourceId()); });
 
+        installUnfocusedWheelFilter(previewControlsGroup);
         refreshPreviewLayerSettings();
         return previewControlsGroup;
     }

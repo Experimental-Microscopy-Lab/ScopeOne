@@ -27,6 +27,7 @@ namespace scopeone::ui
 
     protected:
         void paintEvent(QPaintEvent* event) override;
+        void keyPressEvent(QKeyEvent* event) override;
 
     private:
         QWidget* m_recentHost{nullptr};

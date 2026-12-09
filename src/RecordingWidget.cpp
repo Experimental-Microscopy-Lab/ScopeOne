@@ -3,7 +3,9 @@
 #include "PositionListFile.h"
 #include "scopeone/ImageSceneModel.h"
 #include "scopeone/ScopeOneCore.h"
+#include <QAbstractSpinBox>
 #include <QCheckBox>
+#include <QEvent>
 #include <QAction>
 #include <QColorDialog>
 #include <QComboBox>
@@ -47,6 +49,43 @@
 
 namespace
 {
+    // Ignore mouse wheel events on unfocused spinboxes and comboboxes inside scrollable panels
+    class UnfocusedWheelFilter final : public QObject
+    {
+    public:
+        explicit UnfocusedWheelFilter(QObject* parent) : QObject(parent) {}
+
+    protected:
+        bool eventFilter(QObject* watched, QEvent* event) override
+        {
+            if (event->type() == QEvent::Wheel)
+            {
+                if (const auto* widget = qobject_cast<const QWidget*>(watched);
+                    widget && !widget->hasFocus())
+                {
+                    event->ignore();
+                    return true;
+                }
+            }
+            return QObject::eventFilter(watched, event);
+        }
+    };
+
+    void installUnfocusedWheelFilter(QWidget* root)
+    {
+        auto* filter = new UnfocusedWheelFilter(root);
+        for (QAbstractSpinBox* spin : root->findChildren<QAbstractSpinBox*>())
+        {
+            spin->setFocusPolicy(Qt::StrongFocus);
+            spin->installEventFilter(filter);
+        }
+        for (QComboBox* combo : root->findChildren<QComboBox*>())
+        {
+            combo->setFocusPolicy(Qt::StrongFocus);
+            combo->installEventFilter(filter);
+        }
+    }
+
     double intervalToMs(double value, const QString& unit)
     {
         if (unit.compare(QStringLiteral("ms"), Qt::CaseInsensitive) == 0) return value;
@@ -990,6 +1029,7 @@ namespace scopeone::ui
 
         contentLayout->addStretch(1);
 
+        installUnfocusedWheelFilter(content);
         scrollArea->setWidget(content);
         mainLayout->addWidget(scrollArea, 1);
 

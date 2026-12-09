@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QPainter>
 #include <QPushButton>
@@ -18,7 +19,7 @@ namespace scopeone::ui
     {
         // A card of its own, a window over the main window that does not take the place of the viewer
         setAttribute(Qt::WA_ShowWithoutActivating);
-        setFixedWidth(440);
+        setFixedWidth(480);
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(24, 14, 24, 20);
         layout->setSpacing(10);
@@ -51,6 +52,7 @@ namespace scopeone::ui
         layout->addWidget(hint);
 
         auto* buttons = new QHBoxLayout;
+        buttons->setSpacing(8);
         auto* openImage = new QPushButton(tr("Open Image..."), this);
         auto* loadConfiguration = new QPushButton(tr("Load Configuration..."), this);
         auto* newConfiguration = new QPushButton(tr("New Configuration..."), this);
@@ -70,7 +72,7 @@ namespace scopeone::ui
         m_recentLayout->setSpacing(2);
         layout->addWidget(m_recentHost);
 
-        auto* tip = new QLabel(tr("Press L to search every command."), this);
+        auto* tip = new QLabel(tr("Press L or Ctrl+K to search every command."), this);
         tip->setAlignment(Qt::AlignCenter);
         tip->setEnabled(false);
         layout->addWidget(tip);
@@ -82,6 +84,16 @@ namespace scopeone::ui
         painter.fillRect(rect(), palette().window());
         painter.setPen(palette().color(QPalette::Mid));
         painter.drawRect(rect().adjusted(0, 0, -1, -1));
+    }
+
+    void WelcomeOverlay::keyPressEvent(QKeyEvent* event)
+    {
+        if (event->key() == Qt::Key_Escape)
+        {
+            emit closeRequested();
+            return;
+        }
+        QWidget::keyPressEvent(event);
     }
 
     void WelcomeOverlay::setRecent(const QStringList& images, const QStringList& configurations)
