@@ -3,6 +3,7 @@
 #include "internal/ScanImageAssembler.h"
 
 #include "internal/AcquisitionEngine.h"
+#include "internal/BenchProbe.h"
 #include "internal/FrameBufferUtils.h"
 #include "internal/ImageProcessingFramework.h"
 #include "internal/ProcessingModuleRegistry.h"
@@ -719,6 +720,8 @@ namespace
     }
 
 }
+
+using scopeone::core::internal::benchProbe;
 
 namespace scopeone::core
 {
@@ -2678,6 +2681,7 @@ namespace scopeone::core
         {
             return;
         }
+        benchProbe("submit", frame.frameIndex);
         if (processingToken == 0)
         {
             m_managers->imageProcessingManager->processFrameAsync(frame);
@@ -2741,6 +2745,7 @@ namespace scopeone::core
         for (auto it = frames.constBegin(); it != frames.constEnd(); ++it)
         {
             const ImageFrame& frame = it.value().frame;
+            benchProbe("pflush", frame.frameIndex);
             const QString layerKey = processedLayerKey(frame.cameraId);
             recordLayerFrame(layerKey, it.value().completedCount);
             m_imageSceneModel->updateLayerFrame(layerKey, frame);

@@ -5,6 +5,8 @@
 #include "internal/FrameBufferPool.h"
 #include "internal/ProcessingModuleRegistry.h"
 
+#include <QElapsedTimer>
+#include <QFile>
 #include <QDebug>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -192,8 +194,21 @@ namespace scopeone::core::internal
                     m_thread->start();
                 }
                 ProcessingResult result;
+                QElapsedTimer roundTrip;
+                roundTrip.start();
                 QMetaObject::invokeMethod(m_threadContext.get(), [&]() { result = exchange(frame); },
                                           Qt::BlockingQueuedConnection);
+                // The benchmarks time the whole call: with SCOPEONE_STAGE_FILE set, each frame
+                // appends "python <ms>" to that file
+                static const QString stageFile = qEnvironmentVariable("SCOPEONE_STAGE_FILE");
+                if (!stageFile.isEmpty())
+                {
+                    QFile file(stageFile);
+                    if (file.open(QIODevice::Append | QIODevice::Text))
+                    {
+                        file.write("python " + QByteArray::number(roundTrip.nsecsElapsed() / 1e6, 'f', 3) + '\n');
+                    }
+                }
                 return result;
             }
 

@@ -3194,10 +3194,12 @@ namespace scopeone::ui
                     if (lastRevision.value(key) == revision)
                         continue;
                     lastRevision.insert(key, revision);
-                    file->write(QStringLiteral("%1 %2 %3\n")
+                    file->write(QStringLiteral("%1 %2 %3 %4 %5\n")
                                     .arg(processed ? QStringLiteral("processed") : QStringLiteral("raw"))
                                     .arg(nowNs / 1000000)
                                     .arg(static_cast<double>(nowNs - static_cast<qint64>(frame.timestampNs)) / 1e6, 0, 'f', 3)
+                                    .arg(frame.frameIndex)
+                                    .arg(frame.timestampNs)
                                     .toUtf8());
                 }
             }

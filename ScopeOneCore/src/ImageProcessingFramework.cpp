@@ -1,4 +1,5 @@
 #include "internal/ImageProcessingFramework.h"
+#include "internal/BenchProbe.h"
 #include "internal/FrameBufferUtils.h"
 #include <QMutexLocker>
 #include <QThread>
@@ -544,8 +545,10 @@ namespace scopeone::core::internal
 
             try
             {
+                benchProbe("pstart", frame.frameIndex);
                 std::shared_ptr<ProcessingPipelineRuntime> pipeline = livePipelineForCamera(cameraKey);
                 ProcessingResult result = pipeline->process(frame, m_processingBitDepth.load());
+                benchProbe("pend", frame.frameIndex);
                 if (result.succeeded())
                 {
                     bool publish = false;

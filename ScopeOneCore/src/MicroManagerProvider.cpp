@@ -243,6 +243,16 @@ namespace scopeone::core::internal
 
     bool MicroManagerProvider::startLocalCamera(const QString& cameraId)
     {
+        // The benchmarks set the circular buffer of the single camera in SCOPEONE_MM_BUFFER_MB
+        bool bufferFromEnvironment = false;
+        const int bufferMb = qEnvironmentVariableIntValue("SCOPEONE_MM_BUFFER_MB", &bufferFromEnvironment);
+        if (bufferFromEnvironment && bufferMb > 0)
+        {
+            micromanager::succeeds(nullptr, [&] { m_core->setCircularBufferMemoryFootprint(bufferMb); });
+        }
+        qInfo().noquote() << QStringLiteral("Micro-Manager circular buffer of '%1': %2 MB")
+                                 .arg(cameraId)
+                                 .arg(m_core->getCircularBufferMemoryFootprint());
         auto camera = std::make_shared<MicroManagerCamera>(m_core, cameraId, false);
         auto lastFrameIndex = std::make_shared<std::atomic<quint64>>(0);
         camera->setFrameSink([this, lastFrameIndex](const ImageFrame& frame)

@@ -64,6 +64,7 @@ namespace scopeone::core::internal
         FilterKind m_maskFilterKind{FilterKind::Smooth};
         MaskLayout m_maskLayout{MaskLayout::Complex};
         cv::Mat m_grayFloat;
+        double m_stageStartMs = 0.0;
         cv::Mat m_padded;
         cv::Mat m_complex;
         cv::Mat m_planes[2];

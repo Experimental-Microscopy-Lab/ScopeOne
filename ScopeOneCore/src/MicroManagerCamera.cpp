@@ -2,6 +2,7 @@
 #include "internal/FrameBufferPool.h"
 
 #include "internal/MicroManagerCalls.h"
+#include "ImageMetadata.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -250,10 +251,14 @@ namespace scopeone::core::internal
                 }
                 const bool allFrames = m_mode == FrameDeliveryMode::AllFrames;
                 const qsizetype byteCount = m_layout.byteCount();
+                // Latency bench: stamp frames with the time Micro-Manager received them, as the Python
+                // benches do, instead of the time they leave its buffer
+                static const bool stampFromCore = !qEnvironmentVariableIsEmpty("SCOPEONE_LATENCY_FILE");
                 int frameCount = 0;
                 while (remaining-- > 0)
                 {
-                    const void* pixels = core.popNextImage();
+                    Metadata md;
+                    const void* pixels = stampFromCore ? core.popNextImageMD(md) : core.popNextImage();
                     if (!pixels)
                     {
                         break;
@@ -265,6 +270,17 @@ namespace scopeone::core::internal
                         continue;
                     }
                     ImageFrame frame = frameWithLayout(m_layout, frameIndex);
+                    if (stampFromCore && md.HasTag("TimeReceivedByCore"))
+                    {
+                        // Local time "yyyy-MM-dd HH:mm:ss.ffffff"
+                        const QString received = QString::fromStdString(md.GetSingleTag("TimeReceivedByCore").GetValue());
+                        const QDateTime time = QDateTime::fromString(received.left(23), QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+                        if (time.isValid())
+                        {
+                            frame.timestampNs = static_cast<quint64>(time.toMSecsSinceEpoch()) * 1000000ull
+                                                + static_cast<quint64>(received.mid(23, 3).toInt()) * 1000ull;
+                        }
+                    }
                     frame.bytes = m_owner->m_lendFrames
                                       ? QByteArray::fromRawData(static_cast<const char*>(pixels), byteCount)
                                       : m_buffers.copy(pixels, byteCount);
@@ -363,9 +379,15 @@ namespace scopeone::core::internal
             {
                 return {};
             }
-            // The core holds only this camera, so its circular buffer can take 2 GB. A machine that
-            // cannot reserve that much keeps the default buffer instead of failing the camera.
-            micromanager::succeeds(nullptr, [&] { core->setCircularBufferMemoryFootprint(2048); });
+            // The core holds only this camera, so its circular buffer can take 2 GB, or the MB in
+            // SCOPEONE_MM_BUFFER_MB for the benchmarks. A machine that cannot reserve that much
+            // keeps the default buffer instead of failing the camera.
+            bool bufferFromEnvironment = false;
+            const int bufferMb = qEnvironmentVariableIntValue("SCOPEONE_MM_BUFFER_MB", &bufferFromEnvironment);
+            micromanager::succeeds(nullptr, [&]
+            {
+                core->setCircularBufferMemoryFootprint(bufferFromEnvironment && bufferMb > 0 ? bufferMb : 2048);
+            });
             if (setup.exposureMs > 0.0)
             {
                 core->setExposure(setup.exposureMs);

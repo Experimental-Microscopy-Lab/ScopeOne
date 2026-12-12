@@ -5,6 +5,11 @@
 
 #include "internal/FrameBufferUtils.h"
 
+#include <QFile>
+#include <QMutex>
+#include <QMutexLocker>
+
+#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstring>
@@ -18,6 +23,38 @@ namespace scopeone::core::internal
 {
     namespace
     {
+        // The benchmarks time the stages of the pocketfft filter: with SCOPEONE_STAGE_FILE set,
+        // each frame appends "to_float fft mask ifft output" in milliseconds to that file
+        double stageNowMs()
+        {
+            return std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+
+        void writeStages(const double* marks, int count)
+        {
+            static const QString path = qEnvironmentVariable("SCOPEONE_STAGE_FILE");
+            if (path.isEmpty())
+            {
+                return;
+            }
+            static QMutex mutex;
+            static QFile file(path);
+            QMutexLocker locker(&mutex);
+            if (!file.isOpen() && !file.open(QIODevice::Append | QIODevice::Text))
+            {
+                return;
+            }
+            QByteArray line;
+            for (int i = 1; i < count; ++i)
+            {
+                line += QByteArray::number(marks[i] - marks[i - 1], 'f', 3);
+                line += i + 1 < count ? ' ' : '\n';
+            }
+            file.write(line);
+            file.flush();
+        }
+
         ImageFrame outputFrame(const cv::Mat& input, const ImageFrame& reference)
         {
             const int type = reference.isMono16() ? CV_16U : CV_8U;
@@ -169,6 +206,7 @@ namespace scopeone::core::internal
     ProcessingResult FrequencyDomainFilterModule::process(const ImageFrame& frame,
                                                           int processingBitDepth)
     {
+        m_stageStartMs = stageNowMs();
         ImageFrame workingFrame;
         if (!convertFrameForProcessing(frame, workingFrame, processingBitDepth))
         {
@@ -246,8 +284,10 @@ namespace scopeone::core::internal
                                                  static_cast<ptrdiff_t>(sizeof(float))};
         const pocketfft::stride_t spectrumStride{static_cast<ptrdiff_t>(m_halfSpectrum.step[0]),
                                                  static_cast<ptrdiff_t>(sizeof(std::complex<float>))};
+        double marks[6] = {m_stageStartMs, stageNowMs()};
         pocketfft::r2c(shape, imageStride, spectrumStride, axes, pocketfft::FORWARD,
                        m_grayFloat.ptr<float>(), spectrum, 1.0f, 0);
+        marks[2] = stageNowMs();
         const cv::Mat& mask = maskForSize(m_grayFloat.size(), MaskLayout::Half);
         parallelForImageRows(half, rows, [&](int firstRow, int lastRow)
         {
@@ -261,6 +301,7 @@ namespace scopeone::core::internal
                 }
             }
         });
+        marks[3] = stageNowMs();
         // The inverse runs as two passes over the spectrum, as the 2D c2r of pocketfft allocates a
         // copy of the whole spectrum on every frame
         const pocketfft::shape_t spectrumShape{static_cast<size_t>(rows), static_cast<size_t>(half)};
@@ -268,7 +309,11 @@ namespace scopeone::core::internal
                        spectrum, spectrum, 1.0f, 0);
         pocketfft::c2r(shape, spectrumStride, filteredStride, size_t{1}, pocketfft::BACKWARD,
                        spectrum, m_filtered.ptr<float>(), 1.0f / (static_cast<float>(rows) * columns), 0);
-        return ProcessingResult(outputFrame(m_filtered, workingFrame));
+        marks[4] = stageNowMs();
+        ProcessingResult result(outputFrame(m_filtered, workingFrame));
+        marks[5] = stageNowMs();
+        writeStages(marks, 6);
+        return result;
     }
 
     QVariantMap FrequencyDomainFilterModule::parameters() const
