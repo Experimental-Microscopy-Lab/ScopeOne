@@ -15,6 +15,11 @@
 !/scripts/
 !/scripts/**
 
+!/bench/
+!/bench/**
+/bench/latency/data/
+/bench/figures/
+
 !/.github/
 !/.github/**
 
