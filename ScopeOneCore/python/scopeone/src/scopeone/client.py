@@ -525,45 +525,6 @@ class ScopeOne:
         )
         return [int(value) for value in response.get("values", [])]
 
-    def detect_particles(
-        self,
-        layer_key: str,
-        threshold: int,
-        min_area: int,
-        max_area: int,
-        max_particles: int = 1000,
-        export_mask: bool = False,
-        publish_mask: bool = False,
-    ) -> dict:
-        response = self._request(
-            {
-                "type": "detect_particles",
-                "layerKey": layer_key,
-                "threshold": int(threshold),
-                "minArea": int(min_area),
-                "maxArea": int(max_area),
-                "maxParticles": int(max_particles),
-                "exportMask": bool(export_mask),
-                "publishMask": bool(publish_mask),
-            }
-        )
-        result = {
-            "layerKey": str(response.get("layerKey", "")),
-            "threshold": int(response.get("threshold", 0)),
-            "minArea": int(response.get("minArea", 0)),
-            "maxArea": int(response.get("maxArea", 0)),
-            "particleCount": int(response.get("particleCount", 0)),
-            "truncated": bool(response.get("truncated", False)),
-            "particles": list(response.get("particles", [])),
-        }
-        if "maskLayerKey" in response:
-            result["maskLayerKey"] = str(response["maskLayerKey"])
-        if "maskDocumentId" in response:
-            result["maskDocumentId"] = str(response["maskDocumentId"])
-        if "mask" in response:
-            result["mask"] = self._frame_result_from_mapping_response(dict(response["mask"]))
-        return result
-
     def layer_options(self) -> dict:
         response = self._request({"type": "layer_options"})
         return {

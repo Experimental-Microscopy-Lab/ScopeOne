@@ -1,4 +1,4 @@
-#include "internal/ProcessingModuleRegistry.h"
+#include "internal/processing/ProcessingModuleRegistry.h"
 
 #include <QSet>
 

@@ -117,57 +117,6 @@ namespace scopeone::ui
                     }
                 }
             }
-            else if (markup.type == scopeone::core::DocumentMarkupType::Point)
-            {
-                if (bounds.contains(markup.start))
-                {
-                    add(markup.start.x(), markup.start.y());
-                }
-            }
-            else if (markup.type == scopeone::core::DocumentMarkupType::Ellipse)
-            {
-                // The pixels whose centers are inside the ellipse that the rectangle encloses
-                const QRect shape = markup.rect.normalized();
-                const double radiusX = shape.width() / 2.0;
-                const double radiusY = shape.height() / 2.0;
-                const double centerX = shape.x() + radiusX;
-                const double centerY = shape.y() + radiusY;
-                const QRect area = shape.intersected(bounds);
-                for (int y = area.top(); y <= area.bottom(); ++y)
-                {
-                    for (int x = area.left(); x <= area.right(); ++x)
-                    {
-                        const double dx = (x + 0.5 - centerX) / radiusX;
-                        const double dy = (y + 0.5 - centerY) / radiusY;
-                        if (dx * dx + dy * dy <= 1.0)
-                        {
-                            add(x, y);
-                        }
-                    }
-                }
-            }
-            else if (markup.type == scopeone::core::DocumentMarkupType::Polygon)
-            {
-                // The pixels whose centers are inside the polygon. Its corners are on pixel corners,
-                // as in ImageJ, so a pixel center is never on an edge of a polygon with vertical
-                // or horizontal sides.
-                QPolygonF polygon;
-                for (const QPoint& corner : markup.points)
-                {
-                    polygon << QPointF(corner);
-                }
-                const QRect area = polygon.boundingRect().toAlignedRect().intersected(bounds);
-                for (int y = area.top(); y <= area.bottom(); ++y)
-                {
-                    for (int x = area.left(); x <= area.right(); ++x)
-                    {
-                        if (polygon.containsPoint(QPointF(x + 0.5, y + 0.5), Qt::OddEvenFill))
-                        {
-                            add(x, y);
-                        }
-                    }
-                }
-            }
             else
             {
                 const QRect area = markup.rect.normalized().intersected(bounds);
@@ -992,45 +941,12 @@ namespace scopeone::ui
             }
             lines.append(length + QStringLiteral("   Angle %1°").arg(angle < 0.0 ? angle + 360.0 : angle, 0, 'f', 1));
         }
-        else if (markup.type == scopeone::core::DocumentMarkupType::Point)
-        {
-            lines.append(QStringLiteral("Point (%1, %2)").arg(markup.start.x()).arg(markup.start.y()));
-        }
         else
         {
-            double areaPixels = static_cast<double>(rect.width()) * rect.height();
-            if (markup.type == scopeone::core::DocumentMarkupType::Ellipse)
-            {
-                lines.append(QStringLiteral("Ellipse   X %1   Y %2   W %3   H %4")
-                                 .arg(rect.x()).arg(rect.y())
-                                 .arg(rect.width()).arg(rect.height()));
-                areaPixels *= 3.14159265358979323846 / 4.0;
-            }
-            else if (markup.type == scopeone::core::DocumentMarkupType::Polygon)
-            {
-                // Area by the shoelace formula, and the length of the outline
-                double twiceArea = 0.0;
-                double perimeter = 0.0;
-                for (int index = 0; index < markup.points.size(); ++index)
-                {
-                    const QPoint current = markup.points.at(index);
-                    const QPoint next = markup.points.at((index + 1) % markup.points.size());
-                    twiceArea += static_cast<double>(current.x()) * next.y()
-                        - static_cast<double>(next.x()) * current.y();
-                    perimeter += std::hypot(static_cast<double>(next.x() - current.x()),
-                                            static_cast<double>(next.y() - current.y()));
-                }
-                areaPixels = std::abs(twiceArea) / 2.0;
-                lines.append(QStringLiteral("Polygon   %1 corners   Perimeter %2 px")
-                                 .arg(markup.points.size())
-                                 .arg(perimeter, 0, 'f', 1));
-            }
-            else
-            {
-                lines.append(QStringLiteral("X %1   Y %2   W %3   H %4")
-                                 .arg(rect.x()).arg(rect.y())
-                                 .arg(rect.width()).arg(rect.height()));
-            }
+            const double areaPixels = static_cast<double>(rect.width()) * rect.height();
+            lines.append(QStringLiteral("X %1   Y %2   W %3   H %4")
+                             .arg(rect.x()).arg(rect.y())
+                             .arg(rect.width()).arg(rect.height()));
             QString area = QStringLiteral("Area %1 px")
                                .arg(QLocale().toString(static_cast<qlonglong>(std::llround(areaPixels))));
             if (calibrated)

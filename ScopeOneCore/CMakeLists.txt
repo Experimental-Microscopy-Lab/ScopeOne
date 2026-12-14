@@ -73,9 +73,9 @@ endfunction()
 
 # Every source of Core is picked up from its folder, so a new file, such as a processing module that
 # registers itself, needs no change here. DriverHostMain.cpp belongs to ScopeOne_DriverHost.
-file(GLOB CORE_SOURCES CONFIGURE_DEPENDS src/*.cpp)
+file(GLOB CORE_SOURCES CONFIGURE_DEPENDS src/*.cpp src/processing/*.cpp src/processing/modules/*.cpp)
 list(REMOVE_ITEM CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/DriverHostMain.cpp")
-file(GLOB CORE_HEADERS CONFIGURE_DEPENDS internal/*.h include/scopeone/*.h)
+file(GLOB CORE_HEADERS CONFIGURE_DEPENDS internal/*.h internal/processing/*.h include/scopeone/*.h)
 
 # The driver SDK: the only headers and the only library a driver sees. It is a library of its
 # own so a driver that reaches for anything else of Core does not compile or link.

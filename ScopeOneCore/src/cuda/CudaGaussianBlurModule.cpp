@@ -1,8 +1,8 @@
 #include "internal/cuda/CudaGaussianBlurModule.h"
 
 #include "internal/cuda/CudaGaussianBlurKernels.h"
-#include "internal/ProcessingModuleRegistry.h"
-#include "internal/ProcessingParameters.h"
+#include "internal/processing/ProcessingModuleRegistry.h"
+#include "internal/processing/ProcessingParameters.h"
 
 namespace scopeone::core::internal::cuda
 {

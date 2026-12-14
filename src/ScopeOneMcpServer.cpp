@@ -541,42 +541,6 @@ namespace
                 {QStringLiteral("layerKey"), QStringLiteral("x1"), QStringLiteral("y1"),
                  QStringLiteral("x2"), QStringLiteral("y2")}),
             makeTool(
-                QStringLiteral("detect_particles"),
-                QStringLiteral("Measure thresholded particles and optionally export or display their mask"),
-                inputProperties({
-                    {QStringLiteral("layerKey"),
-                     inputProperty(QStringLiteral("string"), QStringLiteral("Layer key from state_snapshot"))},
-                    {QStringLiteral("threshold"),
-                     withMinimum(
-                         inputProperty(QStringLiteral("integer"), QStringLiteral("Inclusive intensity threshold")),
-                         0.0)},
-                    {QStringLiteral("minArea"),
-                     withMinimum(
-                         inputProperty(QStringLiteral("integer"), QStringLiteral("Minimum particle area in pixels")),
-                         1.0)},
-                    {QStringLiteral("maxArea"),
-                     withMinimum(
-                         inputProperty(QStringLiteral("integer"), QStringLiteral("Maximum particle area in pixels")),
-                         1.0)},
-                    {QStringLiteral("maxParticles"),
-                     withMaximum(
-                         withMinimum(
-                             inputProperty(QStringLiteral("integer"),
-                                           QStringLiteral("Maximum returned particle count"),
-                                           1000),
-                             1.0),
-                         10000.0)},
-                    {QStringLiteral("exportMask"),
-                     inputProperty(QStringLiteral("boolean"),
-                                   QStringLiteral("Export the particle mask to shared memory"), false)},
-                    {QStringLiteral("publishMask"),
-                     inputProperty(QStringLiteral("boolean"),
-                                   QStringLiteral("Display the particle mask in ScopeOne"), false)}
-                }),
-                {QStringLiteral("layerKey"), QStringLiteral("threshold"),
-                 QStringLiteral("minArea"), QStringLiteral("maxArea")},
-                ToolAccess::StateChanging),
-            makeTool(
                 QStringLiteral("create_line_markup"),
                 QStringLiteral("Create an image-space line markup"),
                 inputProperties({

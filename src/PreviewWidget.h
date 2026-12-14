@@ -52,7 +52,7 @@ namespace scopeone::ui
 
     public:
         enum class ViewDimensionMode { TwoDimensional, ThreeDimensional };
-        enum class AnalysisTool { Select, Rectangle, Ellipse, Polygon, Freehand, Line, Point, Wand };
+        enum class AnalysisTool { Select, Rectangle, Line };
 
         struct PreviewInteractionTarget
         {
@@ -189,7 +189,6 @@ signals:
             RectTopRight,
             RectBottomLeft,
             RectBottomRight,
-            PolygonVertex,
         };
 
         // What a shape being dragged on the canvas will become when released
@@ -204,9 +203,6 @@ signals:
             QPoint start;
             QPoint end;
             bool dragging{false};
-            // A polygon is drawn by clicking its corners one after another. end follows the pointer.
-            bool polygonActive{false};
-            QList<QPoint> vertices;
         };
 
         struct LayerDisplaySettings
@@ -358,7 +354,6 @@ signals:
         QPoint m_dragMarkupStartImagePos;
         MarkupEditMode m_dragMarkupEditMode{MarkupEditMode::None};
         bool m_markupDragging{false};
-        int m_dragMarkupVertex{-1};
         bool m_viewPanning{false};
         QPoint m_panStartWidgetPos;
         QPoint m_panStartOffset;
@@ -433,8 +428,7 @@ signals:
         bool markupAtWidgetPosition(const QPoint& widgetPos,
                                     ImageSceneModel::Markup& outMarkup,
                                     PreviewInteractionTarget& outTarget,
-                                    MarkupEditMode& outEditMode,
-                                    int* outVertexIndex = nullptr) const;
+                                    MarkupEditMode& outEditMode) const;
         void clearSelectedMarkups();
         void drawRenderItem(const RenderItem& item);
         void draw3dSurface(const RenderItem& item,
@@ -486,7 +480,6 @@ signals:
         void cleanupTextureCache();
         void cancelDraft();
         void finishDraft();
-        void finishPolygonDraft();
         bool draftImageMarkup(ImageSceneModel::Markup& outMarkup,
                               FrameSourceState* outFrameState = nullptr) const;
         void restoreToolCursor();
@@ -505,27 +498,15 @@ signals:
         const char* tip;
     };
 
-    inline const std::array<AnalysisToolSpec, 8>& analysisToolSpecs()
+    inline const std::array<AnalysisToolSpec, 3>& analysisToolSpecs()
     {
-        static const std::array<AnalysisToolSpec, 8> specs{{
+        static const std::array<AnalysisToolSpec, 3> specs{{
             {ToolIconKind::Select, PreviewWidget::AnalysisTool::Select,
              "Select: click a shape to select it, drag it to move it"},
             {ToolIconKind::Rectangle, PreviewWidget::AnalysisTool::Rectangle,
              "Rectangle: drag on the image"},
-            {ToolIconKind::Ellipse, PreviewWidget::AnalysisTool::Ellipse,
-             "Ellipse: drag on the image over the rectangle that holds it"},
-            {ToolIconKind::Polygon, PreviewWidget::AnalysisTool::Polygon,
-             "Polygon: click the corners. Double-click, Enter or a click on the first corner closes it. "
-             "Backspace takes back a corner and Esc cancels."},
-            {ToolIconKind::Freehand, PreviewWidget::AnalysisTool::Freehand,
-             "Freehand: drag along the outline. It closes when the button is released."},
             {ToolIconKind::Line, PreviewWidget::AnalysisTool::Line,
              "Line: drag on the image to plot the profile along it"},
-            {ToolIconKind::Point, PreviewWidget::AnalysisTool::Point,
-             "Point: click to read one pixel"},
-            {ToolIconKind::Wand, PreviewWidget::AnalysisTool::Wand,
-             "Wand: click a region to select the connected pixels of a similar value. "
-             "The tolerance is set in Analyze > Wand Tolerance."},
         }};
         return specs;
     }
