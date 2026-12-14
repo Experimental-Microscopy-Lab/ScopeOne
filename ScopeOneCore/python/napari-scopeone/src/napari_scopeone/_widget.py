@@ -1,6 +1,7 @@
 """The ScopeOne dock: live view, snap, exposure, presets and recording into napari layers."""
 
 import os
+import re
 import time
 
 import numpy as np
@@ -25,6 +26,11 @@ from scopeone import ScopeOne
 from ._workers import events, live_frames
 
 _EVENTS = ["preview_state", "config_loaded", "config_unloaded", "experiment_state"]
+
+
+# The default recording name of the Qt window, the time the name was made
+def _timestamp_name():
+    return time.strftime("%Y%m%d_%H%M%S")
 
 
 class ScopeOneWidget(QWidget):
@@ -63,32 +69,21 @@ class ScopeOneWidget(QWidget):
         self._interval = QDoubleSpinBox()
         self._interval.setRange(0.0, 86400000.0)
         self._interval.setSuffix(" ms")
-        self._z_from = QDoubleSpinBox()
-        self._z_to = QDoubleSpinBox()
-        self._z_step = QDoubleSpinBox()
-        for box in (self._z_from, self._z_to):
-            box.setRange(-10000.0, 10000.0)
-            box.setSuffix(" µm")
-        self._z_step.setRange(0.0, 1000.0)
-        self._z_step.setSuffix(" µm")
         self._folder = QLineEdit(os.path.expanduser("~"))
         browse = QPushButton("...")
         browse.setFixedWidth(28)
         folder_row = QHBoxLayout()
         folder_row.addWidget(self._folder, 1)
         folder_row.addWidget(browse)
-        self._name = QLineEdit("scopeone")
+        self._name = QLineEdit(_timestamp_name())
         self._record_button = QPushButton("Record")
         record_form = QFormLayout()
         record_form.addRow("Time points", self._frames)
         record_form.addRow("Interval", self._interval)
-        record_form.addRow("Z from", self._z_from)
-        record_form.addRow("Z to", self._z_to)
-        record_form.addRow("Z step", self._z_step)
         record_form.addRow("Folder", folder_row)
         record_form.addRow("Name", self._name)
         record_form.addRow(self._record_button)
-        record_box = QGroupBox("Record (Z relative to the focus)")
+        record_box = QGroupBox("Record")
         record_box.setLayout(record_form)
 
         self._status = QLabel()
@@ -143,16 +138,17 @@ class ScopeOneWidget(QWidget):
         self._scope.set_exposure(value, self._camera.currentText())
 
     def _set_live(self, on):
-        camera = self._camera.currentText()
         if on and self._live is None:
-            self._scope.start_preview(camera)
-            self._live = live_frames(camera)
+            self._live_camera = self._camera.currentText()
+            self._scope.start_preview(self._live_camera)
+            self._live = live_frames(self._live_camera)
             self._live.yielded.connect(self._show_live)
             self._live.start()
         elif not on and self._live is not None:
+            # Stopping reads the camera kept at start, because at quit the combo box is already deleted
             self._live.quit()
             self._live = None
-            self._scope.stop_preview(camera)
+            self._scope.stop_preview(self._live_camera)
 
     def _image_scale(self, camera):
         size = self._scope.camera_pixel_size(camera)
@@ -196,15 +192,7 @@ class ScopeOneWidget(QWidget):
         folder = QFileDialog.getExistingDirectory(self, "Folder", self._folder.text())
         if folder:
             self._folder.setText(folder)
-
-    def _z_positions(self):
-        step = self._z_step.value()
-        if step <= 0 or self._z_from.value() == self._z_to.value():
-            return []
-        focus = self._scope.read_z_position()
-        low, high = sorted((self._z_from.value(), self._z_to.value()))
-        count = int(round((high - low) / step)) + 1
-        return [focus + low + index * step for index in range(count)]
+            self._name.setText(_timestamp_name())
 
     def _record(self):
         document = self._scope.experiment_document()
@@ -213,13 +201,12 @@ class ScopeOneWidget(QWidget):
             cameraIds=[self._camera.currentText()],
             framesPerBurst=self._frames.value(),
             mdaIntervalMs=self._interval.value(),
-            zPositions=self._z_positions(),
+            zPositions=[],
             streamToDisk=True,
             saveDir=self._folder.text(),
-            baseName=self._name.text(),
+            baseName=self._name.text().strip() or _timestamp_name(),
             format="OmeTiff",
         )
-        self._recorded_plan = dict(plan)
         self._scope.start_experiment(document)
         self._record_button.setEnabled(False)
         self._status.setText("Recording")
@@ -236,26 +223,33 @@ class ScopeOneWidget(QWidget):
             self._record_button.setEnabled(True)
             self._status.setText(data["state"] if not data.get("error") else data["error"])
             if data["state"] == "Completed":
+                # The plan comes from the Core, since the recording may have been started by another client
+                plan = self._scope.experiment_document()["plan"]
                 for path in data.get("paths", []):
                     if path.endswith((".tif", ".tiff")):
-                        self._open_recording(path)
+                        self._open_recording(path, plan)
 
-    # A recording as one layer with the axes of its OME metadata and the scale of its plan
-    def _open_recording(self, path):
-        plan = self._recorded_plan
+    # A time series as one layer with the axes of its OME metadata and the scale of its plan
+    def _open_recording(self, path, plan):
         with tifffile.TiffFile(path) as tif:
             series = tif.series[0]
             axes = series.axes
             data = series.asarray()
+            delta_ms = [float(value) for value in re.findall(r'DeltaT="([^"]+)"', tif.ome_metadata or "")]
         pixel = self._image_scale(plan["cameraIds"][0])[0]
-        z = plan["zPositions"]
+        # With no interval the camera runs at its own rate, so the step is the mean spacing of the frame times
+        if plan["mdaIntervalMs"] > 0:
+            frame_s = plan["mdaIntervalMs"] / 1000.0
+        elif len(delta_ms) > 1:
+            frame_s = (delta_ms[-1] - delta_ms[0]) / (len(delta_ms) - 1) / 1000.0
+        else:
+            frame_s = 1.0
         step = {
-            "T": plan["mdaIntervalMs"] / 1000.0 if plan["mdaIntervalMs"] > 0 else 1.0,
-            "Z": abs(z[1] - z[0]) if len(z) > 1 else 1.0,
+            "T": frame_s,
             "Y": pixel,
             "X": pixel,
         }
-        unit = {"T": "s", "Z": "µm", "Y": "µm", "X": "µm"}
+        unit = {"T": "s", "Y": "µm", "X": "µm"}
         low, high = np.percentile(data, (0.1, 99.9))
         self._viewer.add_image(
             data,
