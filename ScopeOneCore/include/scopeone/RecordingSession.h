@@ -114,19 +114,6 @@ namespace scopeone::core
         {
             return m_cameraSettings.value(cameraId.trimmed());
         }
-        // Sets how the planes of the images are arranged along the channel, Z and time axes
-        void setStackShape(int channels, int slices, int frames, const QString& order)
-        {
-            m_manifest.plan.stackChannels = channels;
-            m_manifest.plan.stackSlices = slices;
-            m_manifest.plan.stackFrames = frames;
-            m_manifest.plan.stackOrder = order;
-        }
-        // Sets the size of a pixel of the images of a camera in this session, in micrometers
-        void setPixelSizeUm(const QString& cameraId, double pixelSizeUm)
-        {
-            m_cameraPixelSizesUm.insert(cameraId.trimmed(), pixelSizeUm);
-        }
 
         QStringList recordedCameraIds() const
         {

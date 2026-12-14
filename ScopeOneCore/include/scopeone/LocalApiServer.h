@@ -34,8 +34,6 @@ namespace scopeone::core
         void dispatchRequest(const QJsonObject& request, ResponseCallback callback);
 
     private:
-        // Writes one frame to the shared frame mapping and adds the mapping fields to response
-        bool exportFrame(const ImageFrame& frame, QJsonObject& response, QString& errorMessage);
         static bool intField(const QJsonObject& object, const QString& key, int& value);
         QJsonObject processRequest(const QJsonObject& request);
         void handleNewConnection();

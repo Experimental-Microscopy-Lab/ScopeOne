@@ -51,7 +51,7 @@ ScopeOneCore/
 ├── include/scopeone/        # Core facade and public models consumed by the app
 ├── sdk/                     # Driver SDK headers (sdk/include/scopeone/) and scopeone::DriverSDK
 ├── internal/                # Private headers used only while building ScopeOneCore
-├── src/                     # C++ implementations (CUDA in src/cuda, ONNX in src/inference)
+├── src/                     # C++ implementations (processing in src/processing, CUDA in src/cuda, ONNX in src/inference)
 ├── python/scopeone/         # External Python client and processing module SDK
 ├── python/napari-scopeone/  # napari acquisition dock built on scopeone
 ├── cmake/                   # CMake package configuration templates
@@ -152,13 +152,13 @@ The installed headers in `include/scopeone/` and `sdk/include/scopeone/` are the
 - **Drivers (`../drivers`):** Includes NI-DAQmx, Serial, Example Camera, and PMT drivers. Every ScopeOne device runs in an isolated `DriverHost` process so vendor libraries (such as NI-DAQmx) are never loaded into ScopeOne. Serial JSON profiles under `drivers/Serial/profiles` act as standalone drivers (identified by their `properties` object, with no shared library). External drivers link `scopeone::DriverSDK` and declare `id`, `name`, `version`, `scopeOneApi`, and `kind` in their manifest (incompatible manifests are rejected before loading). Micro-Manager adapters remain under Micro-Manager and are not wrapped as ScopeOne drivers.
 - **Python processing modules:** Loaded from user scripts registered via `addPythonScript` (persisted in settings). Core runs each pipeline step in its own Python worker process.
 - **CUDA & ONNX modules:** Built into Core. CUDA is enabled when `nvcc` is found and `SCOPEONE_ENABLE_CUDA` is on. ONNX inference is always built using the official ONNX Runtime NuGet package downloaded into `external/` (GPU package when CUDA is enabled, CPU otherwise; override with `ONNXRUNTIME_ROOT`). All built-in processing methods and DHM reconstruction live in Core.
-- **Desktop tool windows:** Scale, Stage Mosaic, Particle Detection, DHM Reconstruction, Scanning & DAQ Control, and Signal Monitor live in the desktop app, consuming `ScopeOneCore` and `ToolContext` (`src/tools/ToolContext.h`).
+- **Desktop tool windows:** Scale, Stage Mosaic, DHM Reconstruction, Scanning & DAQ Control, and Signal Monitor live in the desktop app, consuming `ScopeOneCore` and `ToolContext` (`src/tools/ToolContext.h`).
 
 ---
 
 ## Processing Modules
 
-Every C++ processing method is a `ProcessingModule` that self-registers at the end of its `.cpp` file:
+Every C++ processing method is a `ProcessingModule` in `src/processing/modules/` that self-registers at the end of its `.cpp` file:
 
 ```cpp
 SCOPEONE_REGISTER_PROCESSING_MODULE(
@@ -170,8 +170,8 @@ SCOPEONE_REGISTER_PROCESSING_MODULE(
      realParameter("sigma", "Sigma", 0.0, 0.0, 100.0, 0.1, 2)})
 ```
 
-- Parameters are declared with `integerParameter`, `realParameter`, `booleanParameter`, and `choiceParameter` (`internal/ProcessingParameters.h`).
-- Files that register multiple modules from a table or depend on runtime machine capabilities (such as ONNX providers) call `addProcessingModuleRegistration` instead (see `ImageOperationModules.cpp`).
+- Parameters are declared with `integerParameter`, `realParameter`, `booleanParameter`, and `choiceParameter` (`internal/processing/ProcessingParameters.h`).
+- Files whose modules depend on runtime machine capabilities (such as ONNX providers) call `addProcessingModuleRegistration` instead (see `inference/OnnxInferenceModule.cpp`).
 - CMake globs Core sources by folder, so adding a new module requires only adding its source file. The processing list is sorted alphabetically by name.
 
 ---
@@ -224,7 +224,7 @@ namespace scopeone::core::internal::cuda
 #include "internal/cuda/CudaInvertModule.h"
 
 #include "internal/cuda/CudaInvertKernels.h"
-#include "internal/ProcessingModuleRegistry.h"
+#include "internal/processing/ProcessingModuleRegistry.h"
 
 namespace scopeone::core::internal::cuda
 {

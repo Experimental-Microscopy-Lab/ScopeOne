@@ -1,7 +1,7 @@
 #include "scopeone/ProcessingTypes.h"
 
-#include "internal/ProcessingModuleRegistry.h"
-#include "internal/ProcessingParameters.h"
+#include "internal/processing/ProcessingModuleRegistry.h"
+#include "internal/processing/ProcessingParameters.h"
 
 #include "internal/FrameBufferUtils.h"
 

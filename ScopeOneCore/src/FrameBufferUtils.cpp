@@ -22,23 +22,20 @@ namespace scopeone::core::internal
         dst.sourceRoiHeight = src.sourceRoiHeight;
     }
 
-    namespace
+    // Converts a sixteen bit sample to an eight bit display value
+    int mono8ValueFrom16(int value, int bitsPerSample)
     {
-        // Converts a sixteen bit sample to an eight bit display value
-        int mono8ValueFrom16(int value, int bitsPerSample)
+        const int clampedBits = qBound(1, bitsPerSample, 16);
+        if (clampedBits <= 8)
         {
-            const int clampedBits = qBound(1, bitsPerSample, 16);
-            if (clampedBits <= 8)
-            {
-                const int maxIn = (1 << clampedBits) - 1;
-                return qBound(0, (value * 255 + maxIn / 2) / maxIn, 255);
-            }
-
-            const int shift = clampedBits - 8;
-            const int rounded = value + (1 << (shift - 1));
-            return qBound(0, rounded >> shift, 255);
+            const int maxIn = (1 << clampedBits) - 1;
+            return qBound(0, (value * 255 + maxIn / 2) / maxIn, 255);
         }
-    } // namespace
+
+        const int shift = clampedBits - 8;
+        const int rounded = value + (1 << (shift - 1));
+        return qBound(0, rounded >> shift, 255);
+    }
 
     // Converts a valid mono frame to mono eight format
     bool convertFrameToMono8(const ImageFrame& src, ImageFrame& dst)

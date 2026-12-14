@@ -16,6 +16,8 @@ namespace scopeone::core::internal
     void copyFrameMetadata(const scopeone::core::ImageFrame& src,
                            scopeone::core::ImageFrame& dst);
 
+    int mono8ValueFrom16(int value, int bitsPerSample);
+
     bool convertFrameToMono8(const scopeone::core::ImageFrame& src,
                              scopeone::core::ImageFrame& dst);
 

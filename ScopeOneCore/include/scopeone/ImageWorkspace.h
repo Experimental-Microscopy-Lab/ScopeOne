@@ -62,7 +62,6 @@ namespace scopeone::core
         int layerSliceCount(const QString& layerKey) const;
         // How the slices of the image of a layer are arranged along the channel, Z and time axes
         StackShape layerStackShape(const QString& layerKey) const;
-        void refreshStackShape(const QString& layerKey) { emit stackShapeChanged(layerKey); }
         // Whether the channels of the image of a layer are shown on top of each other
         bool isComposite(const QString& layerKey) const;
         void setComposite(const QString& layerKey, bool enabled);
