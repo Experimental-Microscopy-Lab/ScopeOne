@@ -59,8 +59,14 @@ namespace scopeone::core::internal
             const cv::Mat src = frameMatView(workingFrame);
             const int type = (m_objects == Bright ? cv::THRESH_BINARY : cv::THRESH_BINARY_INV)
                              | (m_method == Otsu ? cv::THRESH_OTSU : 0);
+            // In 8-bit mode the frame is scaled down, so the level, given in input frame units, is scaled the same way.
+            int level = m_level;
+            if (frame.isMono16() && workingFrame.isMono8())
+            {
+                level = mono8ValueFrom16(m_level, frame.bitsPerSample);
+            }
             cv::Mat binary;
-            cv::threshold(src, binary, m_level, 255, type);
+            cv::threshold(src, binary, level, 255, type);
             cv::Mat mask;
             binary.convertTo(mask, CV_8U);
 
