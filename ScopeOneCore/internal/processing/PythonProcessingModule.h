@@ -1,17 +1,40 @@
 #pragma once
 
-#include "scopeone/ProcessingTypes.h"
+#include "internal/processing/ProcessingProvider.h"
 
+#include <QHash>
 #include <QStringList>
 
 namespace scopeone::core::internal
 {
-    class ProcessingModuleRegistry;
+    struct PythonScriptModule
+    {
+        QString scriptPath;
+        // The id the script gives the module, without the provider's python.
+        QString scriptId;
+        ProcessingModuleDescriptor descriptor;
+    };
 
-    // Registers the modules of one script and returns their ids, or nothing and the error when the
-    // script cannot be read or a module id is taken. Each module of a pipeline then talks to its
+    // The modules of the Python scripts the user added. Each module of a pipeline talks to its
     // own Python process, one frame at a time.
-    QStringList registerPythonScript(ProcessingModuleRegistry& registry,
-                                     const QString& scriptPath,
-                                     QString& error);
+    class PythonProcessingProvider final : public ProcessingProvider
+    {
+    public:
+        ProcessingProviderDescriptor descriptor() const override;
+        QList<ProcessingModuleDescriptor> modules() const override;
+        std::unique_ptr<ProcessingModule> create(const QString& moduleId) const override;
+
+        // Reads the modules a script declares, with the id python.<id of the script>, and changes
+        // nothing. Returns nothing and the error when the script cannot be read, declares no
+        // module or a module id that another script has.
+        QList<PythonScriptModule> readScript(const QString& scriptPath, QString& error) const;
+        // Replaces the modules of the script with those readScript returned
+        void setScript(const QString& scriptPath, const QList<PythonScriptModule>& modules);
+        void removeScript(const QString& scriptPath);
+        QStringList moduleIds(const QString& scriptPath) const;
+        QString scriptOf(const QString& moduleId) const;
+
+    private:
+        QHash<QString, QList<std::shared_ptr<const PythonScriptModule>>> m_scripts;
+    };
 }

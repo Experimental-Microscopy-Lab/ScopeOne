@@ -27,7 +27,7 @@ namespace scopeone::core::internal::cuda
 
     QString CudaFrequencyFilterModule::name() const
     {
-        return QStringLiteral("Frequency Domain Filter (CUDA)");
+        return QStringLiteral("Frequency Domain Filter");
     }
 
     QVariantMap CudaFrequencyFilterModule::parameters() const
@@ -161,8 +161,9 @@ namespace scopeone::core::internal::cuda
 
 SCOPEONE_REGISTER_PROCESSING_MODULE(
     scopeone::core::internal::cuda::CudaFrequencyFilterModule,
+    "cuda",
     QStringLiteral("cuda.frequency_filter"),
-    QStringLiteral("Frequency Domain Filter (CUDA)"),
+    QStringLiteral("Frequency Domain Filter"),
     1,
     {scopeone::core::internal::choiceParameter(
          "output_mode", "Output", 2, {"Spectrum", "Filtered spectrum", "Filtered image"}),

@@ -88,7 +88,7 @@ def main():
     states = [("idle", [], lambda: None),
               ("preview " + cam, [cam], lambda: s.start_preview(cam)),
               ("preview all", cams, lambda: s.start_preview("All")),
-              ("preview all + bandpass CPU", cams, bandpass("frequency_domain_filter")),
+              ("preview all + bandpass CPU", cams, bandpass("scopeone.frequency_filter")),
               ("preview all + bandpass GPU", cams, bandpass("cuda.frequency_filter"))]
     results = []
     for name, used, enter in states:

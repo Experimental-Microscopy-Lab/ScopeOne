@@ -158,12 +158,15 @@ The installed headers in `include/scopeone/` and `sdk/include/scopeone/` are the
 
 ## Processing Modules
 
-Every C++ processing method is a `ProcessingModule` in `src/processing/modules/` that self-registers at the end of its `.cpp` file:
+Processing modules come from providers, the processing counterpart of the hardware providers. A provider is one source of modules: an algorithm library whose operations become modules (`opencv`, `cuda` for ScopeOne's own CUDA kernels, `onnx`), ScopeOne's own algorithms that are more than one library call (`scopeone`, such as iSCAT and background calibration), or the user's scripts (`python`). Each provider translates its library's terms into module descriptors in one place, so the GUI, the Local API, Python and MCP see only ScopeOne's terms. A module id is the provider id, a dot and the operation, such as `opencv.gaussian_blur` or `cuda.gaussian_blur`, and the versions of one operation from different providers are offered side by side. A provider that cannot run on the computer, such as `cuda` without a CUDA device, reports why and offers no modules.
+
+Every C++ processing method is a `ProcessingModule` that self-registers with its provider at the end of its `.cpp` file:
 
 ```cpp
 SCOPEONE_REGISTER_PROCESSING_MODULE(
     GaussianBlurModule,
-    QStringLiteral("gaussian_blur"),
+    "opencv",
+    QStringLiteral("opencv.gaussian_blur"),
     QStringLiteral("Gaussian Blur"),
     1,
     {integerParameter("kernel_size", "Kernel size", 3, 1, 99, 2),
@@ -171,14 +174,14 @@ SCOPEONE_REGISTER_PROCESSING_MODULE(
 ```
 
 - Parameters are declared with `integerParameter`, `realParameter`, `booleanParameter`, and `choiceParameter` (`internal/processing/ProcessingParameters.h`).
-- Files whose modules depend on runtime machine capabilities (such as ONNX providers) call `addProcessingModuleRegistration` instead (see `inference/OnnxInferenceModule.cpp`).
+- A provider built into Core is added once with `SCOPEONE_REGISTER_PROCESSING_PROVIDER` (see `cuda/CudaDevice.cpp`). A module whose descriptor depends on the computer, such as the ONNX Runtime execution providers, calls `addBuiltInProcessingModule` with a function that makes it when the registry is built (see `inference/OnnxInferenceModule.cpp`).
 - CMake globs Core sources by folder, so adding a new module requires only adding its source file. The processing list is sorted alphabetically by name.
 
 ---
 
 ## CUDA Modules
 
-CUDA modules provide GPU-accelerated counterparts to CPU processing steps. They are compiled into Core when CUDA is enabled, share the CPU module's parameter keys, use IDs prefixed with `cuda.`, and append ` (CUDA)` to their display name so CPU and GPU variants appear side by side.
+CUDA modules provide GPU-accelerated counterparts to CPU processing steps. They are compiled into Core when CUDA is enabled, belong to the provider `cuda`, share the CPU module's parameter keys and name, and use IDs prefixed with `cuda.`, so CPU and GPU variants appear side by side.
 
 `CudaModule` handles host↔device transfers: it uploads frames into a 2D float `GpuImage`, invokes `processDevice`, and converts the result back to 8-bit or 16-bit output.
 
@@ -205,7 +208,7 @@ namespace scopeone::core::internal::cuda
     {
     public:
         QString id() const override { return QStringLiteral("cuda.invert"); }
-        QString name() const override { return QStringLiteral("Invert (CUDA)"); }
+        QString name() const override { return QStringLiteral("Invert"); }
         QVariantMap parameters() const override { return {}; }
         void setParameters(const QVariantMap&) override {}
         std::unique_ptr<ProcessingModule> createRuntime() const override
@@ -235,8 +238,8 @@ namespace scopeone::core::internal::cuda
     }
 }
 
-SCOPEONE_REGISTER_PROCESSING_MODULE(scopeone::core::internal::cuda::CudaInvertModule,
-                                    QStringLiteral("cuda.invert"), QStringLiteral("Invert (CUDA)"), 1, {})
+SCOPEONE_REGISTER_PROCESSING_MODULE(scopeone::core::internal::cuda::CudaInvertModule, "cuda",
+                                    QStringLiteral("cuda.invert"), QStringLiteral("Invert"), 1, {})
 ```
 
 ```cpp

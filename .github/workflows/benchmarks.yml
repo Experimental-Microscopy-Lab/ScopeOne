@@ -92,7 +92,7 @@ jobs:
 
                   ScopeOneCore core;
                   ProcessingPipeline pipeline;
-                  if (!pipeline.addModule(core.createProcessingModule(QStringLiteral("gaussian_blur"))))
+                  if (!pipeline.addModule(core.createProcessingModule(QStringLiteral("opencv.gaussian_blur"))))
                   {
                       qFatal("Gaussian blur module is unavailable");
                   }

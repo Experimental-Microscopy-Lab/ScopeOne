@@ -18,7 +18,7 @@ namespace scopeone::core::internal::cuda
 
     QString CudaGaussianBlurModule::name() const
     {
-        return QStringLiteral("Gaussian Blur (CUDA)");
+        return QStringLiteral("Gaussian Blur");
     }
 
     QVariantMap CudaGaussianBlurModule::parameters() const
@@ -69,8 +69,9 @@ namespace scopeone::core::internal::cuda
 
 SCOPEONE_REGISTER_PROCESSING_MODULE(
     scopeone::core::internal::cuda::CudaGaussianBlurModule,
+    "cuda",
     QStringLiteral("cuda.gaussian_blur"),
-    QStringLiteral("Gaussian Blur (CUDA)"),
+    QStringLiteral("Gaussian Blur"),
     1,
     {scopeone::core::internal::integerParameter("kernel_size", "Kernel size", 3, 1, 99, 2),
      scopeone::core::internal::realParameter("sigma", "Sigma", 0.0, 0.0, 100.0, 0.1, 2)})

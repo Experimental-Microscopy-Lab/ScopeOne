@@ -334,7 +334,7 @@ namespace scopeone::ui
                 auto* layout = new QVBoxLayout(this);
                 auto* group = new QGroupBox(info.name(), this);
                 auto* form = new QFormLayout(group);
-                if (info.descriptor().id == QStringLiteral("mask"))
+                if (info.descriptor().id == QStringLiteral("scopeone.mask"))
                 {
                     auto* preview = new MaskPreviewWidget(group);
                     preview->setParameters(info.parameters());
@@ -1517,15 +1517,22 @@ namespace scopeone::ui
         storePresets(settings, presets);
     }
 
-    // The steps are listed by name as Core sorts them, and the box finds them by any part of the name
+    // The steps are listed by name as Core sorts them, each with its provider, so the versions of one
+    // operation are listed together, and the box finds them by any part of the name
     void ImageProcessingWidget::fillModuleTypes()
     {
         const QString current = m_moduleTypeCombo->currentData().toString();
         const QSignalBlocker blocker(m_moduleTypeCombo);
         m_moduleTypeCombo->clear();
+        QHash<QString, QString> providerNames;
+        for (const scopeone::core::ProcessingProviderDescriptor& provider : m_scopeonecore->processingProviders())
+        {
+            providerNames.insert(provider.id, provider.name);
+        }
         for (const ProcessingModuleDescriptor& descriptor : m_scopeonecore->availableProcessingModules())
         {
-            m_moduleTypeCombo->addItem(descriptor.name, descriptor.id);
+            m_moduleTypeCombo->addItem(tr("%1 (%2)").arg(descriptor.name, providerNames.value(descriptor.providerId)),
+                                       descriptor.id);
         }
         m_moduleTypeCombo->setCurrentIndex((std::max)(0, m_moduleTypeCombo->findData(current)));
     }

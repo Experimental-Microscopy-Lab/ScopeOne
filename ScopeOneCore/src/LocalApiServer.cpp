@@ -292,6 +292,7 @@ namespace scopeone::core
             QJsonObject object;
             object.insert(QStringLiteral("id"), descriptor.id);
             object.insert(QStringLiteral("name"), descriptor.name);
+            object.insert(QStringLiteral("provider"), descriptor.providerId);
             object.insert(QStringLiteral("schemaVersion"), descriptor.schemaVersion);
             QJsonArray parameters;
             for (const auto& parameter : descriptor.parameters)
@@ -4019,6 +4020,19 @@ namespace scopeone::core
                 availableModules.append(module);
             }
             response.insert(QStringLiteral("availableModules"), availableModules);
+            QJsonArray providers;
+            for (const auto& provider : m_scopeonecore->processingProviders())
+            {
+                QJsonObject item{{QStringLiteral("id"), provider.id},
+                                 {QStringLiteral("name"), provider.name},
+                                 {QStringLiteral("available"), provider.available()}};
+                if (!provider.available())
+                {
+                    item.insert(QStringLiteral("unavailableReason"), provider.unavailableReason);
+                }
+                providers.append(item);
+            }
+            response.insert(QStringLiteral("providers"), providers);
             return response;
         }
 

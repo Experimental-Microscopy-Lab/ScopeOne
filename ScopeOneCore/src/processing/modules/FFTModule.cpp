@@ -13,7 +13,7 @@ namespace scopeone::core::internal
     class FFTModule : public ProcessingModule
     {
     public:
-        QString id() const override { return QStringLiteral("fft"); }
+        QString id() const override { return QStringLiteral("scopeone.fft"); }
         QString name() const override { return "FFT"; }
         QVariantMap parameters() const override;
         void setParameters(const QVariantMap& params) override;
@@ -164,5 +164,6 @@ namespace scopeone::core::internal
 {
     SCOPEONE_REGISTER_PROCESSING_MODULE(
         FFTModule,
-        QStringLiteral("fft"), QStringLiteral("FFT"), 1, {})
+        "scopeone",
+        QStringLiteral("scopeone.fft"), QStringLiteral("FFT"), 1, {})
 }

@@ -15,7 +15,7 @@ namespace scopeone::core::internal
     class ThresholdModule : public ProcessingModule
     {
     public:
-        QString id() const override { return QStringLiteral("threshold"); }
+        QString id() const override { return QStringLiteral("opencv.threshold"); }
         QString name() const override { return "Threshold"; }
         QVariantMap parameters() const override;
         void setParameters(const QVariantMap& params) override;
@@ -115,7 +115,8 @@ namespace scopeone::core::internal
 {
     SCOPEONE_REGISTER_PROCESSING_MODULE(
         ThresholdModule,
-        QStringLiteral("threshold"),
+        "opencv",
+        QStringLiteral("opencv.threshold"),
         QStringLiteral("Threshold"),
         1,
         {choiceParameter("method", "Method", 1, {"Fixed", "Otsu"}),

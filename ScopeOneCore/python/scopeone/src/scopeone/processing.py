@@ -4,12 +4,12 @@ A module is a function that takes a 2D numpy array (uint8 or uint16) and its par
 returns a 2D uint8 or uint16 array. A function with a ``bits`` argument also gets the bits per
 sample of the frame, 12 for a 12-bit camera in a uint16 array. Add the script with Python > Add
 Script... in the pipeline panel, or with ``ScopeOne.add_python_script``, and its modules show up in
-the pipeline beside the C++ modules, as "Offset (Python)" for the one below::
+the pipeline beside the C++ modules with the id python.offset, as "Offset (Python)" for the one below::
 
     import numpy as np
     from scopeone.processing import module, Integer
 
-    @module("example.py.offset", "Offset", Integer("offset", "Offset", 10, 0, 1000))
+    @module("offset", "Offset", Integer("offset", "Offset", 10, 0, 1000))
     def offset(image, offset, bits):
         return np.clip(image.astype(np.int32) + offset, 0, (1 << bits) - 1).astype(image.dtype)
 
@@ -18,7 +18,7 @@ where measurements is a list of dicts with ``name``, ``value`` and optional ``x`
 pixels. ScopeOne sends them as the ``measurement`` event of the Local API, and the triggers of Core
 act on them::
 
-    @module("example.py.peak", "Peak")
+    @module("peak", "Peak")
     def peak(image):
         y, x = np.unravel_index(np.argmax(image), image.shape)
         return image, [{"name": "peak", "value": float(image[y, x]), "x": int(x), "y": int(y)}]

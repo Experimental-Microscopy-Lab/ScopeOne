@@ -126,7 +126,7 @@ namespace scopeone::core::internal::inference
 {
     QString OnnxInferenceModule::id() const
     {
-        return QStringLiteral("onnx_inference");
+        return QStringLiteral("onnx.inference");
     }
 
     QString OnnxInferenceModule::name() const
@@ -367,7 +367,7 @@ namespace scopeone::core::internal::inference
 {
     namespace
     {
-        QList<core::ProcessingModuleDescriptor> descriptors()
+        core::ProcessingModuleDescriptor describe()
         {
             core::ProcessingParameterDescriptor modelPath{
                 QStringLiteral("model_path"),
@@ -384,7 +384,7 @@ namespace scopeone::core::internal::inference
                 providers.append({QStringLiteral("CUDA"), 1});
             }
 
-            return {{QStringLiteral("onnx_inference"),
+            return {QStringLiteral("onnx.inference"),
          QStringLiteral("ONNX Inference"),
          2,
          {modelPath,
@@ -441,30 +441,17 @@ namespace scopeone::core::internal::inference
            {},
            0,
            {{QStringLiteral("Image"), 0},
-            {QStringLiteral("Input - Output"), 1}}}}}};
+            {QStringLiteral("Input - Output"), 1}}}}};
         }
 
-        std::unique_ptr<core::ProcessingModule> create(const QString& moduleId)
+        std::unique_ptr<core::ProcessingModule> create()
         {
-            if (moduleId == QStringLiteral("onnx_inference"))
-            {
-                return std::make_unique<OnnxInferenceModule>();
-            }
-            return {};
-        }
-
-        // The descriptor asks ONNX Runtime for its providers, so it is made when a registry is
-        // built and not while Core is loaded
-        void registerInferenceProcessingModules(core::internal::ProcessingModuleRegistry& registry)
-        {
-            for (const core::ProcessingModuleDescriptor& descriptor : descriptors())
-            {
-                const QString id = descriptor.id;
-                registry.registerBuiltIn(descriptor, [id]() { return create(id); });
-            }
+            return std::make_unique<OnnxInferenceModule>();
         }
 
         [[maybe_unused]] const bool registered =
-            core::internal::addProcessingModuleRegistration(registerInferenceProcessingModules);
+            core::internal::addBuiltInProcessingModule({QStringLiteral("onnx"), describe, create});
     }
+
+    SCOPEONE_REGISTER_PROCESSING_PROVIDER("onnx", "ONNX Runtime", []() { return QString(); })
 }

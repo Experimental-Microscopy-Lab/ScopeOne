@@ -1,65 +1,78 @@
 #pragma once
 
-#include "scopeone/ProcessingTypes.h"
+#include "internal/processing/ProcessingProvider.h"
 
-#include <QHash>
-#include <functional>
 #include <memory>
+#include <vector>
 
 namespace scopeone::core::internal
 {
     class ProcessingModuleRegistry
     {
     public:
-        using Factory = std::function<std::unique_ptr<ProcessingModule>()>;
-
-        // Registers every module that its source file added with SCOPEONE_REGISTER_PROCESSING_MODULE
+        // Builds the providers built into Core, each with the modules that named it in
+        // SCOPEONE_REGISTER_PROCESSING_MODULE
         ProcessingModuleRegistry();
         ~ProcessingModuleRegistry();
 
-        bool registerModule(const ProcessingModuleDescriptor& descriptor, Factory factory);
-        // For the modules of a Python script that is read again or removed. Returns the factory
-        // of the module, so a script that fails to read again can register its modules back.
-        Factory unregisterModule(const QString& moduleId);
-        // For the modules built into Core, whose id and descriptor the program guarantees.
-        // Stops with the module's id when one is registered twice or its descriptor is invalid.
-        void registerBuiltIn(const ProcessingModuleDescriptor& descriptor, Factory factory);
-        // Sorted by name, so a CPU module and its "(CUDA)" version are listed together
+        void addProvider(std::unique_ptr<ProcessingProvider> provider);
+        QList<ProcessingProviderDescriptor> providers() const;
+        // The modules of the available providers, sorted by name, so the versions of one operation
+        // from different providers are listed together
         QList<ProcessingModuleDescriptor> descriptors() const;
         ProcessingModuleDescriptor descriptor(const QString& moduleId) const;
         std::unique_ptr<ProcessingModule> create(const QString& moduleId) const;
 
     private:
-        struct Entry
-        {
-            ProcessingModuleDescriptor descriptor;
-            Factory factory;
-        };
+        // The available provider whose id is the part of the module id before the first dot
+        const ProcessingProvider* providerOf(const QString& moduleId) const;
 
-        QHash<QString, Entry> m_entries;
+        std::vector<std::unique_ptr<ProcessingProvider>> m_providers;
     };
 
-    using ProcessingModuleRegistration = void (*)(ProcessingModuleRegistry& registry);
+    // Whether the descriptor has an id, a name and parameters with distinct keys and names
+    bool validProcessingModuleDescriptor(const ProcessingModuleDescriptor& descriptor);
 
-    // Called while Core is loaded, before any registry exists. Every registry runs the
-    // registrations when it is built, so a descriptor that depends on the machine, such as the
-    // ONNX providers, is made then and not at load time.
-    bool addProcessingModuleRegistration(ProcessingModuleRegistration registration);
+    struct BuiltInProcessingProvider
+    {
+        QString id;
+        QString name;
+        QString (*unavailableReason)();
+    };
+
+    struct BuiltInProcessingModule
+    {
+        QString providerId;
+        // Called when a registry is built and not while Core is loaded, so a descriptor that
+        // depends on the computer, such as the ONNX Runtime execution providers, is made then
+        ProcessingModuleDescriptor (*describe)();
+        std::unique_ptr<ProcessingModule> (*create)();
+    };
+
+    // Called while Core is loaded, before any registry exists
+    bool addBuiltInProcessingProvider(const BuiltInProcessingProvider& provider);
+    bool addBuiltInProcessingModule(const BuiltInProcessingModule& module);
 }
 
-// Registers one module with its descriptor. Placed once at the end of the module's source file,
-// so the registry and the processing list need no change.
-#define SCOPEONE_REGISTER_PROCESSING_MODULE(Module, ...)                                         \
+// Adds a provider built into Core. UnavailableReason returns why it cannot be used on this
+// computer, or an empty string.
+#define SCOPEONE_REGISTER_PROCESSING_PROVIDER(Id, Name, UnavailableReason)                        \
+    namespace                                                                                    \
+    {                                                                                            \
+        [[maybe_unused]] const bool processingProviderRegistered =                               \
+            ::scopeone::core::internal::addBuiltInProcessingProvider(                            \
+                {QStringLiteral(Id), QStringLiteral(Name), UnavailableReason});                  \
+    }
+
+// Adds one module with its descriptor to the provider ProviderId. Placed once at the end of the
+// module's source file, so the registry and the processing list need no change.
+#define SCOPEONE_REGISTER_PROCESSING_MODULE(Module, ProviderId, ...)                             \
     namespace                                                                                    \
     {                                                                                            \
         [[maybe_unused]] const bool processingModuleRegistered =                                 \
-            ::scopeone::core::internal::addProcessingModuleRegistration(                         \
-                [](::scopeone::core::internal::ProcessingModuleRegistry& registry)               \
-                {                                                                                \
-                    registry.registerBuiltIn(                                                    \
-                        ::scopeone::core::ProcessingModuleDescriptor{__VA_ARGS__},               \
-                        []() -> std::unique_ptr<::scopeone::core::ProcessingModule>              \
-                        { return std::make_unique<Module>(); });                                 \
-                });                                                                              \
+            ::scopeone::core::internal::addBuiltInProcessingModule(                              \
+                {QStringLiteral(ProviderId),                                                     \
+                 []() { return ::scopeone::core::ProcessingModuleDescriptor{__VA_ARGS__}; },     \
+                 []() -> std::unique_ptr<::scopeone::core::ProcessingModule>                     \
+                 { return std::make_unique<Module>(); }});                                       \
     }
-

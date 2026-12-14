@@ -521,6 +521,8 @@ namespace scopeone::core
         ImageFrame processFrameFrom(int startModuleIndex, const ImageFrame& frame) const;
         ImageFrame processFrameThrough(int endModuleIndex, const ImageFrame& frame) const;
         QList<ProcessingModuleDescriptor> availableProcessingModules() const;
+        // Every provider of processing modules, with the reason one cannot be used on this computer
+        QList<ProcessingProviderDescriptor> processingProviders() const;
         // Python processing modules come from the scripts the user adds. Core reads a script with
         // python -m scopeone.processing describe, lists its modules and remembers the script, so its
         // modules are there again after a restart. Adding a script again reads it again. Returns the

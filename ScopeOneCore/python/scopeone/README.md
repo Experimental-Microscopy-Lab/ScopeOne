@@ -163,14 +163,14 @@ with ScopeOne() as scope:
 
 ## Python Processing Modules
 
-Write custom real-time pipeline steps in Python using `scopeone.processing`. ScopeOne exposes your module alongside built-in C++/CUDA/ONNX steps (labeled with `(Python)`) and builds UI controls from your parameter declarations.
+Write custom real-time pipeline steps in Python using `scopeone.processing`. ScopeOne lists your module with the provider `python`, alongside the built-in steps, under the id `python.<id>`, and builds UI controls from your parameter declarations.
 
 ```python
 import numpy as np
 from scopeone.processing import Integer, module
 
 @module(
-    "my.python.threshold",
+    "threshold",
     "My Threshold",
     Integer("level", "Level", default=100, minimum=0, maximum=65535),
 )
@@ -196,7 +196,7 @@ def threshold(image, level, bits):
 A module can also return `(array, measurements)` where `measurements` is a list of dicts containing `name`, numeric `value`, and optional pixel coordinates `x`, `y`. Measurements are broadcast as `measurement` events and can drive real-time [Triggers](#triggers).
 
 ```python
-@module("my.python.peak", "Peak")
+@module("peak", "Peak")
 def peak(image):
     y, x = np.unravel_index(np.argmax(image), image.shape)
     return image, [{"name": "peak", "value": float(image[y, x]), "x": int(x), "y": int(y)}]
