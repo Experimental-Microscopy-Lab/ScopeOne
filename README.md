@@ -55,7 +55,8 @@ Download the latest Windows installer or portable package from the [Releases](ht
 
 - Windows 10/11 (64-bit) for prebuilt releases *(Linux and macOS can be built from source; see [For Developers](#-for-developers))*
 - Micro-Manager device adapters for your hardware
-- **GPU package:** an NVIDIA GPU; ONNX inference on CUDA also requires **cuDNN 9** and **CUDA 12 cuBLAS** on `PATH` (not bundled in the package)
+- **GPU package:** an NVIDIA GPU with its [driver](https://www.nvidia.com/drivers). CUDA processing needs nothing more, since the CUDA runtime and cuFFT come with the package, so the CUDA Toolkit does not have to be installed.
+- **ONNX inference on CUDA** also needs [cuDNN 9](https://developer.nvidia.com/cudnn-downloads) and the cuBLAS of the [CUDA 12 Toolkit](https://developer.nvidia.com/cuda-downloads) on `PATH`. They are not in the package.
 
 ### Try Without Hardware
 
