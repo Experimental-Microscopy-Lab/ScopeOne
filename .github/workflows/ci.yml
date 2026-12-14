@@ -569,7 +569,7 @@ jobs:
           while IFS= read -r version; do
             python="python$version"
             echo "::group::Python $version"
-            if ! "$python" -m pip install imagecodecs ome-types lxml xmlschema zarr ome-zarr-models ||
+            if ! "$python" -m pip install imagecodecs ome-types lxml xmlschema zarr ome-zarr-models ome-zarr ||
                ! "$python" -m pytest "$RUNNER_TEMP/test_scopeone_api.py" -q -k recording_is_valid_ome; then
               echo "::error::OME tests failed on Python $version"
               failed=1
