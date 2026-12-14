@@ -88,12 +88,40 @@ namespace scopeone::ui
             dialog.setWindowTitle(title);
             dialog.resize(760, 560);
             auto* layout = new QVBoxLayout(&dialog);
+            auto* filterEdit = new QLineEdit(&dialog);
+            filterEdit->setPlaceholderText(QObject::tr("Filter devices or properties..."));
+            filterEdit->setClearButtonEnabled(true);
+            layout->addWidget(filterEdit);
             auto* tree = new QTreeWidget(&dialog);
             tree->setHeaderLabels({QObject::tr("Device / Property"), QObject::tr("Value"), QObject::tr("Details")});
             tree->setAlternatingRowColors(true);
             tree->header()->resizeSection(0, 300);
             tree->header()->resizeSection(1, 190);
             layout->addWidget(tree);
+            QObject::connect(filterEdit, &QLineEdit::textChanged, tree, [tree](const QString& rawText)
+            {
+                const QString query = rawText.trimmed().toLower();
+                for (int i = 0; i < tree->topLevelItemCount(); ++i)
+                {
+                    QTreeWidgetItem* deviceItem = tree->topLevelItem(i);
+                    const bool deviceMatches = query.isEmpty()
+                        || deviceItem->text(0).toLower().contains(query);
+                    bool anyChildVisible = false;
+                    for (int j = 0; j < deviceItem->childCount(); ++j)
+                    {
+                        QTreeWidgetItem* propItem = deviceItem->child(j);
+                        const bool visible = deviceMatches
+                            || propItem->text(0).toLower().contains(query);
+                        propItem->setHidden(!visible);
+                        anyChildVisible = anyChildVisible || visible;
+                    }
+                    deviceItem->setHidden(!anyChildVisible);
+                    if (!query.isEmpty() && anyChildVisible)
+                    {
+                        deviceItem->setExpanded(true);
+                    }
+                }
+            });
             QHash<QString, Setting> selected;
             for (const auto& setting : initial) selected.insert(settingKey(setting.device, setting.property), setting);
             QHash<QString, QLineEdit*> textEditors;

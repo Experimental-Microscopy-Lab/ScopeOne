@@ -10,7 +10,7 @@ Each rule explains **why** it exists. When a rule and its reason disagree in a s
 
 ## Philosophy
 
-- **C++ for the real-time path, Python and the API for the last mile.** Hardware control, acquisition, recording, display, and frame-rate-critical processing are written in C++ with Qt so they stay fast, predictable, and cross-platform (Windows, Linux, macOS). Python and the Local API cover the last mile: custom processing steps, offline analysis, or experiment scripts that researchers write themselves. Each Python processing module runs in its own process so a slow or broken script never stalls the microscope. When a Python method is needed at full frame rate, it is rewritten in C++.
+- **C++ for the real-time path, Python for scientific extensibility.** Hardware control, acquisition, recording, display, and frame-rate-critical processing are written in C++ with Qt so they stay fast, predictable, and cross-platform (Windows, Linux, macOS). Python and the Local API open the platform to Python's rich scientific ecosystem for custom processing steps, offline analysis, and experiment scripts. Each Python processing module runs in its own process so a slow or broken script never stalls the microscope. When a Python method is needed at full frame rate, it is rewritten in C++.
 - **One unified processing pipeline.** Frames from every camera enter the same pipeline regardless of platform or hardware. CPU C++ modules, CUDA GPU modules, ONNX models, and Python functions all plug in the same way, so adding a method automatically makes it available in live view, recording, and the Local API.
 
 ---

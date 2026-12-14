@@ -175,6 +175,7 @@ namespace scopeone::ui
 
         m_reset3dAction = m_viewerToolbar->addAction(tr("Reset 3D"));
         m_reset3dAction->setToolTip(tr("Reset the 3D camera view"));
+        m_reset3dAction->setVisible(false);
         connect(m_reset3dAction, &QAction::triggered, this,
                 [this]()
                 {
@@ -190,7 +191,9 @@ namespace scopeone::ui
         const auto layout = m_core->imageSceneModel()->layerLayout();
         const bool threeDimensional =
             preview->viewDimensionMode() == PreviewWidget::ViewDimensionMode::ThreeDimensional;
+        m_reset3dAction->setVisible(threeDimensional);
         m_reset3dAction->setEnabled(threeDimensional);
+        const bool multiLayer = m_core->imageSceneModel()->visibleLayerIds().size() > 1;
         {
             const QSignalBlocker blocker(m_fitToWindowAction);
             m_fitToWindowAction->setChecked(preview->isFitToWindow());
@@ -211,7 +214,7 @@ namespace scopeone::ui
             const QSignalBlocker blocker(m_linkAction);
             m_linkAction->setChecked(preview->isViewLinked());
             m_linkAction->setEnabled(
-                layout == scopeone::core::ImageSceneModel::LayerLayout::SideBySide);
+                multiLayer && layout == scopeone::core::ImageSceneModel::LayerLayout::SideBySide);
         }
         {
             const QSignalBlocker blocker(m_dimensionAction);

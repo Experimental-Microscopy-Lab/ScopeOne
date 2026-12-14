@@ -87,6 +87,7 @@ namespace scopeone::ui
         bool startRecording();
 
     private:
+        QLabel* m_detectorLabel{nullptr};
         QComboBox* m_detectorCombo{nullptr};
         QLineEdit* m_saveDirLineEdit{nullptr};
         QPushButton* m_browseButton{nullptr};
