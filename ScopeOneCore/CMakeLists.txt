@@ -362,6 +362,19 @@ else ()
     set(_inference_reason "ONNX Runtime was not found under ${ONNXRUNTIME_ROOT}")
     message(STATUS "${_inference_reason}; building Core without ONNX inference")
 endif ()
+# clEsperanto's CLIc, a submodule, runs image operations on the GPU through OpenCL. It is built
+# as a static library into Core and fetches its kernels, VkFFT and dlpack on the first configure.
+function(scopeone_add_clic)
+    set(CLE_BACKEND OPENCL)
+    set(BUILD_SHARED_LIBS OFF)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    add_subdirectory(external/CLIc EXCLUDE_FROM_ALL)
+endfunction()
+scopeone_add_clic()
+file(GLOB _clesperanto_sources CONFIGURE_DEPENDS src/clesperanto/*.cpp internal/clesperanto/*.h)
+target_sources(ScopeOneCore PRIVATE ${_clesperanto_sources})
+target_link_libraries(ScopeOneCore PRIVATE $<BUILD_INTERFACE:CLIc::CLIc>)
+
 # What this configure built in, for the build scripts to report
 set(SCOPEONE_BUILT_WITH_CUDA "${_with_cuda}" CACHE INTERNAL "")
 set(SCOPEONE_BUILT_WITH_INFERENCE "${_with_inference}" CACHE INTERNAL "")

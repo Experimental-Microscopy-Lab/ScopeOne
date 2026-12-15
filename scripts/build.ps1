@@ -320,7 +320,7 @@ if ($gitCommand) {
     Write-ToolLine $true "Git" ((& $git --version) -join " ")
 }
 else {
-    Write-ToolLine $false "Git" "fetches the ScopeWriter submodule, vcpkg and Micro-Manager"
+    Write-ToolLine $false "Git" "fetches the submodules, vcpkg and Micro-Manager"
     $missingTools += "Git"
 }
 
@@ -515,10 +515,11 @@ if (-not $needCoreConfigure -and $target -in @("all", "core")) {
 }
 
 if ($target -in @("all", "core")) {
-    # A clone without --recurse-submodules has an empty ScopeWriter folder and Core failed to
-    # configure. Only an empty checkout is filled, so commits made inside ScopeWriter are kept.
-    if (-not (Test-Path (Join-Path $coreSourceDir "external\ScopeWriter\CMakeLists.txt"))) {
-        Invoke-Step -Label "Fetching the ScopeWriter submodule" -FilePath $git `
+    # A clone without --recurse-submodules has empty ScopeWriter and CLIc folders and Core failed
+    # to configure. Only an empty checkout is filled, so commits made inside ScopeWriter are kept.
+    if (-not (Test-Path (Join-Path $coreSourceDir "external\ScopeWriter\CMakeLists.txt")) -or
+        -not (Test-Path (Join-Path $coreSourceDir "external\CLIc\CMakeLists.txt"))) {
+        Invoke-Step -Label "Fetching the submodules" -FilePath $git `
             -Arguments @("submodule", "update", "--init", "--recursive") `
             -WorkingDirectory $repoRoot
     }
