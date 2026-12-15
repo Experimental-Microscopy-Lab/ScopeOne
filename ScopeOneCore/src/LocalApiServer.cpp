@@ -2230,6 +2230,40 @@ namespace scopeone::core
             return true;
         }
 
+        if (type == QStringLiteral("run_skill"))
+        {
+            const QJsonValue parametersValue = request.value(QStringLiteral("parameters"));
+            if (!parametersValue.isUndefined() && !parametersValue.isObject())
+            {
+                finish(errorResponse(type, QStringLiteral("parameters must be an object")));
+                return true;
+            }
+            QString errorMessage;
+            if (!m_scopeonecore->startSkill(request.value(QStringLiteral("skill")).toString().trimmed(),
+                                            parametersValue.toObject(), &errorMessage))
+            {
+                finish(errorResponse(type, errorMessage));
+                return true;
+            }
+            // Answers when the skill ends, as record does, so that a planner needs no second call to
+            // learn the result. The skill runs on its own thread and ends through the event loop.
+            auto* context = new QObject(this);
+            connect(m_scopeonecore, &scopeone::core::ScopeOneCore::skillFinished, context,
+                    [context, finish, type](const scopeone::core::ScopeOneCore::SkillStatus& status)
+                    {
+                        const bool completed = status.state == scopeone::core::ScopeOneCore::SkillState::Completed;
+                        QJsonObject response = makeResponse(type, completed);
+                        if (!completed)
+                        {
+                            response.insert(QStringLiteral("error"), status.message);
+                        }
+                        response.insert(QStringLiteral("status"), skillStatusToJson(status));
+                        finish(std::move(response));
+                        context->deleteLater();
+                    });
+            return true;
+        }
+
         if (type == QStringLiteral("session_save"))
         {
             const QString sessionId = request.value(QStringLiteral("sessionId")).toString().trimmed();
@@ -4102,24 +4136,6 @@ namespace scopeone::core
         {
             QJsonObject response = makeResponse(type, true);
             response.insert(QStringLiteral("skills"), m_scopeonecore->skills());
-            return response;
-        }
-
-        if (type == QStringLiteral("run_skill"))
-        {
-            const QJsonValue parametersValue = request.value(QStringLiteral("parameters"));
-            if (!parametersValue.isUndefined() && !parametersValue.isObject())
-            {
-                return errorResponse(type, QStringLiteral("parameters must be an object"));
-            }
-            QString errorMessage;
-            if (!m_scopeonecore->startSkill(request.value(QStringLiteral("skill")).toString().trimmed(),
-                                            parametersValue.toObject(), &errorMessage))
-            {
-                return errorResponse(type, errorMessage);
-            }
-            QJsonObject response = makeResponse(type, true);
-            response.insert(QStringLiteral("status"), skillStatusToJson(m_scopeonecore->skillStatus()));
             return response;
         }
 

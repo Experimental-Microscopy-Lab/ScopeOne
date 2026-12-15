@@ -346,7 +346,7 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 - `ScopeOne.move_xy_to(x, y, device=None)` / `ScopeOne.move_z_to(z, device=None)`
 - `ScopeOne.start_stage_mosaic(camera_id, xy_stage_id, rows=1, columns=1, step_x_um=0.0, step_y_um=0.0, settle_ms=150, return_to_start=True, gallery_save_dir=None)`
 - `ScopeOne.stage_mosaic_status()` / `ScopeOne.cancel_stage_mosaic()`
-- `ScopeOne.skills()` / `ScopeOne.run_skill(skill, parameters=None)` / `ScopeOne.skill_status()` / `ScopeOne.cancel_skill()`: autofocus, autofocus_learned (with Core's ONNX inference; the model file follows the contract in its description), calibrate_stage, find_targets and center run inside Core; `skill_state` reports the result
+- `ScopeOne.skills()` / `ScopeOne.run_skill(skill, parameters=None)` / `ScopeOne.skill_status()` / `ScopeOne.cancel_skill()`: autofocus, autofocus_learned (with Core's ONNX inference; the model file follows the contract in its description), calibrate_stage, find_targets and center run inside Core; `run_skill` returns when the skill ends, with its result
 - `ScopeOne.set_episode_directory(directory)` / `ScopeOne.episode_directory()`: records each skill run in a subfolder: `steps.csv` (every move, finished move, position read and frame, with `timestampNs` on the clock of the frames), the frames as TIFF in `frames/`, and `episode.json` with the parameters and the outcome
 - `ScopeOne.config_groups()` / `ScopeOne.channel_group()` / `ScopeOne.configs(group)` / `ScopeOne.current_config(group)` / `ScopeOne.set_config(group, config)`
 - `ScopeOne.config_preset(group, preset)` / `ScopeOne.set_config_preset(group, preset, settings)`

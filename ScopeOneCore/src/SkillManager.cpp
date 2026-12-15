@@ -447,8 +447,9 @@ namespace scopeone::core::internal
             {
                 stage = context.onCore([](ScopeOneCore* core) { return core->currentFocusDevice(); });
             }
-            const double rangeUm = parameters.value(QStringLiteral("rangeUm")).toDouble();
-            const double stepUm = parameters.value(QStringLiteral("stepUm")).toDouble();
+            // The defaults of Micro-Manager's OughtaFocus, search range 10 um and z step 1 um
+            const double rangeUm = parameters.value(QStringLiteral("rangeUm")).toDouble(10.0);
+            const double stepUm = parameters.value(QStringLiteral("stepUm")).toDouble(1.0);
             const int settleMs = parameters.value(QStringLiteral("settleMs")).toInt(150);
             const int regionPx = parameters.value(QStringLiteral("regionPx")).toInt(0);
 
@@ -537,45 +538,67 @@ namespace scopeone::core::internal
                     {QStringLiteral("samples"), samples}};
         }
 
-        // Moves the stage by stepUm in x and in y and measures how far the image shifts. Phase
-        // correlation wraps at half the frame, so stepUm must keep the shift below that.
+        // Moves the stage by one step in x and in y and measures how far the image shifts. Phase
+        // correlation wraps at half the frame, and a step given by the caller came out too large
+        // without any sign, so as Micro-Manager's pixel calibrator does the step starts at 1 um, grows
+        // until the image moves a few pixels, and the last step moves it a quarter of the frame.
         QJsonObject calibrateStage(Context& context, const QJsonObject& parameters)
         {
             const QString camera = parameters.value(QStringLiteral("cameraId")).toString();
             const QString stage = parameters.value(QStringLiteral("xyStageId")).toString();
-            const double stepUm = parameters.value(QStringLiteral("stepUm")).toDouble();
             const int settleMs = parameters.value(QStringLiteral("settleMs")).toInt(150);
 
             context.useCamera(camera);
             const QPointF start = context.readXY(stage);
             context.onAbort([stage, start](ScopeOneCore* core) { core->moveXYTo(stage, start.x(), start.y()); });
-            cv::Mat f0;
-            cv::Mat f1;
-            cv::Mat f2;
-            pixels(context.frameAfterSettle(camera, settleMs)).convertTo(f0, CV_32F);
-            context.moveXYTo(stage, start.x() + stepUm, start.y());
-            pixels(context.frameAfterSettle(camera, settleMs)).convertTo(f1, CV_32F);
-            context.moveXYTo(stage, start.x(), start.y() + stepUm);
-            pixels(context.frameAfterSettle(camera, settleMs)).convertTo(f2, CV_32F);
-            context.moveXYTo(stage, start.x(), start.y());
-            cv::Mat f3;
-            pixels(context.frameAfterSettle(camera, settleMs)).convertTo(f3, CV_32F);
-
+            const auto frame = [&context, &camera, settleMs]()
+            {
+                cv::Mat f;
+                pixels(context.frameAfterSettle(camera, settleMs)).convertTo(f, CV_32F);
+                return f;
+            };
             cv::Mat window;
-            cv::createHanningWindow(window, f0.size(), CV_32F);
-            const cv::Point2d shiftX = cv::phaseCorrelate(f0, f1, window);
-            const cv::Point2d shiftY = cv::phaseCorrelate(f0, f2, window);
-            // Back at the start the image must come back too. A camera whose image does not follow
-            // the stage still gave shifts, and a transform made of them was stored as if measured.
-            const cv::Point2d returnShift = cv::phaseCorrelate(f0, f3, window);
-            const double returnErrorPx = std::hypot(returnShift.x, returnShift.y);
-            const double smallerShiftPx = std::min(std::hypot(shiftX.x, shiftX.y), std::hypot(shiftY.x, shiftY.y));
+            cv::Point2d shiftX;
+            cv::Point2d shiftY;
+            double returnErrorPx = 0.0;
+            const auto measure = [&](double stepUm)
+            {
+                const cv::Mat f0 = frame();
+                context.moveXYTo(stage, start.x() + stepUm, start.y());
+                const cv::Mat f1 = frame();
+                context.moveXYTo(stage, start.x(), start.y() + stepUm);
+                const cv::Mat f2 = frame();
+                context.moveXYTo(stage, start.x(), start.y());
+                const cv::Mat f3 = frame();
+                if (window.empty())
+                {
+                    cv::createHanningWindow(window, f0.size(), CV_32F);
+                }
+                shiftX = cv::phaseCorrelate(f0, f1, window);
+                shiftY = cv::phaseCorrelate(f0, f2, window);
+                // Back at the start the image must come back too. A camera whose image does not follow
+                // the stage still gave shifts, and a transform made of them was stored as if measured.
+                const cv::Point2d returnShift = cv::phaseCorrelate(f0, f3, window);
+                returnErrorPx = std::hypot(returnShift.x, returnShift.y);
+                return std::min(std::hypot(shiftX.x, shiftX.y), std::hypot(shiftY.x, shiftY.y));
+            };
+            double stepUm = 1.0;
+            double smallerShiftPx = measure(stepUm);
+            // A step four times larger moves the image less than 8 px, far from the wrap
+            while (smallerShiftPx < 2.0 && stepUm < 1000.0)
+            {
+                stepUm *= 4.0;
+                smallerShiftPx = measure(stepUm);
+            }
             // On a still image all three shifts are noise below a pixel, and the return check alone
             // passed whenever the return noise came out smallest
             if (smallerShiftPx < 1.0)
             {
                 throw SkillStop{false, QStringLiteral("The image did not move with the stage")};
             }
+            const double largerShiftPx = std::max(std::hypot(shiftX.x, shiftX.y), std::hypot(shiftY.x, shiftY.y));
+            stepUm *= std::min(window.cols, window.rows) / 4.0 / largerShiftPx;
+            smallerShiftPx = measure(stepUm);
             if (returnErrorPx >= smallerShiftPx)
             {
                 throw SkillStop{false, QStringLiteral("The image did not follow the stage: it moved %1 px "
@@ -602,6 +625,7 @@ namespace scopeone::core::internal
                     {QStringLiteral("pixelSizeUm"), pixelSizeUm},
                     {QStringLiteral("shiftXPx"), QJsonArray{shiftX.x, shiftX.y}},
                     {QStringLiteral("shiftYPx"), QJsonArray{shiftY.x, shiftY.y}},
+                    {QStringLiteral("stepUm"), stepUm},
                     {QStringLiteral("returnErrorPx"), returnErrorPx}};
         }
 
@@ -656,10 +680,10 @@ namespace scopeone::core::internal
                  {{QStringLiteral("cameraId"), QStringLiteral("string"), true, false, QStringLiteral("Camera to focus with")},
                   {QStringLiteral("zStageId"), QStringLiteral("string"), false, false,
                    QStringLiteral("Z stage, the device of the Focus role by default")},
-                  {QStringLiteral("rangeUm"), QStringLiteral("number"), true, true,
-                   QStringLiteral("Width of the coarse sweep around the current z, in um")},
-                  {QStringLiteral("stepUm"), QStringLiteral("number"), true, true,
-                   QStringLiteral("Coarse step in um. The fine sweep uses a fifth of it")},
+                  {QStringLiteral("rangeUm"), QStringLiteral("number"), false, true,
+                   QStringLiteral("Width of the coarse sweep around the current z, in um, 10 by default")},
+                  {QStringLiteral("stepUm"), QStringLiteral("number"), false, true,
+                   QStringLiteral("Coarse step in um, 1 by default. The fine sweep uses a fifth of it")},
                   {QStringLiteral("settleMs"), QStringLiteral("integer"), false, false,
                    QStringLiteral("Wait after each move before a frame is taken, 150 by default")},
                   {QStringLiteral("regionPx"), QStringLiteral("integer"), false, false,
@@ -687,12 +711,11 @@ namespace scopeone::core::internal
                  autofocusLearned,
                  true},
                 {QStringLiteral("calibrate_stage"),
-                 QStringLiteral("Moves the XY stage by one step in x and in y, measures the image shift and "
-                                "stores the camera to stage transform and the pixel size of the camera"),
+                 QStringLiteral("Moves the XY stage in x and in y, from 1 um up to a step that shifts the image "
+                                "a quarter of the frame, measures the image shift and stores the camera to stage "
+                                "transform and the pixel size of the camera"),
                  {{QStringLiteral("cameraId"), QStringLiteral("string"), true, false, QStringLiteral("Camera to calibrate")},
                   {QStringLiteral("xyStageId"), QStringLiteral("string"), true, false, QStringLiteral("XY stage")},
-                  {QStringLiteral("stepUm"), QStringLiteral("number"), true, true,
-                   QStringLiteral("Stage step in um. The image shift must stay below half the frame")},
                   {QStringLiteral("settleMs"), QStringLiteral("integer"), false, false,
                    QStringLiteral("Wait after each move before a frame is taken, 150 by default")}},
                  calibrateStage},

@@ -1123,6 +1123,7 @@ class ScopeOne:
         return list(response.get("skills", []))
 
     def run_skill(self, skill: str, parameters: dict | None = None) -> dict:
+        """Runs a skill in Core and returns its status, with the result, when it ends."""
         response = self._request({"type": "run_skill", "skill": skill,
                                   "parameters": dict(parameters or {})})
         return dict(response.get("status", {}))
