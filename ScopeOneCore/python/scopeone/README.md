@@ -132,7 +132,7 @@ with ScopeOne() as scope:
                 break
 ```
 
-> **Tip:** Both `scope.record(...)` and `scope.start_experiment(...)` return a `RecordingSession`. Use it as a context manager (`with ... as session:`) or call `session.close()` when done to release retained frames from memory.
+> **Tip:** `scope.snap()`, `scope.record(...)` and `scope.start_experiment(...)` all return a `RecordingSession`. Use it as a context manager (`with ... as session:`) or call `session.close()` when done to release retained frames from memory.
 
 ### 3. Live Viewer, Processing, and Analysis
 

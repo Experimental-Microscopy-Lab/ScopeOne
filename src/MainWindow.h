@@ -130,6 +130,7 @@ namespace scopeone::ui
         void handleCloseSaveFinished(
             const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session);
         void showSaveResult(const scopeone::core::ScopeOneCore::RecordingSessionData& session);
+        void snap(const QString& target);
         void loadConfigurationFromDialog();
         void openHardwareConfiguration(bool roles = false);
         void loadConfigurationPath(const QString& configPath);

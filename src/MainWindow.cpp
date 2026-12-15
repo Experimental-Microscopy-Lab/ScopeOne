@@ -695,24 +695,20 @@ namespace scopeone::ui
                 {
                     notifyError(title, message);
                 });
-        connect(m_recordingWidget, &RecordingWidget::gallerySessionCaptured,
+        connect(m_deviceControlWidget, &DeviceControlWidget::snapRequested, this, &MainWindow::snap);
+        connect(m_scopeonecore, &scopeone::core::ScopeOneCore::snapFinished,
                 this,
-                [this](const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session)
+                [this](const QString&,
+                       const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session,
+                       const QString& error)
                 {
+                    if (!session)
+                    {
+                        showStatusMessage(tr("Snap failed: %1").arg(error), 5000);
+                        return;
+                    }
                     m_imageGalleryWidget->addSession(session);
                     showDock(m_imageGalleryDockWidget);
-                });
-        connect(m_deviceControlWidget, &DeviceControlWidget::snapRequested,
-                this, [this](const QString& target)
-                {
-                    if (!m_recordingWidget->snapToGallery(target))
-                    {
-                        showStatusMessage(tr("No current frame is available to capture"), 5000);
-                    }
-                    else
-                    {
-                        showStatusMessage(tr("Snapshot captured"), 3000);
-                    }
                 });
         connect(m_scopeonecore, &scopeone::core::ScopeOneCore::recordingStopped,
                 this,
@@ -1419,10 +1415,7 @@ namespace scopeone::ui
         auto* snapAction = new QAction(tr("Snap"), this);
         snapAction->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Return), QKeySequence(Qt::CTRL | Qt::Key_Enter)});
         snapAction->setShortcutContext(Qt::ApplicationShortcut);
-        connect(snapAction, &QAction::triggered, this, [this]()
-        {
-            m_recordingWidget->snapToGallery(m_currentControlTarget);
-        });
+        connect(snapAction, &QAction::triggered, this, [this]() { snap(m_currentControlTarget); });
         addAction(snapAction);
 
         auto* autoContrastAction = new QAction(tr("Auto Contrast"), this);
@@ -2346,6 +2339,15 @@ namespace scopeone::ui
     }
 
     // Reports the outcome of a recording or a gallery save
+    void MainWindow::snap(const QString& target)
+    {
+        QString error;
+        if (!m_recordingWidget->snap(target, &error))
+        {
+            showStatusMessage(tr("Snap failed: %1").arg(error), 5000);
+        }
+    }
+
     void MainWindow::showSaveResult(const scopeone::core::ScopeOneCore::RecordingSessionData& session)
     {
         const QString result = session.saveMessage();

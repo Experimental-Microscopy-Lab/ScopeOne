@@ -35,15 +35,14 @@ namespace scopeone::ui
         ~RecordingWidget() override;
 
         void setAvailableCameras(const QStringList& cameraIds);
-        bool snapToGallery(const QString& target);
+        // One new frame of the target camera or of All, which reaches the gallery as a recording does
+        bool snap(const QString& target, QString* errorMessage = nullptr);
         // Starts the recording, or stops the one that runs, as the start button does
         void toggleRecording() { onStartStopClicked(); }
 
     signals:
         // Storage that is too small for the recording, which the user should see at once
         void storageWarning(const QString& title, const QString& message);
-        void gallerySessionCaptured(
-            const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session);
 
     private:
         void onBrowseClicked();

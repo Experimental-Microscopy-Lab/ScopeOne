@@ -1368,6 +1368,12 @@ class ScopeOne:
         )
         return self._experiment_status_result(response)
 
+    def snap(self, camera: str = "All", timeout_ms: int = 120000):
+        """Take one new frame of each camera, as the Snap button does, and return it as a
+        RecordingSession, which also appears in the gallery."""
+        response = self._request({"type": "snap", "camera": camera, "timeoutMs": timeout_ms})
+        return RecordingSession(self, str(response["sessionId"]))
+
     def record(
         self,
         frames: int,

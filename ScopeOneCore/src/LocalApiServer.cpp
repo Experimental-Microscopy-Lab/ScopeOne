@@ -72,7 +72,7 @@ namespace scopeone::core
             QStringLiteral("clear_roi"), QStringLiteral("move_xy_relative"),
             QStringLiteral("move_z_relative"), QStringLiteral("move_xy_to"),
             QStringLiteral("move_z_to"), QStringLiteral("start_experiment"),
-            QStringLiteral("cancel_experiment"), QStringLiteral("record"),
+            QStringLiteral("cancel_experiment"), QStringLiteral("record"), QStringLiteral("snap"),
             QStringLiteral("start_stage_mosaic"), QStringLiteral("cancel_stage_mosaic"),
             QStringLiteral("run_skill"), QStringLiteral("cancel_skill"),
             QStringLiteral("set_triggers"), QStringLiteral("set_hooks"), QStringLiteral("hook_reply")
@@ -759,7 +759,7 @@ namespace scopeone::core
                 QStringLiteral("hook_reply")
             }));
             groups.insert(QStringLiteral("recording"), QJsonArray::fromStringList(QStringList{
-                QStringLiteral("record"), QStringLiteral("session_info"),
+                QStringLiteral("snap"), QStringLiteral("record"), QStringLiteral("session_info"),
                 QStringLiteral("session_close"), QStringLiteral("session_frame"),
                 QStringLiteral("latest_raw_frame"), QStringLiteral("session_process_frame"),
                 QStringLiteral("session_save")
@@ -785,7 +785,7 @@ namespace scopeone::core
                           scopeone::core::kExperimentDocumentSchemaVersion);
             object.insert(QStringLiteral("operationGroups"), groups);
             object.insert(QStringLiteral("longRunningOperations"), QJsonArray::fromStringList(QStringList{
-                QStringLiteral("start_experiment"), QStringLiteral("record"),
+                QStringLiteral("start_experiment"), QStringLiteral("record"), QStringLiteral("snap"),
                 QStringLiteral("start_stage_mosaic"), QStringLiteral("run_skill"),
                 QStringLiteral("process_image_window"), QStringLiteral("save_image_window")
             }));
@@ -1499,7 +1499,8 @@ namespace scopeone::core
             }
             // record answers only when the recording ends, and a client waiting for that answer
             // does not answer the hooks of its events, so each event would wait for the timeout
-            else if (requestType == QStringLiteral("record") && socket == m_hookOwner)
+            else if ((requestType == QStringLiteral("record") || requestType == QStringLiteral("snap"))
+                     && socket == m_hookOwner)
             {
                 response = errorResponse(requestType,
                                          QStringLiteral("This connection holds the hooks; record from another "
@@ -2172,6 +2173,60 @@ namespace scopeone::core
             {
                 timeoutTimer->start(waitTimeoutMs);
             }
+            return true;
+        }
+
+        if (type == QStringLiteral("snap"))
+        {
+            const QJsonValue cameraValue = request.value(QStringLiteral("camera"));
+            if (!cameraValue.isUndefined() && !cameraValue.isString())
+            {
+                finish(errorResponse(type, QStringLiteral("camera must be a string")));
+                return true;
+            }
+            const QStringList cameraIds = resolveCameraIds(
+                m_scopeonecore, cameraValue.isUndefined() ? QStringLiteral("All") : cameraValue.toString());
+            const int waitTimeoutMs = request.value(QStringLiteral("timeoutMs")).toInt(120000);
+            QString errorMessage;
+            const QString snapId = m_scopeonecore->snap(cameraIds, {}, &errorMessage);
+            if (snapId.isEmpty())
+            {
+                finish(errorResponse(type, errorMessage));
+                return true;
+            }
+            // The frames arrive through the event loop, so the snap cannot end before this connects
+            auto* context = new QObject(this);
+            connect(m_scopeonecore, &scopeone::core::ScopeOneCore::snapFinished, context,
+                    [context, finish, type, snapId](
+                        const QString& finishedId,
+                        const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session,
+                        const QString& error)
+                    {
+                        if (finishedId != snapId)
+                        {
+                            return;
+                        }
+                        QJsonObject response = makeResponse(type, static_cast<bool>(session));
+                        if (session)
+                        {
+                            response.insert(QStringLiteral("sessionId"), snapId);
+                            response.insert(QStringLiteral("cameraIds"),
+                                            QJsonArray::fromStringList(session->recordedCameraIds()));
+                        }
+                        else
+                        {
+                            response.insert(QStringLiteral("error"), error);
+                        }
+                        finish(std::move(response));
+                        context->deleteLater();
+                    });
+            QTimer::singleShot(waitTimeoutMs, context, [context, finish, type, waitTimeoutMs]()
+            {
+                QJsonObject response = makeResponse(type, false);
+                response.insert(QStringLiteral("error"), QStringLiteral("Snap timed out after %1 ms").arg(waitTimeoutMs));
+                finish(std::move(response));
+                context->deleteLater();
+            });
             return true;
         }
 

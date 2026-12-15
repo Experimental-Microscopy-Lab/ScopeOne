@@ -38,6 +38,7 @@ namespace example_camera
     constexpr int kBitsPerSample = 12;
     constexpr double kMinimumExposureMs = 1.0;
     constexpr double kMaximumExposureMs = 1000.0;
+    constexpr double kXYSpeedUmPerMs = 1.0;
 
     using Clock = std::chrono::steady_clock;
 
@@ -465,7 +466,26 @@ namespace example_camera
             return {camera, zStage, light, xyStage};
         }
 
-        // The XY stage moves at once
+        // The XY stage travels at 1 mm/s in a straight line, so frames taken on the way show it
+        // moving, and a move returns when the stage arrives, as a Micro-Manager stage returns
+        // after waitForDevice
+        void travelXY(double x, double y)
+        {
+            const double x0 = m_xUm.load();
+            const double y0 = m_yUm.load();
+            const double durationMs = std::hypot(x - x0, y - y0) / kXYSpeedUmPerMs;
+            const auto start = std::chrono::steady_clock::now();
+            for (double t = 0.0; t < durationMs;
+                 t = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count())
+            {
+                m_xUm.store(x0 + (x - x0) * t / durationMs);
+                m_yUm.store(y0 + (y - y0) * t / durationMs);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            m_xUm.store(x);
+            m_yUm.store(y);
+        }
+
         bool getXYPosition(const QString&, double& x, double& y, QString* errorMessage) const override
         {
             x = m_xUm.load();
@@ -479,8 +499,7 @@ namespace example_camera
             {
                 return false;
             }
-            m_xUm.store(m_xUm.load() + dx);
-            m_yUm.store(m_yUm.load() + dy);
+            travelXY(m_xUm.load() + dx, m_yUm.load() + dy);
             return true;
         }
 
@@ -490,8 +509,7 @@ namespace example_camera
             {
                 return false;
             }
-            m_xUm.store(x);
-            m_yUm.store(y);
+            travelXY(x, y);
             return true;
         }
 

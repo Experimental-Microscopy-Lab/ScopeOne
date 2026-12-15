@@ -59,6 +59,7 @@ namespace scopeone::core::internal
         // The next recording of live frames starts with up to this many frames from before it, out
         // of the pre-trigger buffer. It applies to that one recording only.
         void setNextPreTriggerFrames(int count) { m_nextPreTriggerFrames = count; }
+        int nextPreTriggerFrames() const { return m_nextPreTriggerFrames; }
         bool isRecording() const { return m_captureState.isRecording; }
         // The cameras whose live frames the running recording takes; an MDA recording takes its own
         QStringList liveRecordingCameraIds() const

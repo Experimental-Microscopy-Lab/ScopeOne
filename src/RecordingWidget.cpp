@@ -1625,7 +1625,7 @@ namespace scopeone::ui
     }
 
     // Captures the Acquire target into the gallery
-    bool RecordingWidget::snapToGallery(const QString& target)
+    bool RecordingWidget::snap(const QString& target, QString* errorMessage)
     {
         const QString normalizedTarget = target.trimmed();
         QStringList cameraIds;
@@ -1639,28 +1639,16 @@ namespace scopeone::ui
         }
         if (cameraIds.isEmpty())
         {
-            qWarning().noquote() << "No camera available for gallery capture";
+            if (errorMessage) *errorMessage = tr("No camera to snap");
             return false;
         }
 
-        scopeone::core::ExperimentPlan capturedPlan;
-        applyFormatSettings(capturedPlan);
-        capturedPlan.saveDir = m_saveDirLineEdit->text().trimmed();
-        const QString captureBase = normalizedBaseName().isEmpty() ? buildTimestampBaseName() : normalizedBaseName();
-        capturedPlan.baseName = captureBase + QStringLiteral("_capture_")
-            + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_hhmmss_zzz"));
-
-        const auto capturedSession = m_scopeonecore->captureFrameSession(cameraIds, capturedPlan);
-        if (!capturedSession)
-        {
-            qWarning().noquote() << "No current frame available to append to gallery";
-            return false;
-        }
-
-        emit gallerySessionCaptured(capturedSession);
-        qInfo().noquote() << QStringLiteral("Gallery appended with %1 frame(s)")
-                                 .arg(capturedSession->recordedFrameCount());
-        return true;
+        // The format and the save folder of the panel, for saving the snap from the gallery
+        scopeone::core::ExperimentPlan plan;
+        applyFormatSettings(plan);
+        plan.saveDir = m_saveDirLineEdit->text().trimmed();
+        plan.baseName = normalizedBaseName().isEmpty() ? buildTimestampBaseName() : normalizedBaseName();
+        return !m_scopeonecore->snap(cameraIds, plan, errorMessage).isEmpty();
     }
 
     // The file format chosen in the panel

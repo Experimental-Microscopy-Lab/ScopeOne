@@ -1162,6 +1162,17 @@ namespace
                 // come within the hook timeout, and the safety limits still bound every change.
                 ToolAccess::StateChanging),
             makeTool(
+                QStringLiteral("snap"),
+                QStringLiteral("Take one new frame of each camera, as the Snap button does, and retain it as a "
+                               "session that also appears in the gallery. Save it with session_save"),
+                inputProperties({
+                    {QStringLiteral("camera"),
+                     inputProperty(QStringLiteral("string"), QStringLiteral("Camera ID or All"),
+                                   QStringLiteral("All"))}
+                }),
+                {},
+                ToolAccess::Confirmed),
+            makeTool(
                 QStringLiteral("record"),
                 QStringLiteral("Run a blocking in-memory recording and retain the resulting session"),
                 inputProperties({

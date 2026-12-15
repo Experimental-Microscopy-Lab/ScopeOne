@@ -644,10 +644,11 @@ namespace scopeone::core
         QStringList recordingSessionIds() const;
         std::shared_ptr<RecordingSessionData> recordingSession(const QString& sessionId) const;
         bool closeRecordingSession(const QString& sessionId);
-        // A session of the current raw frame of each camera, as a snap takes it. The format and
-        // the save fields of plan apply to the session. Null when no camera has a frame.
-        std::shared_ptr<RecordingSessionData> captureFrameSession(const QStringList& cameraIds,
-                                                                  const ExperimentPlan& plan);
+        // Takes one new frame of each camera, as the shutter of a camera does while its viewfinder
+        // runs: the first frame of a running preview exposed after the call, or a single frame of a
+        // camera that is not running. The session arrives with snapFinished. The format and the
+        // save fields of plan apply to it. Returns the session id, empty on failure.
+        QString snap(const QStringList& cameraIds, ExperimentPlan plan, QString* errorMessage = nullptr);
         // Both store the layers and markups of the image scene with the session before saving it,
         // when the scene shows that session
         bool saveRecordingSession(const std::shared_ptr<RecordingSessionData>& session);
@@ -771,6 +772,10 @@ namespace scopeone::core
         void recordingWriterStatusChanged(const RecordingWriterStatus& status);
         void recordingStateChanged(bool isRecording);
         void recordingStopped(const std::shared_ptr<RecordingSessionData>& session);
+        // The session is null when the snap failed
+        void snapFinished(const QString& snapId,
+                          const std::shared_ptr<RecordingSessionData>& session,
+                          const QString& errorMessage);
         void recordingSessionSaveFinished(const std::shared_ptr<RecordingSessionData>& session);
         void recordingSessionCameraSaveFinished(
             const std::shared_ptr<RecordingSessionData>& session,
@@ -901,6 +906,7 @@ namespace scopeone::core
                               const QString& name,
                               DocumentLayerKind kind);
         void handleIncomingRawFrame(const ImageFrame& frame);
+        void addSnapFrame(const QString& snapId, const ImageFrame& frame, const QString& errorMessage = {});
         void handleSignalTimeSeries(const TimeSeriesChunk& chunk);
         void handleTimestampedSignalEvents(const TimestampedEventChunk& chunk);
         void publishScanFrames(const QString& sourceId,
@@ -958,6 +964,15 @@ namespace scopeone::core
         ImageSceneModel* m_imageSceneModel{nullptr};
         ImageWorkspace* m_imageWorkspace{nullptr};
         QStringList m_cameraIds;
+        struct PendingSnap
+        {
+            QString id;
+            ExperimentPlan plan;
+            // The preview frames that count, by camera: those stamped at or after this time
+            QHash<QString, quint64> previewAfterNs;
+            QHash<QString, ImageFrame> frames;
+        };
+        QList<PendingSnap> m_pendingSnaps;
         QString m_loadedConfigPath;
         QString m_loadedConfigSha256;
         QString m_configurationError;

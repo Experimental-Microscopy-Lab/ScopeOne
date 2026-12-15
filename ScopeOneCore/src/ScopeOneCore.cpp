@@ -2983,6 +2983,21 @@ namespace scopeone::core
         queuePreviewRawFrame(normalizedFrame);
         scheduleHistogramStats(layerKey, normalizedFrame);
         updateLineProfile(cameraId, false, false, normalizedFrame);
+
+        QStringList snapIds;
+        for (PendingSnap& pending : m_pendingSnaps)
+        {
+            const auto after = pending.previewAfterNs.constFind(cameraId);
+            if (after != pending.previewAfterNs.constEnd() && normalizedFrame.timestampNs >= after.value()
+                && !pending.frames.contains(cameraId))
+            {
+                snapIds.append(pending.id);
+            }
+        }
+        for (const QString& snapId : snapIds)
+        {
+            addSnapFrame(snapId, normalizedFrame);
+        }
     }
 
     // Submits one acquisition frame without crossing the UI event queue
@@ -6539,11 +6554,24 @@ namespace scopeone::core
         const bool useMda = planNeedsMdaEvents(document.plan, !hooks().isEmpty());
         if (!useMda)
         {
+            // A recording took the frames of a running preview, and the frames already on their way
+            // from the driver were taken before it started, for example before a stage move. As
+            // Micro-Manager stops live mode for an acquisition, the camera starts again, unless the
+            // recording asks for pre-trigger frames, which come from the running preview.
+            const bool preTrigger = m_managers->recordingManager->nextPreTriggerFrames() > 0;
             const QStringList runningCameraIds = runningPreviewCameraIds();
             for (const QString& cameraId : document.plan.cameraIds)
             {
                 if (runningCameraIds.contains(cameraId))
                 {
+                    if (!preTrigger && !(stopPreview(cameraId) && startPreview(cameraId)))
+                    {
+                        if (errorMessage)
+                        {
+                            *errorMessage = QStringLiteral("Failed to restart preview for %1").arg(cameraId);
+                        }
+                        return false;
+                    }
                     continue;
                 }
                 if (!startPreview(cameraId))
@@ -6772,25 +6800,86 @@ namespace scopeone::core
         }
     }
 
-    std::shared_ptr<ScopeOneCore::RecordingSessionData> ScopeOneCore::captureFrameSession(
-        const QStringList& cameraIds,
-        const ExperimentPlan& plan)
+    // A snap copied the frame on screen, which was an old frame when the preview had stopped, or a
+    // frame exposed before a stage move that had not reached the screen yet; a snap now takes only
+    // frames exposed after it was asked for
+    QString ScopeOneCore::snap(const QStringList& cameraIds, ExperimentPlan plan, QString* errorMessage)
     {
         ActionRecord action(this, QStringLiteral("snap"),
-                            {{QStringLiteral("cameraIds"), QJsonArray::fromStringList(cameraIds)}});
-        QStringList layerKeys;
-        layerKeys.reserve(cameraIds.size());
+                            {{QStringLiteral("cameraIds"), QJsonArray::fromStringList(cameraIds)}}, errorMessage);
+        const quint64 askedNs = timestampNs();
+        PendingSnap pending;
+        pending.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        plan.experimentId = pending.id;
+        plan.cameraIds = cameraIds;
+        // The gallery tells a snap from a recording by this suffix
+        plan.baseName = (plan.baseName.isEmpty() ? QStringLiteral("snap") : plan.baseName) + QStringLiteral("_capture_")
+            + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_hhmmss_zzz"));
+        plan.streamToDisk = false;
+        pending.plan = plan;
+        const QStringList runningCameraIds = runningPreviewCameraIds();
+        QStringList stoppedCameraIds;
         for (const QString& cameraId : cameraIds)
         {
-            layerKeys.append(rawLayerKey(cameraId));
+            if (!runningCameraIds.contains(cameraId))
+            {
+                stoppedCameraIds.append(cameraId);
+                continue;
+            }
+            // A driver stamps the start or the end of the exposure; a frame stamped one exposure
+            // after the call was exposed after it either way
+            double exposureMs = 0.0;
+            m_managers->hardwareRuntime->getExposure(cameraId, exposureMs);
+            pending.previewAfterNs.insert(cameraId, askedNs + static_cast<quint64>(exposureMs * 1e6));
         }
-        const auto session = createFrameSession(graphFrames(layerKeys), plan);
-        if (session)
+        m_pendingSnaps.append(pending);
+        // A camera that is not running takes one frame off the GUI thread, as an MDA event does
+        for (const QString& cameraId : stoppedCameraIds)
         {
-            attachScenePresentation(session);
+            QThreadPool::globalInstance()->start([this, snapId = pending.id, cameraId]()
+            {
+                ImageFrame frame;
+                const bool ok = m_managers->hardwareRuntime->snap(cameraId, frame, 10000);
+                QMetaObject::invokeMethod(this, [this, snapId, cameraId, ok, frame]()
+                {
+                    addSnapFrame(snapId, frame, ok ? QString() : QStringLiteral("Failed to snap %1").arg(cameraId));
+                }, Qt::QueuedConnection);
+            });
         }
-        action.done(static_cast<bool>(session));
-        return session;
+        action.done(true);
+        return pending.id;
+    }
+
+    // Collects the frames of one snap and hands on its session once every camera has one
+    void ScopeOneCore::addSnapFrame(const QString& snapId, const ImageFrame& frame, const QString& errorMessage)
+    {
+        const auto it = std::find_if(m_pendingSnaps.begin(), m_pendingSnaps.end(),
+                                     [&snapId](const PendingSnap& pending) { return pending.id == snapId; });
+        if (it == m_pendingSnaps.end())
+        {
+            return;
+        }
+        if (!errorMessage.isEmpty())
+        {
+            m_pendingSnaps.erase(it);
+            emit snapFinished(snapId, nullptr, errorMessage);
+            return;
+        }
+        it->frames.insert(frame.cameraId, frame);
+        if (it->frames.size() < it->plan.cameraIds.size())
+        {
+            return;
+        }
+        const PendingSnap pending = *it;
+        m_pendingSnaps.erase(it);
+        QList<ImageFrame> frames;
+        for (const QString& cameraId : pending.plan.cameraIds)
+        {
+            frames.append(pending.frames.value(cameraId));
+        }
+        const auto session = createFrameSession(frames, pending.plan);
+        attachScenePresentation(session);
+        emit snapFinished(snapId, session, {});
     }
 
     // Queue one session copy for background writing
