@@ -1,5 +1,6 @@
 #include "internal/SkillManager.h"
 
+#include "internal/DefocusModel.h"
 #include "internal/FrameBufferUtils.h"
 #include "scopeone/Clock.h"
 
@@ -25,6 +26,12 @@
 
 namespace scopeone::core::internal
 {
+    DefocusModelLoader& defocusModelLoader()
+    {
+        static DefocusModelLoader loader;
+        return loader;
+    }
+
     // Filled by direct connections on Core's thread and read by the skill thread. Core's calls
     // post their results here too, so one condition variable wakes every wait.
     struct SkillManager::Shared
@@ -384,6 +391,49 @@ namespace scopeone::core::internal
                     {QStringLiteral("samples"), samples}};
         }
 
+        // Takes a frame at z and one stepUm higher, asks the model for the defocus of the first and
+        // moves to z - defocus, as many times as iterations. No z leaves the range around the start,
+        // as the objective could hit the sample.
+        QJsonObject autofocusLearned(Context& context, const QJsonObject& parameters)
+        {
+            const QString camera = parameters.value(QStringLiteral("cameraId")).toString();
+            QString stage = parameters.value(QStringLiteral("zStageId")).toString();
+            if (stage.isEmpty())
+            {
+                stage = context.onCore([](ScopeOneCore* core) { return core->currentFocusDevice(); });
+            }
+            const DefocusModel model = defocusModelLoader()(parameters.value(QStringLiteral("modelPath")).toString());
+            const double stepUm = parameters.value(QStringLiteral("stepUm")).toDouble();
+            const double rangeUm = parameters.value(QStringLiteral("rangeUm")).toDouble();
+            const int iterations = parameters.value(QStringLiteral("iterations")).toInt(2);
+            const int settleMs = parameters.value(QStringLiteral("settleMs")).toInt(150);
+
+            context.useCamera(camera);
+            const double startZ = context.readZ(stage);
+            const double lowZ = startZ - rangeUm / 2.0;
+            const double highZ = startZ + rangeUm / 2.0;
+            context.onAbort([stage, startZ](ScopeOneCore* core) { core->moveZTo(stage, startZ); });
+            double z = startZ;
+            bool atLimit = false;
+            QJsonArray samples;
+            for (int i = 0; i < iterations; ++i)
+            {
+                const ImageFrame frame = context.frameAfterSettle(camera, settleMs);
+                context.moveZTo(stage, z + stepUm);
+                const ImageFrame higherFrame = context.frameAfterSettle(camera, settleMs);
+                const double defocus = model(frame, higherFrame);
+                samples.append(QJsonObject{{QStringLiteral("z"), z}, {QStringLiteral("defocus"), defocus}});
+                const double target = std::clamp(z - defocus, lowZ, highZ);
+                atLimit = target != z - defocus;
+                z = target;
+                context.moveZTo(stage, z);
+            }
+            return {{QStringLiteral("z"), z},
+                    {QStringLiteral("atLimit"), atLimit},
+                    {QStringLiteral("frames"), 2 * iterations},
+                    {QStringLiteral("samples"), samples}};
+        }
+
         // Moves the stage by stepUm in x and in y and measures how far the image shifts. Phase
         // correlation wraps at half the frame, so stepUm must keep the shift below that.
         QJsonObject calibrateStage(Context& context, const QJsonObject& parameters)
@@ -490,6 +540,8 @@ namespace scopeone::core::internal
             QString description;
             QList<SkillParameter> parameters;
             QJsonObject (*run)(Context&, const QJsonObject&);
+            // Offered only when Core has ONNX inference
+            bool needsDefocusModel{false};
         };
 
         const QList<SkillDefinition>& definitions()
@@ -500,7 +552,7 @@ namespace scopeone::core::internal
                                 "highest normalized variance. Returns to the start z on failure."),
                  {{QStringLiteral("cameraId"), QStringLiteral("string"), true, false, QStringLiteral("Camera to focus with")},
                   {QStringLiteral("zStageId"), QStringLiteral("string"), false, false,
-                   QStringLiteral("Focus stage, the current focus device by default")},
+                   QStringLiteral("Z stage, the device of the Focus role by default")},
                   {QStringLiteral("rangeUm"), QStringLiteral("number"), true, true,
                    QStringLiteral("Width of the coarse sweep around the current z, in um")},
                   {QStringLiteral("stepUm"), QStringLiteral("number"), true, true,
@@ -508,6 +560,26 @@ namespace scopeone::core::internal
                   {QStringLiteral("settleMs"), QStringLiteral("integer"), false, false,
                    QStringLiteral("Wait after each move before a frame is taken, 150 by default")}},
                  autofocus},
+                {QStringLiteral("autofocus_learned"),
+                 QStringLiteral("Focuses with a learned model in a few frames: takes a frame at z and one stepUm "
+                                "higher, moves to z minus the defocus the model tells, and repeats. The model is "
+                                "an ONNX file with one input [1, 2, height, width] of float32, the two frames each "
+                                "divided by its mean, and one output, the defocus z - z_focus of the first frame "
+                                "in um. Returns to the start z on failure."),
+                 {{QStringLiteral("cameraId"), QStringLiteral("string"), true, false, QStringLiteral("Camera to focus with")},
+                  {QStringLiteral("zStageId"), QStringLiteral("string"), false, false,
+                   QStringLiteral("Z stage, the device of the Focus role by default")},
+                  {QStringLiteral("modelPath"), QStringLiteral("string"), true, false, QStringLiteral("ONNX model file")},
+                  {QStringLiteral("stepUm"), QStringLiteral("number"), true, true,
+                   QStringLiteral("Z step between the two frames, in um, the one the model was trained with")},
+                  {QStringLiteral("rangeUm"), QStringLiteral("number"), true, true,
+                   QStringLiteral("Width of the range around the start z that no move leaves, in um")},
+                  {QStringLiteral("iterations"), QStringLiteral("integer"), false, true,
+                   QStringLiteral("Predictions and moves, 2 by default")},
+                  {QStringLiteral("settleMs"), QStringLiteral("integer"), false, false,
+                   QStringLiteral("Wait after each move before a frame is taken, 150 by default")}},
+                 autofocusLearned,
+                 true},
                 {QStringLiteral("calibrate_stage"),
                  QStringLiteral("Moves the XY stage by one step in x and in y, measures the image shift and "
                                 "stores the camera to stage transform and the pixel size of the camera"),
@@ -603,6 +675,10 @@ namespace scopeone::core::internal
         QJsonArray skills;
         for (const SkillDefinition& skill : definitions())
         {
+            if (skill.needsDefocusModel && !defocusModelLoader())
+            {
+                continue;
+            }
             QJsonArray parameters;
             for (const SkillParameter& parameter : skill.parameters)
             {
@@ -621,8 +697,10 @@ namespace scopeone::core::internal
     bool SkillManager::start(const QString& name, const QJsonObject& requestParameters, QString* errorMessage)
     {
         const QList<SkillDefinition>& skills = definitions();
-        const auto skill = std::find_if(skills.begin(), skills.end(),
-                                        [&name](const SkillDefinition& definition) { return definition.name == name; });
+        const auto skill = std::find_if(skills.begin(), skills.end(), [&name](const SkillDefinition& definition)
+        {
+            return definition.name == name && (!definition.needsDefocusModel || defocusModelLoader());
+        });
         if (skill == skills.end())
         {
             if (errorMessage) *errorMessage = QStringLiteral("Unknown skill %1").arg(name);
@@ -694,9 +772,9 @@ namespace scopeone::core::internal
                                              : ScopeOneCore::SkillState::Failed;
                 status.message = stop.message;
             }
-            // An OpenCV error leaving the thread would end the process, for example frames that
-            // changed size between two steps
-            catch (const cv::Exception& error)
+            // An OpenCV or ONNX Runtime error leaving the thread would end the process, for example
+            // frames that changed size between two steps or a model file that does not load
+            catch (const std::exception& error)
             {
                 status.state = ScopeOneCore::SkillState::Failed;
                 status.message = QString::fromStdString(error.what());

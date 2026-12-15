@@ -916,7 +916,8 @@ namespace
                 QStringLiteral("run_skill"),
                 QStringLiteral(
                     "Start a skill and return its status. autofocus sweeps a Z stage coarse then fine and "
-                    "moves to the sharpest z. calibrate_stage moves the XY stage one step in x and y and "
+                    "moves to the sharpest z. autofocus_learned focuses in a few frames with an ONNX model "
+                    "that tells the defocus from two frames. calibrate_stage moves the XY stage one step in x and y and "
                     "stores the camera to stage transform and the pixel size from the image shift. center "
                     "moves the XY stage so that a pixel of the frame comes to the image centre, after "
                     "calibrate_stage. The parameters of each skill come from skills. Wait for skill_state "
