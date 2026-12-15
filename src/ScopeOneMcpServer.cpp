@@ -22,6 +22,8 @@ namespace
     constexpr quint32 kMaxMessageBytes = 64 * 1024 * 1024;
     constexpr int kConnectTimeoutMs = 3000;
     constexpr int kRequestTimeoutMs = 120000;
+    // Side of the images a model is given, in pixels: enough to judge focus and targets for a few hundred tokens
+    constexpr int kPreviewPx = 512;
     const QString kMcpProtocolVersion = QStringLiteral("2025-06-18");
 #if defined(_WIN32)
     const QString kServerName = QStringLiteral(R"(\\.\pipe\ScopeOne.Api.local)");
@@ -1162,8 +1164,9 @@ namespace
                 ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("snap"),
-                QStringLiteral("Take one new frame of each camera, as the Snap button does, and retain it as a "
-                               "session that also appears in the gallery. Save it with session_save"),
+                QStringLiteral("Take one new frame of each camera, as the Snap button does, retain it as a "
+                               "session that also appears in the gallery, and return each frame as an image "
+                               "with its contrast stretched. Save it with session_save"),
                 inputProperties({
                     {QStringLiteral("camera"),
                      inputProperty(QStringLiteral("string"), QStringLiteral("Camera ID or All"),
@@ -1219,7 +1222,7 @@ namespace
                 ToolAccess::Destructive),
             makeTool(
                 QStringLiteral("session_frame"),
-                QStringLiteral("Export one retained recording frame to the shared frame mapping"),
+                QStringLiteral("Return one retained recording frame as an image with its contrast stretched"),
                 inputProperties({
                     {QStringLiteral("sessionId"),
                      inputProperty(QStringLiteral("string"), QStringLiteral("Recording session ID"))},
@@ -1774,7 +1777,7 @@ namespace
         return response;
     }
 
-    QJsonObject toolResult(const QJsonObject& data, bool isError = false)
+    QJsonObject toolResult(const QJsonObject& data, bool isError = false, const QStringList& pngs = {})
     {
         QJsonObject textContent;
         textContent.insert(QStringLiteral("type"), QStringLiteral("text"));
@@ -1783,6 +1786,12 @@ namespace
 
         QJsonArray content;
         content.append(textContent);
+        for (const QString& png : pngs)
+        {
+            content.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("image")},
+                                       {QStringLiteral("data"), png},
+                                       {QStringLiteral("mimeType"), QStringLiteral("image/png")}});
+        }
 
         QJsonObject result;
         result.insert(QStringLiteral("content"), content);
@@ -1837,6 +1846,11 @@ namespace
 
         QJsonObject request = arguments;
         request.insert(QStringLiteral("type"), spec->name);
+        // A model cannot open the shared frame mapping, so it is given frames as images
+        if (spec->name == QStringLiteral("session_frame"))
+        {
+            request.insert(QStringLiteral("previewPx"), kPreviewPx);
+        }
         QJsonObject response;
         const bool sent = spec->name == QStringLiteral("wait_event")
                               ? client.waitEvent(arguments, response, error)
@@ -1848,8 +1862,31 @@ namespace
         }
 
         const bool ok = response.value(QStringLiteral("ok")).toBool(false);
+        QStringList pngs;
+        if (response.contains(QStringLiteral("png")))
+        {
+            pngs.append(response.take(QStringLiteral("png")).toString());
+        }
+        if (ok && spec->name == QStringLiteral("snap"))
+        {
+            for (const QJsonValue& camera : response.value(QStringLiteral("cameraIds")).toArray())
+            {
+                QJsonObject frame;
+                if (!client.request({{QStringLiteral("type"), QStringLiteral("session_frame")},
+                                     {QStringLiteral("sessionId"), response.value(QStringLiteral("sessionId"))},
+                                     {QStringLiteral("camera"), camera},
+                                     {QStringLiteral("index"), 0},
+                                     {QStringLiteral("previewPx"), kPreviewPx}},
+                                    frame, error))
+                {
+                    logToolCall(name, false);
+                    return toolError(error);
+                }
+                pngs.append(frame.value(QStringLiteral("png")).toString());
+            }
+        }
         logToolCall(name, ok);
-        return toolResult(response, !ok);
+        return toolResult(response, !ok, pngs);
     }
 
     std::optional<QJsonObject> handleMessage(LocalApiClient& client, const QJsonObject& message)

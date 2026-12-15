@@ -6,10 +6,12 @@
 #include "scopeone/Log.h"
 #include "scopeone/ScopeOneCore.h"
 
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
 #include <QFutureWatcher>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -22,10 +24,12 @@
 #include <QtEndian>
 #include <QtGlobal>
 #include <QtConcurrent>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <vector>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -1040,6 +1044,50 @@ namespace scopeone::core
             return true;
         }
 
+        // A frame as a PNG at most sidePx on its longer side, for a client that looks at it rather than
+        // measures it. The contrast is stretched as ImageJ's Enhance Contrast does, with 0.35 % of the
+        // pixels saturated, half at each end.
+        QByteArray framePreviewPng(const scopeone::core::ImageFrame& frame, int sidePx)
+        {
+            std::vector<quint16> values(static_cast<std::size_t>(frame.width) * frame.height);
+            for (int y = 0; y < frame.height; ++y)
+            {
+                const char* row = frame.bytes.constData() + static_cast<qsizetype>(y) * frame.stride;
+                for (int x = 0; x < frame.width; ++x)
+                {
+                    values[static_cast<std::size_t>(y) * frame.width + x] = frame.isMono16()
+                        ? reinterpret_cast<const quint16*>(row)[x]
+                        : static_cast<quint8>(row[x]);
+                }
+            }
+            std::vector<quint16> sorted = values;
+            const std::size_t clip = static_cast<std::size_t>(sorted.size() * 0.00175);
+            std::nth_element(sorted.begin(), sorted.begin() + clip, sorted.end());
+            const double low = sorted[clip];
+            std::nth_element(sorted.begin(), sorted.end() - 1 - clip, sorted.end());
+            const double high = std::max(sorted[sorted.size() - 1 - clip] + 0.0, low + 1.0);
+
+            QImage image(frame.width, frame.height, QImage::Format_Grayscale8);
+            for (int y = 0; y < frame.height; ++y)
+            {
+                uchar* line = image.scanLine(y);
+                for (int x = 0; x < frame.width; ++x)
+                {
+                    const double v = (values[static_cast<std::size_t>(y) * frame.width + x] - low) / (high - low);
+                    line[x] = static_cast<uchar>(std::clamp(v, 0.0, 1.0) * 255.0 + 0.5);
+                }
+            }
+            if (std::max(frame.width, frame.height) > sidePx)
+            {
+                image = image.scaled(sidePx, sidePx, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            }
+            QByteArray png;
+            QBuffer buffer(&png);
+            buffer.open(QIODevice::WriteOnly);
+            image.save(&buffer, "PNG");
+            return png;
+        }
+
         // Add common frame metadata to a local API response
         void addFrameMetadata(QJsonObject& response, const scopeone::core::ImageFrame& frame)
         {
@@ -2052,8 +2100,18 @@ namespace scopeone::core
 
         if (type == QStringLiteral("session_frame"))
         {
-            requestSessionFrame([this, finish, type](const scopeone::core::ImageFrame& frame)
+            const int previewPx = request.value(QStringLiteral("previewPx")).toInt(0);
+            requestSessionFrame([this, finish, type, previewPx](const scopeone::core::ImageFrame& frame)
             {
+                if (previewPx > 0)
+                {
+                    QJsonObject response = makeResponse(type, true);
+                    addFrameMetadata(response, frame);
+                    response.insert(QStringLiteral("png"),
+                                    QString::fromLatin1(framePreviewPng(frame, previewPx).toBase64()));
+                    finish(std::move(response));
+                    return;
+                }
                 QJsonObject response = makeResponse(type, false);
                 QString errorMessage;
                 const auto graphFrame = publishExternalApiFrame(m_scopeonecore, frame, errorMessage);
