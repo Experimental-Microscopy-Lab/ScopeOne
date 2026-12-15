@@ -1,0 +1,633 @@
+#include "internal/SkillManager.h"
+
+#include "internal/FrameBufferUtils.h"
+
+#include <QHash>
+#include <QMetaObject>
+#include <QPointF>
+#include <QSet>
+#include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <mutex>
+#include <optional>
+#include <type_traits>
+
+namespace scopeone::core::internal
+{
+    // Filled by direct connections on Core's thread and read by the skill thread. Core's calls
+    // post their results here too, so one condition variable wakes every wait.
+    struct SkillManager::Shared
+    {
+        std::mutex mutex;
+        std::condition_variable wake;
+        bool running{false};
+        bool canceled{false};
+        QString frameCameraId;
+        int framesSeen{0};
+        ImageFrame frame;
+        QSet<quint64> finishedMoves;
+        QHash<quint64, QString> failedMoves;
+    };
+
+    namespace
+    {
+        // Added to two exposures for the frame wait, measured after the settle time
+        constexpr int kFrameMarginMs = 2000;
+
+        // Thrown by the context to end a skill, which then returns its stages to where they were
+        struct SkillStop
+        {
+            bool canceled{false};
+            QString message;
+        };
+
+        class Context
+        {
+        public:
+            Context(ScopeOneCore* core, std::shared_ptr<SkillManager::Shared> shared)
+                : m_core(core),
+                  m_shared(std::move(shared))
+            {
+            }
+
+            // A fixed frame timeout failed every skill on exposures of a second or more, so the
+            // wait follows the exposure of the camera, read once here
+            void useCamera(const QString& cameraId)
+            {
+                const double exposureMs = onCore([cameraId](ScopeOneCore* core)
+                {
+                    double value = 0.0;
+                    return core->readExposure(cameraId, value) ? value : 0.0;
+                });
+                m_frameTimeoutMs = kFrameMarginMs + static_cast<int>(std::ceil(2.0 * exposureMs));
+            }
+
+            // Runs f on Core's thread and waits for its result. A blocking queued call could not
+            // be woken by a cancel, so shutdown would wait on a Core that no longer runs events.
+            template <typename F>
+            std::invoke_result_t<F, ScopeOneCore*> onCore(F f)
+            {
+                using Result = std::invoke_result_t<F, ScopeOneCore*>;
+                const auto result = std::make_shared<std::optional<Result>>();
+                QMetaObject::invokeMethod(m_core, [core = m_core, shared = m_shared, result, f]()
+                {
+                    Result value = f(core);
+                    const std::lock_guard lock(shared->mutex);
+                    *result = std::move(value);
+                    shared->wake.notify_all();
+                }, Qt::QueuedConnection);
+                std::unique_lock lock(m_shared->mutex);
+                waitUntil(lock, -1, [&result]() { return result->has_value(); });
+                return std::move(**result);
+            }
+
+            // Waits settleMs, drops the first frame, which may have been exposed during the move,
+            // and returns the next one
+            ImageFrame frameAfterSettle(const QString& cameraId, int settleMs)
+            {
+                std::unique_lock lock(m_shared->mutex);
+                waitUntil(lock, settleMs, []() { return false; });
+                m_shared->frameCameraId = cameraId;
+                m_shared->framesSeen = 0;
+                if (!waitUntil(lock, m_frameTimeoutMs, [this]() { return m_shared->framesSeen >= 2; }))
+                {
+                    throw SkillStop{false, QStringLiteral("Timed out waiting for camera frame")};
+                }
+                return std::exchange(m_shared->frame, ImageFrame{});
+            }
+
+            void moveZTo(const QString& stage, double z)
+            {
+                waitForMove(onCore([stage, z](ScopeOneCore* core)
+                {
+                    // The moves belong to the skill, which is logged when it starts
+                    const ScopeOneCore::ActionScope scope;
+                    return core->moveZTo(stage, z);
+                }));
+            }
+
+            void moveXYTo(const QString& stage, double x, double y)
+            {
+                waitForMove(onCore([stage, x, y](ScopeOneCore* core)
+                {
+                    const ScopeOneCore::ActionScope scope;
+                    return core->moveXYTo(stage, x, y);
+                }));
+            }
+
+            void moveXYRelative(const QString& stage, double dx, double dy)
+            {
+                waitForMove(onCore([stage, dx, dy](ScopeOneCore* core)
+                {
+                    const ScopeOneCore::ActionScope scope;
+                    return core->moveXYRelative(stage, dx, dy);
+                }));
+            }
+
+            double readZ(const QString& stage)
+            {
+                const std::optional<double> z = onCore([stage](ScopeOneCore* core) -> std::optional<double>
+                {
+                    double value = 0.0;
+                    return core->readZPosition(stage, value) ? std::optional<double>(value) : std::nullopt;
+                });
+                if (!z)
+                {
+                    throw SkillStop{false, QStringLiteral("Failed to read the focus position")};
+                }
+                return *z;
+            }
+
+            QPointF readXY(const QString& stage)
+            {
+                const std::optional<QPointF> position = onCore([stage](ScopeOneCore* core) -> std::optional<QPointF>
+                {
+                    double x = 0.0;
+                    double y = 0.0;
+                    return core->readXYPosition(stage, x, y) ? std::optional<QPointF>(QPointF(x, y)) : std::nullopt;
+                });
+                if (!position)
+                {
+                    throw SkillStop{false, QStringLiteral("Failed to read the stage position")};
+                }
+                return *position;
+            }
+
+            // Runs on Core's thread when the skill fails or is canceled
+            void onAbort(std::function<void(ScopeOneCore*)> action) { m_abortActions.append(std::move(action)); }
+            QList<std::function<void(ScopeOneCore*)>> abortActions() const { return m_abortActions; }
+
+        private:
+            // A cancel wakes every wait and ends the skill. A negative timeout waits until done.
+            template <typename Predicate>
+            bool waitUntil(std::unique_lock<std::mutex>& lock, int timeoutMs, Predicate done)
+            {
+                const auto stop = [this, &done]() { return m_shared->canceled || done(); };
+                bool finished = true;
+                if (timeoutMs < 0)
+                {
+                    m_shared->wake.wait(lock, stop);
+                }
+                else
+                {
+                    finished = m_shared->wake.wait_for(lock, std::chrono::milliseconds(timeoutMs), stop);
+                }
+                if (m_shared->canceled)
+                {
+                    throw SkillStop{true, QStringLiteral("Skill stopped")};
+                }
+                return finished;
+            }
+
+            void waitForMove(quint64 commandId)
+            {
+                if (commandId == 0)
+                {
+                    throw SkillStop{false, QStringLiteral("Stage move failed")};
+                }
+                std::unique_lock lock(m_shared->mutex);
+                waitUntil(lock, -1, [this, commandId]() { return m_shared->finishedMoves.contains(commandId); });
+                m_shared->finishedMoves.remove(commandId);
+                if (m_shared->failedMoves.contains(commandId))
+                {
+                    const QString error = m_shared->failedMoves.take(commandId);
+                    throw SkillStop{false, error.isEmpty() ? QStringLiteral("Stage move failed") : error};
+                }
+            }
+
+            ScopeOneCore* m_core;
+            std::shared_ptr<SkillManager::Shared> m_shared;
+            QList<std::function<void(ScopeOneCore*)>> m_abortActions;
+            int m_frameTimeoutMs{kFrameMarginMs};
+        };
+
+        cv::Mat pixels(const ImageFrame& frame)
+        {
+            const cv::Mat view = frameMatView(frame);
+            if (view.empty())
+            {
+                throw SkillStop{false, QStringLiteral("Unsupported frame format")};
+            }
+            return view;
+        }
+
+        // Normalized variance, sum((I-mean)^2)/(N*mean), as Micro-Manager's OughtaFocus offers it
+        double normalizedVariance(const ImageFrame& frame)
+        {
+            cv::Scalar mean;
+            cv::Scalar stdDev;
+            cv::meanStdDev(pixels(frame), mean, stdDev);
+            return stdDev[0] * stdDev[0] / mean[0];
+        }
+
+        // Sweeps start z +- rangeUm/2 in stepUm steps, then the best z +- stepUm in stepUm/5 steps,
+        // and ends at the z of the highest metric. No z leaves the requested range, as the objective
+        // could hit the sample.
+        QJsonObject autofocus(Context& context, const QJsonObject& parameters)
+        {
+            const QString camera = parameters.value(QStringLiteral("cameraId")).toString();
+            QString stage = parameters.value(QStringLiteral("zStageId")).toString();
+            if (stage.isEmpty())
+            {
+                stage = context.onCore([](ScopeOneCore* core) { return core->currentFocusDevice(); });
+            }
+            const double rangeUm = parameters.value(QStringLiteral("rangeUm")).toDouble();
+            const double stepUm = parameters.value(QStringLiteral("stepUm")).toDouble();
+            const int settleMs = parameters.value(QStringLiteral("settleMs")).toInt(150);
+
+            context.useCamera(camera);
+            const double startZ = context.readZ(stage);
+            const double lowZ = startZ - rangeUm / 2.0;
+            const double highZ = startZ + rangeUm / 2.0;
+            context.onAbort([stage, startZ](ScopeOneCore* core) { core->moveZTo(stage, startZ); });
+            double bestZ = startZ;
+            double bestMetric = -1.0;
+            double minZ = startZ;
+            double maxZ = startZ;
+            QJsonArray samples;
+            const auto sweep = [&](double fromZ, double toZ, double step)
+            {
+                // Centred on the middle of the span, so a step wider than the span samples the middle
+                // The tolerance keeps a span of whole steps from losing its last sample to rounding
+                const int count = static_cast<int>(std::floor((toZ - fromZ) / step + 1e-9));
+                const double firstZ = (fromZ + toZ - count * step) / 2.0;
+                for (int i = 0; i <= count; ++i)
+                {
+                    const double z = firstZ + i * step;
+                    context.moveZTo(stage, z);
+                    const double metric = normalizedVariance(context.frameAfterSettle(camera, settleMs));
+                    samples.append(QJsonObject{{QStringLiteral("z"), z}, {QStringLiteral("metric"), metric}});
+                    minZ = samples.size() == 1 ? z : std::min(minZ, z);
+                    maxZ = samples.size() == 1 ? z : std::max(maxZ, z);
+                    if (metric > bestMetric)
+                    {
+                        bestMetric = metric;
+                        bestZ = z;
+                    }
+                }
+            };
+            sweep(lowZ, highZ, stepUm);
+            sweep(std::max(lowZ, bestZ - stepUm), std::min(highZ, bestZ + stepUm), stepUm / 5.0);
+            context.moveZTo(stage, bestZ);
+            // A best z at the lowest or highest z sampled may not be the peak, which can lie outside the range
+            const bool atEdge = bestZ == minZ || bestZ == maxZ;
+            return {{QStringLiteral("z"), bestZ},
+                    {QStringLiteral("metric"), bestMetric},
+                    {QStringLiteral("atEdge"), atEdge},
+                    {QStringLiteral("samples"), samples}};
+        }
+
+        // Moves the stage by stepUm in x and in y and measures how far the image shifts. Phase
+        // correlation wraps at half the frame, so stepUm must keep the shift below that.
+        QJsonObject calibrateStage(Context& context, const QJsonObject& parameters)
+        {
+            const QString camera = parameters.value(QStringLiteral("cameraId")).toString();
+            const QString stage = parameters.value(QStringLiteral("xyStageId")).toString();
+            const double stepUm = parameters.value(QStringLiteral("stepUm")).toDouble();
+            const int settleMs = parameters.value(QStringLiteral("settleMs")).toInt(150);
+
+            context.useCamera(camera);
+            const QPointF start = context.readXY(stage);
+            context.onAbort([stage, start](ScopeOneCore* core) { core->moveXYTo(stage, start.x(), start.y()); });
+            cv::Mat f0;
+            cv::Mat f1;
+            cv::Mat f2;
+            pixels(context.frameAfterSettle(camera, settleMs)).convertTo(f0, CV_32F);
+            context.moveXYTo(stage, start.x() + stepUm, start.y());
+            pixels(context.frameAfterSettle(camera, settleMs)).convertTo(f1, CV_32F);
+            context.moveXYTo(stage, start.x(), start.y() + stepUm);
+            pixels(context.frameAfterSettle(camera, settleMs)).convertTo(f2, CV_32F);
+            context.moveXYTo(stage, start.x(), start.y());
+            cv::Mat f3;
+            pixels(context.frameAfterSettle(camera, settleMs)).convertTo(f3, CV_32F);
+
+            cv::Mat window;
+            cv::createHanningWindow(window, f0.size(), CV_32F);
+            const cv::Point2d shiftX = cv::phaseCorrelate(f0, f1, window);
+            const cv::Point2d shiftY = cv::phaseCorrelate(f0, f2, window);
+            // Back at the start the image must come back too. A camera whose image does not follow
+            // the stage still gave shifts, and a transform made of them was stored as if measured.
+            const cv::Point2d returnShift = cv::phaseCorrelate(f0, f3, window);
+            const double returnErrorPx = std::hypot(returnShift.x, returnShift.y);
+            const double smallerShiftPx = std::min(std::hypot(shiftX.x, shiftX.y), std::hypot(shiftY.x, shiftY.y));
+            // On a still image all three shifts are noise below a pixel, and the return check alone
+            // passed whenever the return noise came out smallest
+            if (smallerShiftPx < 1.0)
+            {
+                throw SkillStop{false, QStringLiteral("The image did not move with the stage")};
+            }
+            if (returnErrorPx >= smallerShiftPx)
+            {
+                throw SkillStop{false, QStringLiteral("The image did not follow the stage: it moved %1 px "
+                                                      "between two frames at the start position")
+                                           .arg(returnErrorPx, 0, 'f', 1)};
+            }
+            // Pixels the image moves per micrometre of stage move, one column per stage axis
+            const cv::Matx22d pixelsPerUm(shiftX.x / stepUm, shiftY.x / stepUm,
+                                          shiftX.y / stepUm, shiftY.y / stepUm);
+            const cv::Matx22d affine = pixelsPerUm.inv() * -1.0;
+            const std::array<double, 4> values{affine(0, 0), affine(0, 1), affine(1, 0), affine(1, 1)};
+            const double pixelSizeUm = std::sqrt(std::abs(cv::determinant(affine)));
+            const bool stored = context.onCore([camera, values, pixelSizeUm](ScopeOneCore* core)
+            {
+                const ScopeOneCore::ActionScope scope;
+                return core->setCameraStageAffine(camera, values)
+                    && core->setCameraPixelSizeUm(camera, pixelSizeUm);
+            });
+            if (!stored)
+            {
+                throw SkillStop{false, QStringLiteral("The measured transform could not be stored")};
+            }
+            return {{QStringLiteral("affine"), QJsonArray{values[0], values[1], values[2], values[3]}},
+                    {QStringLiteral("pixelSizeUm"), pixelSizeUm},
+                    {QStringLiteral("shiftXPx"), QJsonArray{shiftX.x, shiftX.y}},
+                    {QStringLiteral("shiftYPx"), QJsonArray{shiftY.x, shiftY.y}},
+                    {QStringLiteral("returnErrorPx"), returnErrorPx}};
+        }
+
+        // Moves the stage so that pixel (x, y) of the camera frame comes to the centre
+        QJsonObject center(Context& context, const QJsonObject& parameters)
+        {
+            const QString camera = parameters.value(QStringLiteral("cameraId")).toString();
+            const QString stage = parameters.value(QStringLiteral("xyStageId")).toString();
+            const std::optional<std::array<double, 4>> affine = context.onCore([camera](ScopeOneCore* core)
+            {
+                return core->cameraStageAffine(camera);
+            });
+            if (!affine)
+            {
+                throw SkillStop{false, QStringLiteral("Calibrate the stage first")};
+            }
+            context.useCamera(camera);
+            const ImageFrame frame = context.frameAfterSettle(camera, 0);
+            const double px = parameters.value(QStringLiteral("x")).toDouble() - (frame.width - 1) / 2.0;
+            const double py = parameters.value(QStringLiteral("y")).toDouble() - (frame.height - 1) / 2.0;
+            const double dxUm = (*affine)[0] * px + (*affine)[1] * py;
+            const double dyUm = (*affine)[2] * px + (*affine)[3] * py;
+            context.moveXYRelative(stage, dxUm, dyUm);
+            return {{QStringLiteral("dxUm"), dxUm}, {QStringLiteral("dyUm"), dyUm}};
+        }
+
+        struct SkillParameter
+        {
+            QString name;
+            QString type;
+            bool required{false};
+            bool positive{false};
+            QString description;
+        };
+
+        struct SkillDefinition
+        {
+            QString name;
+            QString description;
+            QList<SkillParameter> parameters;
+            QJsonObject (*run)(Context&, const QJsonObject&);
+        };
+
+        const QList<SkillDefinition>& definitions()
+        {
+            static const QList<SkillDefinition> list{
+                {QStringLiteral("autofocus"),
+                 QStringLiteral("Sweeps the focus over a range, coarse then fine, and moves to the z of the "
+                                "highest normalized variance. Returns to the start z on failure."),
+                 {{QStringLiteral("cameraId"), QStringLiteral("string"), true, false, QStringLiteral("Camera to focus with")},
+                  {QStringLiteral("zStageId"), QStringLiteral("string"), false, false,
+                   QStringLiteral("Focus stage, the current focus device by default")},
+                  {QStringLiteral("rangeUm"), QStringLiteral("number"), true, true,
+                   QStringLiteral("Width of the coarse sweep around the current z, in um")},
+                  {QStringLiteral("stepUm"), QStringLiteral("number"), true, true,
+                   QStringLiteral("Coarse step in um. The fine sweep uses a fifth of it")},
+                  {QStringLiteral("settleMs"), QStringLiteral("integer"), false, false,
+                   QStringLiteral("Wait after each move before a frame is taken, 150 by default")}},
+                 autofocus},
+                {QStringLiteral("calibrate_stage"),
+                 QStringLiteral("Moves the XY stage by one step in x and in y, measures the image shift and "
+                                "stores the camera to stage transform and the pixel size of the camera"),
+                 {{QStringLiteral("cameraId"), QStringLiteral("string"), true, false, QStringLiteral("Camera to calibrate")},
+                  {QStringLiteral("xyStageId"), QStringLiteral("string"), true, false, QStringLiteral("XY stage")},
+                  {QStringLiteral("stepUm"), QStringLiteral("number"), true, true,
+                   QStringLiteral("Stage step in um. The image shift must stay below half the frame")},
+                  {QStringLiteral("settleMs"), QStringLiteral("integer"), false, false,
+                   QStringLiteral("Wait after each move before a frame is taken, 150 by default")}},
+                 calibrateStage},
+                {QStringLiteral("center"),
+                 QStringLiteral("Moves the XY stage so that a pixel of the camera frame comes to the centre. "
+                                "Needs calibrate_stage first."),
+                 {{QStringLiteral("cameraId"), QStringLiteral("string"), true, false, QStringLiteral("Camera of the pixel")},
+                  {QStringLiteral("xyStageId"), QStringLiteral("string"), true, false, QStringLiteral("XY stage")},
+                  {QStringLiteral("x"), QStringLiteral("number"), true, false, QStringLiteral("Pixel column")},
+                  {QStringLiteral("y"), QStringLiteral("number"), true, false, QStringLiteral("Pixel row")}},
+                 center},
+            };
+            return list;
+        }
+
+        QString checkParameters(const SkillDefinition& skill, const QJsonObject& parameters)
+        {
+            for (const SkillParameter& parameter : skill.parameters)
+            {
+                const QJsonValue value = parameters.value(parameter.name);
+                if (value.isUndefined())
+                {
+                    if (parameter.required)
+                    {
+                        return QStringLiteral("Missing parameter %1").arg(parameter.name);
+                    }
+                    continue;
+                }
+                const double number = value.toDouble();
+                const bool valid = parameter.type == QStringLiteral("string")
+                    ? !value.toString().trimmed().isEmpty()
+                    : value.isDouble() && std::isfinite(number)
+                        // The integers are waits, and a negative wait would never end
+                        && (parameter.type != QStringLiteral("integer") || (number == std::floor(number) && number >= 0.0))
+                        && (!parameter.positive || number > 0.0);
+                if (!valid)
+                {
+                    return QStringLiteral("Invalid parameter %1").arg(parameter.name);
+                }
+            }
+            return {};
+        }
+    }
+
+    SkillManager::SkillManager(ScopeOneCore* core, QObject* parent)
+        : QObject(parent),
+          m_core(core),
+          m_shared(std::make_shared<Shared>())
+    {
+        const std::shared_ptr<Shared> shared = m_shared;
+        connect(core, &ScopeOneCore::newRawFrameReady, this, [shared](const ImageFrame& frame)
+        {
+            const std::lock_guard lock(shared->mutex);
+            if (frame.cameraId != shared->frameCameraId)
+            {
+                return;
+            }
+            if (++shared->framesSeen >= 2)
+            {
+                shared->frame = frame;
+                shared->frameCameraId.clear();
+                shared->wake.notify_all();
+            }
+        }, Qt::DirectConnection);
+        // A move can finish before the skill thread knows its id, so every finished id is kept
+        connect(core, &ScopeOneCore::stageMoveFinished, this,
+                [shared](quint64 commandId, const QString&, bool success, const QString& errorMessage)
+        {
+            const std::lock_guard lock(shared->mutex);
+            if (!shared->running)
+            {
+                return;
+            }
+            shared->finishedMoves.insert(commandId);
+            if (!success)
+            {
+                shared->failedMoves.insert(commandId, errorMessage);
+            }
+            shared->wake.notify_all();
+        }, Qt::DirectConnection);
+    }
+
+    QJsonArray SkillManager::skills()
+    {
+        QJsonArray skills;
+        for (const SkillDefinition& skill : definitions())
+        {
+            QJsonArray parameters;
+            for (const SkillParameter& parameter : skill.parameters)
+            {
+                parameters.append(QJsonObject{{QStringLiteral("name"), parameter.name},
+                                              {QStringLiteral("type"), parameter.type},
+                                              {QStringLiteral("required"), parameter.required},
+                                              {QStringLiteral("description"), parameter.description}});
+            }
+            skills.append(QJsonObject{{QStringLiteral("name"), skill.name},
+                                      {QStringLiteral("description"), skill.description},
+                                      {QStringLiteral("parameters"), parameters}});
+        }
+        return skills;
+    }
+
+    bool SkillManager::start(const QString& name, const QJsonObject& requestParameters, QString* errorMessage)
+    {
+        const QList<SkillDefinition>& skills = definitions();
+        const auto skill = std::find_if(skills.begin(), skills.end(),
+                                        [&name](const SkillDefinition& definition) { return definition.name == name; });
+        if (skill == skills.end())
+        {
+            if (errorMessage) *errorMessage = QStringLiteral("Unknown skill %1").arg(name);
+            return false;
+        }
+        // Core trims camera and device ids, so an untrimmed id would never match a frame
+        QJsonObject parameters = requestParameters;
+        for (const SkillParameter& parameter : skill->parameters)
+        {
+            if (parameter.type == QStringLiteral("string") && parameters.contains(parameter.name))
+            {
+                parameters.insert(parameter.name, parameters.value(parameter.name).toString().trimmed());
+            }
+        }
+        const QString error = checkParameters(*skill, parameters);
+        if (!error.isEmpty())
+        {
+            if (errorMessage) *errorMessage = error;
+            return false;
+        }
+
+        m_cameraId = parameters.value(QStringLiteral("cameraId")).toString();
+        m_startedPreview = !m_core->runningPreviewCameraIds().contains(m_cameraId);
+        if (m_startedPreview && !m_core->startPreview(m_cameraId))
+        {
+            m_startedPreview = false;
+            if (errorMessage) *errorMessage = QStringLiteral("Failed to start camera preview");
+            return false;
+        }
+
+        {
+            const std::lock_guard lock(m_shared->mutex);
+            m_shared->running = true;
+            m_shared->canceled = false;
+            m_shared->frameCameraId.clear();
+            m_shared->finishedMoves.clear();
+            m_shared->failedMoves.clear();
+        }
+        m_status = ScopeOneCore::SkillStatus{};
+        m_status.state = ScopeOneCore::SkillState::Running;
+        m_status.skill = name;
+        m_status.message = QStringLiteral("Running %1").arg(name);
+        m_thread = std::thread([this, shared = m_shared, run = skill->run, name, parameters]()
+        {
+            Context context(m_core, shared);
+            ScopeOneCore::SkillStatus status;
+            status.skill = name;
+            try
+            {
+                status.result = run(context, parameters);
+                status.state = ScopeOneCore::SkillState::Completed;
+                status.message = QStringLiteral("%1 complete").arg(name);
+            }
+            catch (const SkillStop& stop)
+            {
+                status.state = stop.canceled ? ScopeOneCore::SkillState::Canceled
+                                             : ScopeOneCore::SkillState::Failed;
+                status.message = stop.message;
+            }
+            // An OpenCV error leaving the thread would end the process, for example frames that
+            // changed size between two steps
+            catch (const cv::Exception& error)
+            {
+                status.state = ScopeOneCore::SkillState::Failed;
+                status.message = QString::fromStdString(error.what());
+            }
+            {
+                const std::lock_guard lock(shared->mutex);
+                shared->running = false;
+                shared->frameCameraId.clear();
+            }
+            QMetaObject::invokeMethod(this, [this, status, abortActions = context.abortActions()]()
+            {
+                m_thread.join();
+                {
+                    const ScopeOneCore::ActionScope scope;
+                    if (status.state != ScopeOneCore::SkillState::Completed)
+                    {
+                        for (const auto& action : abortActions)
+                        {
+                            action(m_core);
+                        }
+                    }
+                    if (m_startedPreview)
+                    {
+                        m_core->stopPreview(m_cameraId);
+                    }
+                }
+                m_startedPreview = false;
+                m_status = status;
+                emit finished(m_status);
+            }, Qt::QueuedConnection);
+        });
+        return true;
+    }
+
+    void SkillManager::cancel()
+    {
+        const std::lock_guard lock(m_shared->mutex);
+        m_shared->canceled = true;
+        m_shared->wake.notify_all();
+    }
+
+    void SkillManager::shutdown()
+    {
+        cancel();
+        if (m_thread.joinable())
+        {
+            m_thread.join();
+        }
+    }
+}

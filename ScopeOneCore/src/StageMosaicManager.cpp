@@ -55,7 +55,7 @@ namespace scopeone::core::internal
             if (errorMessage) *errorMessage = QStringLiteral("A stage mosaic is already running");
             return false;
         }
-        if (m_core->isRecording() || !m_core->activeExperimentId().isEmpty())
+        if (m_core->isRecording() || !m_core->activeExperimentId().isEmpty() || m_core->isSkillRunning())
         {
             if (errorMessage) *errorMessage = QStringLiteral("Another acquisition is already running");
             return false;

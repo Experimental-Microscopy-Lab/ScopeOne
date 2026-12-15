@@ -910,6 +910,35 @@ namespace
                 {},
                 ToolAccess::Destructive),
             makeTool(
+                QStringLiteral("skills"),
+                QStringLiteral("List the skills Core can run, each with its parameters")),
+            makeTool(
+                QStringLiteral("run_skill"),
+                QStringLiteral(
+                    "Start a skill and return its status. autofocus sweeps the focus coarse then fine and "
+                    "moves to the sharpest z. calibrate_stage moves the XY stage one step in x and y and "
+                    "stores the camera to stage transform and the pixel size from the image shift. center "
+                    "moves the XY stage so that a pixel of the frame comes to the image centre, after "
+                    "calibrate_stage. The parameters of each skill come from skills. Wait for skill_state "
+                    "to see the result"),
+                inputProperties({
+                    {QStringLiteral("skill"),
+                     inputProperty(QStringLiteral("string"), QStringLiteral("Skill name from skills"))},
+                    {QStringLiteral("parameters"),
+                     inputProperty(QStringLiteral("object"), QStringLiteral("Skill parameters as listed by skills"))}
+                }),
+                {QStringLiteral("skill"), QStringLiteral("parameters")},
+                ToolAccess::Confirmed),
+            makeTool(
+                QStringLiteral("skill_status"),
+                QStringLiteral("Read current or last skill status and result")),
+            makeTool(
+                QStringLiteral("cancel_skill"),
+                QStringLiteral("Cancel the running skill"),
+                {},
+                {},
+                ToolAccess::Destructive),
+            makeTool(
                 QStringLiteral("processing_modules"),
                 QStringLiteral("Read processing bit depth, real-time state, and pipeline modules")),
             makeTool(

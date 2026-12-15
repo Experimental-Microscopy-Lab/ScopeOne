@@ -160,8 +160,8 @@ jobs:
           import tifffile
 
           REPOSITORY = Path(os.environ["GITHUB_WORKSPACE"])
-          MICROSCOPE_CAMERA = "Example Microscope.1"
-          MICROSCOPE_FOCUS = "Example Microscope.2"
+          MICROSCOPE_CAMERA = "Example Microscope.camera"
+          MICROSCOPE_FOCUS = "Example Microscope.focus"
           CAMERAS = ["Camera", MICROSCOPE_CAMERA]
 
 

@@ -13,6 +13,7 @@
 #include "internal/ScopeOneProvider.h"
 #include "internal/CameraFrameDelivery.h"
 #include "internal/RecordingManager.h"
+#include "internal/SkillManager.h"
 #include "internal/StageMosaicManager.h"
 #include "internal/DaqDeviceManager.h"
 #include "internal/SignalSourceManager.h"
@@ -758,6 +759,7 @@ namespace scopeone::core
     using scopeone::core::internal::HardwareRuntime;
     using scopeone::core::internal::ProcessingPipelineDefinition;
     using scopeone::core::internal::RecordingManager;
+    using scopeone::core::internal::SkillManager;
     using scopeone::core::internal::StageMosaicManager;
 
     void ScopeOneCore::FrameGraph::clear()
@@ -1283,6 +1285,7 @@ namespace scopeone::core
         // Owned by the registry
         internal::PythonProcessingProvider* pythonProvider{nullptr};
         StageMosaicManager* stageMosaicManager{nullptr};
+        SkillManager* skillManager{nullptr};
         internal::DaqDeviceManager* daqDeviceManager{nullptr};
         internal::SignalSourceManager* signalSourceManager{nullptr};
         struct ScanImageSessionState
@@ -1301,6 +1304,7 @@ namespace scopeone::core
         RecordingProgress recordingProgress;
         RecordingWriterStatus recordingWriterStatus;
         QHash<QString, double> cameraPixelSizesUm;
+        QHash<QString, std::array<double, 4>> cameraStageAffines;
         QMutex processedDeliveryMutex;
         QHash<QString, PendingProcessedFrame> pendingProcessedFrames;
         bool processedFlushQueued{false};
@@ -1492,6 +1496,8 @@ namespace scopeone::core
             "scopeone::core::ScopeOneCore::HistogramStats");
         qRegisterMetaType<scopeone::core::ScopeOneCore::LoadConfigResult>(
             "scopeone::core::ScopeOneCore::LoadConfigResult");
+        qRegisterMetaType<scopeone::core::ScopeOneCore::SkillStatus>(
+            "scopeone::core::ScopeOneCore::SkillStatus");
         qRegisterMetaType<scopeone::core::ImageFrame>("scopeone::core::ImageFrame");
         qRegisterMetaType<scopeone::core::SignalSourceState>(
             "scopeone::core::SignalSourceState");
@@ -1566,6 +1572,7 @@ namespace scopeone::core
                 this, &ScopeOneCore::daqDevicesChanged);
         m_managers->processingManager = new ProcessingManager(this);
         m_managers->stageMosaicManager = new StageMosaicManager(this, this);
+        m_managers->skillManager = new SkillManager(this, this);
         m_managers->recordingWriterStatus.reset(
             m_managers->recordingManager->recordedMaxBytes());
         m_managers->recordingManager->setHardwareRuntime(m_managers->hardwareRuntime);
@@ -1745,6 +1752,8 @@ namespace scopeone::core
                 this, &ScopeOneCore::stageMosaicFrameUpdated);
         connect(m_managers->stageMosaicManager, &StageMosaicManager::finished,
                 this, &ScopeOneCore::stageMosaicFinished);
+        connect(m_managers->skillManager, &SkillManager::finished,
+                this, &ScopeOneCore::skillFinished);
 
         connect(m_managers->processingManager, &ProcessingManager::imageProcessed,
                 this, &ScopeOneCore::handleProcessedFrame,
@@ -1788,6 +1797,8 @@ namespace scopeone::core
     // Release loaded devices before the facade is destroyed
     ScopeOneCore::~ScopeOneCore()
     {
+        // The skill thread posts its Core calls to this object, so it ends before anything goes away
+        m_managers->skillManager->shutdown();
         m_hardwareThreadPool->waitForDone();
         m_sessionFrameThreadPool->waitForDone();
         for (const auto& token : std::as_const(m_processingRequestCancelTokens))
@@ -1901,6 +1912,36 @@ namespace scopeone::core
         {
             m_managers->cameraPixelSizesUm.insert(camera, pixelSizeUm);
         }
+        return action.done(true);
+    }
+
+    std::optional<std::array<double, 4>> ScopeOneCore::cameraStageAffine(const QString& cameraId) const
+    {
+        const auto it = m_managers->cameraStageAffines.constFind(cameraId.trimmed());
+        if (it == m_managers->cameraStageAffines.constEnd())
+        {
+            return std::nullopt;
+        }
+        return it.value();
+    }
+
+    // Assign a session camera to stage transform to one camera
+    bool ScopeOneCore::setCameraStageAffine(const QString& cameraId, const std::array<double, 4>& affine)
+    {
+        const QString camera = cameraId.trimmed();
+        ActionRecord action(this, QStringLiteral("set_camera_stage_affine"),
+                            {{QStringLiteral("camera"), camera},
+                             {QStringLiteral("affine"), QJsonArray{affine[0], affine[1], affine[2], affine[3]}}});
+        if (camera.isEmpty()
+            || !std::all_of(affine.begin(), affine.end(), [](double value) { return std::isfinite(value); }))
+        {
+            return false;
+        }
+        if (cameraStageAffine(camera) == affine)
+        {
+            action.skip();
+        }
+        m_managers->cameraStageAffines.insert(camera, affine);
         return action.done(true);
     }
 
@@ -2078,6 +2119,7 @@ namespace scopeone::core
     void ScopeOneCore::clearConfigurationRuntime(bool notify, bool stopCameras)
     {
         m_managers->stageMosaicManager->cancel();
+        m_managers->skillManager->cancel();
         const bool processingWasEnabled = isRealTimeProcessingEnabled();
         m_managers->processingManager->enableRealTimeProcessing(false);
         const QStringList cameraIds = m_cameraIds;
@@ -3809,6 +3851,57 @@ namespace scopeone::core
         return m_managers->stageMosaicManager->status();
     }
 
+    QJsonArray ScopeOneCore::skills() const
+    {
+        return SkillManager::skills();
+    }
+
+    bool ScopeOneCore::startSkill(const QString& name,
+                                  const QJsonObject& parameters,
+                                  QString* errorMessage)
+    {
+        ActionRecord action(this, QStringLiteral("run_skill"),
+                            {{QStringLiteral("skill"), name},
+                             {QStringLiteral("parameters"), parameters}},
+                            errorMessage);
+        if (hardwareBusy(errorMessage))
+        {
+            return false;
+        }
+        if (isSkillRunning())
+        {
+            if (errorMessage) *errorMessage = QStringLiteral("A skill is already running");
+            return false;
+        }
+        if (isRecording() || !m_managers->activeExperimentId.isEmpty() || isStageMosaicRunning())
+        {
+            if (errorMessage) *errorMessage = QStringLiteral("Another acquisition is already running");
+            return false;
+        }
+        return action.done(m_managers->skillManager->start(name, parameters, errorMessage));
+    }
+
+    void ScopeOneCore::cancelSkill()
+    {
+        ActionRecord action(this, QStringLiteral("cancel_skill"), {});
+        if (!isSkillRunning())
+        {
+            action.skip();
+        }
+        m_managers->skillManager->cancel();
+        action.done(true);
+    }
+
+    bool ScopeOneCore::isSkillRunning() const
+    {
+        return m_managers->skillManager->isRunning();
+    }
+
+    ScopeOneCore::SkillStatus ScopeOneCore::skillStatus() const
+    {
+        return m_managers->skillManager->status();
+    }
+
     // Check whether one layer currently needs continuously refreshed statistics
     bool ScopeOneCore::histogramUpdatesEnabled(const QString& layerKey) const
     {
@@ -4260,9 +4353,9 @@ namespace scopeone::core
         ActionRecord action(this, QStringLiteral("reload_roles"), {}, errorMessage);
         // An experiment and a mosaic read the shutter role on their own thread, and changing it
         // under them raced on the role strings and swapped the shutter they held open
-        if (isRecording() || isStageMosaicRunning())
+        if (isRecording() || isStageMosaicRunning() || isSkillRunning())
         {
-            if (errorMessage) *errorMessage = QStringLiteral("Roles cannot change while recording or a mosaic runs");
+            if (errorMessage) *errorMessage = QStringLiteral("Roles cannot change while recording, a mosaic or a skill runs");
             return false;
         }
         return action.done(canEditConfiguration(errorMessage)
@@ -5932,7 +6025,8 @@ namespace scopeone::core
             // A record trigger fired on every frame of the recording it started, each time failing
             // as another acquisition was running, so it waits until the acquisition ends
             if (trigger.action == Trigger::Action::Record
-                && (isRecording() || !m_managers->activeExperimentId.isEmpty() || isStageMosaicRunning()))
+                && (isRecording() || !m_managers->activeExperimentId.isEmpty() || isStageMosaicRunning()
+                    || isSkillRunning()))
             {
                 continue;
             }
@@ -6335,7 +6429,8 @@ namespace scopeone::core
         const QString experimentId = document.plan.experimentId.trimmed();
         if (isRecording()
             || !m_managers->activeExperimentId.isEmpty()
-            || isStageMosaicRunning())
+            || isStageMosaicRunning()
+            || isSkillRunning())
         {
             if (errorMessage) *errorMessage = QStringLiteral("Another acquisition is already running");
             return false;

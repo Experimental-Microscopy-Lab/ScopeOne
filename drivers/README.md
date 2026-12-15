@@ -12,7 +12,7 @@ ScopeOne runs each device in its own isolated `ScopeOne_DriverHost` process so a
 
 | Driver | Folder | Purpose & Reference Template |
 | --- | --- | --- |
-| **Example Camera** | [`ExampleCamera/`](ExampleCamera/) | Simulated camera rendering test patterns (template for `Camera` drivers). Also provides `Example Microscope`, a `Hub` combining a camera, a Z focus drive for 3D Beads, and a light device (`State` + `Power`). |
+| **Example Camera** | [`ExampleCamera/`](ExampleCamera/) | Simulated camera rendering test patterns (template for `Camera` drivers). Also provides `Example Microscope`, a `Hub` combining a camera, a Z focus drive and an XY stage for the 3D Beads and USAF Target scenes, and a light device (`State` + `Power`). |
 | **Example PMT** | [`ExamplePmt/`](ExamplePmt/) | Simulated PMT (template for `SignalSource` drivers). |
 | **NI-DAQmx** | [`NIDaqmx/`](NIDaqmx/) | National Instruments DAQ devices via the NI-DAQmx runtime. Exposes timed DAQ tasks (`Daq`) and analog inputs as `SignalSource` channels sharing one sample clock. |
 | **Serial Devices** | [`Serial/`](Serial/) | Generic driver that runs ASCII serial instruments described by JSON files in [`Serial/profiles/`](Serial/profiles/) (e.g., Cobolt 05-01 lasers). |
@@ -130,7 +130,7 @@ ScopeOneLightSource,<name>,<label>,Reading,<property>
 ScopeOneLimit,<label>,<property>,<min>,<max>
 ```
 
-- `<label>` is the unique device ID in ScopeOne (multi-device drivers register `<label>.1`, `<label>.2`, etc.).
+- `<label>` is the unique device ID in ScopeOne (a driver with several devices registers `<label>.<id>` for each, with the id the driver gives the device, so the id of a device must not change between driver versions).
 - `<driver id>` matches `id` in `driver.json` (or the stem of a Serial JSON file), and `<device name>` is one of `deviceNames()`.
 - `ScopeOneProperty` lines supply pre-init properties to `createDevice()` and apply post-init properties after startup.
 - `ScopeOneConfigGroup` adds a preset entry and merges with Micro-Manager presets of the same group and name.

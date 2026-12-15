@@ -99,7 +99,8 @@ namespace example_camera
                 QStringLiteral("Fluorescent Beads"),
                 QStringLiteral("iSCAT Landing"),
                 QStringLiteral("Brownian Particles"),
-                QStringLiteral("3D Beads")};
+                QStringLiteral("3D Beads"),
+                QStringLiteral("USAF Target")};
     }
 
     QString testPatternName(TestPattern pattern)
@@ -127,11 +128,14 @@ namespace example_camera
         layOutLanding();
         layOutBrownian();
         layOutBeads3D();
+        layOutUsafTarget();
     }
 
     void TestPatterns::render(TestPattern pattern,
                               quint64 frameIndex,
                               double focusUm,
+                              double stageXUm,
+                              double stageYUm,
                               int roiX,
                               int roiY,
                               int roiWidth,
@@ -151,7 +155,12 @@ namespace example_camera
         }
         if (pattern == TestPattern::Beads3D)
         {
-            renderBeads3D(focusUm, roiX, roiY, roiWidth, roiHeight, intensities);
+            renderBeads3D(focusUm, stageXUm, stageYUm, roiX, roiY, roiWidth, roiHeight, intensities);
+            return;
+        }
+        if (pattern == TestPattern::UsafTarget)
+        {
+            renderUsafTarget(focusUm, stageXUm, stageYUm, roiX, roiY, roiWidth, roiHeight, intensities);
             return;
         }
         const double angle = kTwoPi * static_cast<double>(frameIndex % 200) / 200.0;
@@ -213,6 +222,7 @@ namespace example_camera
                 case TestPattern::IscatLanding:
                 case TestPattern::BrownianParticles:
                 case TestPattern::Beads3D:
+                case TestPattern::UsafTarget:
                     break;
                 }
                 intensities[static_cast<std::size_t>(y) * roiWidth + x] = intensity;
@@ -542,12 +552,33 @@ namespace example_camera
 
     namespace
     {
+        // The beads in one field of view of the sensor
         constexpr int kBeads3D = 500;
+        // The beads fill this many fields of view in each direction, centred on the view at the zero of
+        // the stage, so a moved stage still looks at beads
+        constexpr int kBeads3DFields = 3;
         // The beads fill a layer this deep around the zero of the focus, in micrometers
         constexpr double kBeads3DDepthUm = 40.0;
         // The distance from focus at which the spot of a bead has widened by the square root of 2, the
         // Rayleigh range of a Gaussian beam, in micrometers
         constexpr double kRayleighRangeUm = 1.5;
+        // The wavelength of the light, in micrometers
+        constexpr double kWavelengthUm = 0.5;
+
+        // The FWHM of a spot in focus in pixels. The camera samples the spot as a camera matched to its
+        // objective does, at about the Nyquist rate, at every size of the sensor. A spot that grew with the
+        // sensor was 8 pixels wide at 512 pixels, so even the image in focus looked soft.
+        constexpr double kFocusFwhmPixels = 2.5;
+        constexpr double kFocusSigma = kFocusFwhmPixels / 2.354820045;
+
+        // The pixel size that matches kRayleighRangeUm: a Gaussian beam with z_R = pi w0^2 / lambda has the
+        // waist w0 = sqrt(z_R lambda / pi) = 0.489 um at lambda = 0.5 um, and the FWHM of its intensity is
+        // w0 sqrt(2 ln 2) = 0.575 um. That is kFocusFwhmPixels, so a pixel is 0.230 um.
+        double pixelSizeUm()
+        {
+            const double waistUm = std::sqrt(kRayleighRangeUm * kWavelengthUm / kPi);
+            return waistUm * std::sqrt(2.0 * std::log(2.0)) / kFocusFwhmPixels;
+        }
     }
 
     // Lays out fluorescent beads at random places in a layer of kBeads3DDepthUm, for Z series that
@@ -556,50 +587,145 @@ namespace example_camera
     {
         std::mt19937 layout(20261130u);
         std::uniform_real_distribution<double> unit(0.0, 1.0);
-        m_beads3D.reserve(kBeads3D);
-        for (int bead = 0; bead < kBeads3D; ++bead)
+        const int beads = kBeads3D * kBeads3DFields * kBeads3DFields;
+        const double offset = (kBeads3DFields - 1) / 2.0;
+        m_beads3D.reserve(beads);
+        for (int bead = 0; bead < beads; ++bead)
         {
-            m_beads3D.push_back({m_sensorWidth * unit(layout),
-                                 m_sensorHeight * unit(layout),
+            m_beads3D.push_back({m_sensorWidth * (kBeads3DFields * unit(layout) - offset),
+                                 m_sensorHeight * (kBeads3DFields * unit(layout) - offset),
                                  kBeads3DDepthUm * (unit(layout) - 0.5),
                                  0.5 + 0.5 * unit(layout)});
         }
     }
 
-    // The beads seen at a focus position. A bead in focus is a spot of about 4 pixels FWHM at 256 pixels; out
-    // of focus its spot widens as a Gaussian beam does, and its light spreads over the wider spot, so the light
-    // of a bead stays the same at every focus.
-    void TestPatterns::renderBeads3D(double focusUm, int roiX, int roiY, int roiWidth, int roiHeight,
-                                     std::vector<double>& intensities) const
+    // The beads seen at a focus and a stage position. A bead in focus is a spot of kFocusFwhmPixels FWHM; out
+    // of focus its spot widens as a Gaussian beam does, and its light spreads over the wider spot, so
+    // the light of a bead stays the same at every focus. Moving the stage by +x um moves the sample, so the image
+    // moves by -x / pixelSizeUm pixels on the sensor.
+    void TestPatterns::renderBeads3D(double focusUm, double stageXUm, double stageYUm, int roiX, int roiY,
+                                     int roiWidth, int roiHeight, std::vector<double>& intensities) const
     {
         std::fill(intensities.begin(), intensities.end(), 4.0);
-        const double resolutionScale = std::min(m_sensorWidth, m_sensorHeight) / 256.0;
-        const double focusSigma = 4.0 * resolutionScale / 2.354820045;
+        const double sigmaInFocus = kFocusSigma;
+        const double pixelUm = pixelSizeUm();
+        const double shiftX = -stageXUm / pixelUm;
+        const double shiftY = -stageYUm / pixelUm;
         for (const Bead3D& bead : m_beads3D)
         {
             const double defocus = (bead.z - focusUm) / kRayleighRangeUm;
-            const double sigma = focusSigma * std::sqrt(1.0 + defocus * defocus);
-            const double peak = 240.0 * bead.brightness * (focusSigma * focusSigma) / (sigma * sigma);
+            const double sigma = sigmaInFocus * std::sqrt(1.0 + defocus * defocus);
+            const double peak = 240.0 * bead.brightness * (sigmaInFocus * sigmaInFocus) / (sigma * sigma);
             // A spot that no longer rises above a tenth of a count is left out
             if (peak < 0.1)
             {
                 continue;
             }
+            const double beadX = bead.x + shiftX;
+            const double beadY = bead.y + shiftY;
             const int radius = static_cast<int>(std::ceil(3.0 * sigma));
-            const int minX = std::max(roiX, static_cast<int>(bead.x) - radius);
-            const int maxX = std::min(roiX + roiWidth - 1, static_cast<int>(bead.x) + radius);
-            const int minY = std::max(roiY, static_cast<int>(bead.y) - radius);
-            const int maxY = std::min(roiY + roiHeight - 1, static_cast<int>(bead.y) + radius);
+            // The beads beside the view are skipped here. floor, not a cast, since a moved stage puts beads at
+            // negative pixels, which a cast rounds towards zero.
+            const int minX = std::max(roiX, static_cast<int>(std::floor(beadX)) - radius);
+            const int maxX = std::min(roiX + roiWidth - 1, static_cast<int>(std::floor(beadX)) + radius);
+            const int minY = std::max(roiY, static_cast<int>(std::floor(beadY)) - radius);
+            const int maxY = std::min(roiY + roiHeight - 1, static_cast<int>(std::floor(beadY)) + radius);
             for (int y = minY; y <= maxY; ++y)
             {
                 for (int x = minX; x <= maxX; ++x)
                 {
-                    const double dx = x + 0.5 - bead.x;
-                    const double dy = y + 0.5 - bead.y;
+                    const double dx = x + 0.5 - beadX;
+                    const double dy = y + 0.5 - beadY;
                     intensities[static_cast<std::size_t>(y - roiY) * roiWidth + x - roiX]
                         += peak * std::exp(-(dx * dx + dy * dy) / (2.0 * sigma * sigma));
                 }
             }
+        }
+    }
+
+    // Lays out groups 7 to 10 of a USAF 1951 resolution target. Element E of group G has 2^(G + (E - 1) / 6)
+    // line pairs per millimeter, and each element is three bars of 5 line widths by one, spaced by one line
+    // width, once horizontal and once vertical beside it. The elements of a group stand in a column, 2 line
+    // widths apart, and the columns stand side by side with their tops level. Groups 8 to 10 and part of group
+    // 7 fill the view at the zero of the stage, and the limit of resolution, a spot of 0.575 um FWHM, falls in
+    // group 10.
+    void TestPatterns::layOutUsafTarget()
+    {
+        constexpr double kTopUm = -50.0;
+        const double groupLeftUm[] = {-54.0, -2.0, 25.0, 41.0};
+        for (int group = 7; group <= 10; ++group)
+        {
+            double top = kTopUm;
+            const double left = groupLeftUm[group - 7];
+            for (int element = 1; element <= 6; ++element)
+            {
+                const double width = 1000.0 / (2.0 * std::pow(2.0, group + (element - 1) / 6.0));
+                for (int bar = 0; bar < 3; ++bar)
+                {
+                    const double offset = 2.0 * bar * width;
+                    m_usafBars.push_back({left, top + offset, left + 5.0 * width, top + offset + width});
+                    m_usafBars.push_back({left + 7.0 * width + offset, top,
+                                          left + 8.0 * width + offset, top + 5.0 * width});
+                }
+                top += 7.0 * width;
+            }
+        }
+    }
+
+    // The target in transmitted light at a focus and a stage position: opaque chrome bars on clear glass in the
+    // plane of the zero of the focus. Its image is the bars blurred by the spot of the beads at the same defocus,
+    // a Gaussian, so each bar takes from each pixel the light the Gaussian puts behind the bar, which is a product
+    // of error functions in x and y. The bars do not overlap, so what they take adds up.
+    void TestPatterns::renderUsafTarget(double focusUm, double stageXUm, double stageYUm, int roiX, int roiY,
+                                        int roiWidth, int roiHeight, std::vector<double>& intensities) const
+    {
+        constexpr double kBackground = 180.0;
+        std::fill(intensities.begin(), intensities.end(), 0.0);
+        const double defocus = focusUm / kRayleighRangeUm;
+        const double sigma = kFocusSigma * std::sqrt(1.0 + defocus * defocus);
+        const double pixelUm = pixelSizeUm();
+        const double centreX = m_sensorWidth / 2.0 - stageXUm / pixelUm;
+        const double centreY = m_sensorHeight / 2.0 - stageYUm / pixelUm;
+        const double scale = 1.0 / (std::sqrt(2.0) * sigma);
+        const int reach = static_cast<int>(std::ceil(4.0 * sigma));
+        std::vector<double> columns;
+        std::vector<double> rows;
+        for (const Bar& bar : m_usafBars)
+        {
+            const double left = centreX + bar.left / pixelUm;
+            const double right = centreX + bar.right / pixelUm;
+            const double top = centreY + bar.top / pixelUm;
+            const double bottom = centreY + bar.bottom / pixelUm;
+            const int minX = std::max(roiX, static_cast<int>(std::floor(left)) - reach);
+            const int maxX = std::min(roiX + roiWidth - 1, static_cast<int>(std::floor(right)) + reach);
+            const int minY = std::max(roiY, static_cast<int>(std::floor(top)) - reach);
+            const int maxY = std::min(roiY + roiHeight - 1, static_cast<int>(std::floor(bottom)) + reach);
+            if (minX > maxX || minY > maxY)
+            {
+                continue;
+            }
+            columns.resize(static_cast<std::size_t>(maxX - minX + 1));
+            for (int x = minX; x <= maxX; ++x)
+            {
+                columns[x - minX] = 0.5 * (std::erf((x + 0.5 - left) * scale) - std::erf((x + 0.5 - right) * scale));
+            }
+            rows.resize(static_cast<std::size_t>(maxY - minY + 1));
+            for (int y = minY; y <= maxY; ++y)
+            {
+                rows[y - minY] = 0.5 * (std::erf((y + 0.5 - top) * scale) - std::erf((y + 0.5 - bottom) * scale));
+            }
+            for (int y = minY; y <= maxY; ++y)
+            {
+                double* line = intensities.data() + static_cast<std::size_t>(y - roiY) * roiWidth;
+                for (int x = minX; x <= maxX; ++x)
+                {
+                    line[x - roiX] += rows[y - minY] * columns[x - minX];
+                }
+            }
+        }
+        for (double& intensity : intensities)
+        {
+            intensity = kBackground * (1.0 - intensity);
         }
     }
 }

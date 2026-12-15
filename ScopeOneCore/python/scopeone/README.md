@@ -222,7 +222,7 @@ scope.subscribe(["experiment_state", "measurement"])
 event = scope.wait_event(["experiment_state"], timeout=60)
 ```
 
-Event names: `config_loaded`, `config_unloaded`, `preview_state`, `stage_moved`, `experiment_state`, `recording_saved`, `measurement`, `trigger_fired`, `log` (only delivered when explicitly named), plus hook events `before_event` / `after_event`.
+Event names: `config_loaded`, `config_unloaded`, `preview_state`, `stage_moved`, `experiment_state`, `recording_saved`, `skill_state`, `measurement`, `trigger_fired`, `log` (only delivered when explicitly named), plus hook events `before_event` / `after_event`.
 
 ### Triggers
 
@@ -334,7 +334,7 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 - `ScopeOne.read_exposure(camera="All")`
 - `ScopeOne.set_exposure(exposure_ms, camera="All")`
 - `ScopeOne.camera_pixel_size(camera)`
-- `ScopeOne.set_camera_pixel_size(camera, pixel_size_um)`
+- `ScopeOne.set_camera_pixel_size(camera, pixel_size_um, affine=None)` / `ScopeOne.camera_stage_affine(camera)`
 - `ScopeOne.get_roi(camera)`
 - `ScopeOne.set_roi(camera, x, y, width, height)`
 - `ScopeOne.set_half_roi(camera)`
@@ -346,6 +346,7 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 - `ScopeOne.move_xy_to(x, y, device=None)` / `ScopeOne.move_z_to(z, device=None)`
 - `ScopeOne.start_stage_mosaic(camera_id, xy_stage_id, rows=1, columns=1, step_x_um=0.0, step_y_um=0.0, settle_ms=150, return_to_start=True, gallery_save_dir=None)`
 - `ScopeOne.stage_mosaic_status()` / `ScopeOne.cancel_stage_mosaic()`
+- `ScopeOne.skills()` / `ScopeOne.run_skill(skill, parameters=None)` / `ScopeOne.skill_status()` / `ScopeOne.cancel_skill()`: autofocus, calibrate_stage and center run inside Core; `skill_state` reports the result
 - `ScopeOne.config_groups()` / `ScopeOne.configs(group)` / `ScopeOne.current_config(group)` / `ScopeOne.set_config(group, config)`
 - `ScopeOne.config_preset(group, preset)` / `ScopeOne.set_config_preset(group, preset, settings)`
 - `ScopeOne.remove_config_preset(group, preset)` / `ScopeOne.rename_config_preset(group, preset, new_name)`

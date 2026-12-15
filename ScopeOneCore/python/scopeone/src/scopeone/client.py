@@ -927,12 +927,23 @@ class ScopeOne:
         response = self._request({"type": "camera_pixel_size", "camera": camera})
         return float(response["pixelSizeUm"])
 
-    def set_camera_pixel_size(self, camera: str, pixel_size_um: float) -> float:
+    def set_camera_pixel_size(self, camera: str, pixel_size_um: float,
+                              affine: list[float] | None = None) -> float:
         """Calibrate the pixel size of camera in µm. 0 returns to the size the hardware
-        configuration gives. Returns the size in effect."""
-        response = self._request({"type": "set_camera_pixel_size", "camera": camera,
-                                  "pixelSizeUm": float(pixel_size_um)})
+        configuration gives. affine [a, b, c, d] also sets the camera to stage transform.
+        Returns the size in effect."""
+        request = {"type": "set_camera_pixel_size", "camera": camera,
+                   "pixelSizeUm": float(pixel_size_um)}
+        if affine is not None:
+            request["affine"] = [float(value) for value in affine]
+        response = self._request(request)
         return float(response["pixelSizeUm"])
+
+    def camera_stage_affine(self, camera: str) -> list[float] | None:
+        """The camera to stage transform [a, b, c, d] that maps a pixel offset from the image
+        centre to a stage move in µm, None when it is not set."""
+        response = self._request({"type": "camera_pixel_size", "camera": camera})
+        return response.get("affine")
 
     def get_roi(self, camera: str) -> tuple[int, int, int, int]:
         response = self._request(
@@ -1101,6 +1112,23 @@ class ScopeOne:
 
     def cancel_stage_mosaic(self) -> dict:
         response = self._request({"type": "cancel_stage_mosaic"})
+        return dict(response.get("status", {}))
+
+    def skills(self) -> list[dict]:
+        response = self._request({"type": "skills"})
+        return list(response.get("skills", []))
+
+    def run_skill(self, skill: str, parameters: dict | None = None) -> dict:
+        response = self._request({"type": "run_skill", "skill": skill,
+                                  "parameters": dict(parameters or {})})
+        return dict(response.get("status", {}))
+
+    def skill_status(self) -> dict:
+        response = self._request({"type": "skill_status"})
+        return dict(response.get("status", {}))
+
+    def cancel_skill(self) -> dict:
+        response = self._request({"type": "cancel_skill"})
         return dict(response.get("status", {}))
 
     def processing_state(self) -> dict:

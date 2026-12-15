@@ -31,6 +31,7 @@ namespace example_camera
     using scopeone::core::Hub;
     using scopeone::core::ImageFrame;
     using scopeone::core::ImagePixelFormat;
+    using scopeone::core::XYStage;
     using scopeone::core::ZStage;
 
     constexpr int kBitsPerSample = 12;
@@ -134,13 +135,16 @@ namespace example_camera
     class ExampleCamera
     {
     public:
-        // focusUm is the position of the focus the camera looks at and light the light on its field,
-        // or null for a camera without them
+        // focusUm, stageXUm and stageYUm are the positions of the focus and the stage the camera looks
+        // through and light the light on its field, or null for a camera without them
         ExampleCamera(QString id, std::shared_ptr<const TestPatterns> patterns, int sensorWidth, int sensorHeight,
-                      const std::atomic<double>* focusUm, const Light* light)
+                      const std::atomic<double>* focusUm, const std::atomic<double>* stageXUm,
+                      const std::atomic<double>* stageYUm, const Light* light)
             : m_id(std::move(id))
               , m_patterns(std::move(patterns))
               , m_focusUm(focusUm)
+              , m_stageXUm(stageXUm)
+              , m_stageYUm(stageYUm)
               , m_light(light)
               , m_sensorWidth(sensorWidth)
               , m_sensorHeight(sensorHeight)
@@ -347,6 +351,7 @@ namespace example_camera
             // pixel sums the light of binning x binning sensor pixels.
             const int sensorWidth = roiWidth * binning;
             m_patterns->render(pattern, frame.frameIndex, m_focusUm ? m_focusUm->load() : 0.0,
+                               m_stageXUm ? m_stageXUm->load() : 0.0, m_stageYUm ? m_stageYUm->load() : 0.0,
                                roiX * binning, roiY * binning,
                                sensorWidth, roiHeight * binning, m_intensities);
             const double scale = 16.0 * gain * exposureMs / 10.0;
@@ -383,6 +388,8 @@ namespace example_camera
         const QString m_id;
         const std::shared_ptr<const TestPatterns> m_patterns;
         const std::atomic<double>* const m_focusUm;
+        const std::atomic<double>* const m_stageXUm;
+        const std::atomic<double>* const m_stageYUm;
         const Light* const m_light;
         const int m_sensorWidth;
         const int m_sensorHeight;
@@ -406,14 +413,15 @@ namespace example_camera
 
     constexpr auto kCameraId = "camera";
     constexpr auto kFocusId = "focus";
+    constexpr auto kStageId = "stage";
     constexpr auto kLightId = "light";
 
     // One camera per device, and a second camera is a second device line of the cfg. The Example
     // Camera has no peripherals and is addressed with an empty device id. The Example Microscope is
-    // a hub of the camera, a focus drive, which the camera reads to see a scene in three
-    // dimensions, and a light; its calls name the camera, the focus or the light. There is one camera either way, so the
-    // camera calls do not look at the id.
-    class ExampleCameraDevice final : public Device, public Camera, public ZStage, public Hub
+    // a hub of the camera, a focus drive and an XY stage, which the camera reads to see a scene in three
+    // dimensions, and a light; its calls name the camera, the focus, the stage or the light. There is one camera
+    // either way, so the camera calls do not look at the id.
+    class ExampleCameraDevice final : public Device, public Camera, public XYStage, public ZStage, public Hub
     {
     public:
         ExampleCameraDevice(const QString& driverId, const QString& name, int width, int height, bool withFocus)
@@ -422,7 +430,8 @@ namespace example_camera
               , m_withFocus(withFocus)
               , m_camera(withFocus ? QString::fromLatin1(kCameraId) : QString{},
                          std::make_shared<const TestPatterns>(width, height), width, height,
-                         withFocus ? &m_focusUm : nullptr, withFocus ? &m_light : nullptr)
+                         withFocus ? &m_focusUm : nullptr, withFocus ? &m_stageXUm : nullptr,
+                         withFocus ? &m_stageYUm : nullptr, withFocus ? &m_light : nullptr)
         {
         }
 
@@ -449,19 +458,53 @@ namespace example_camera
             light.logicalId = QString::fromLatin1(kLightId);
             light.name = QStringLiteral("Light");
             light.kind = HardwareDeviceKind::Generic;
-            return {camera, focus, light};
+            HardwareDeviceDescriptor stage;
+            stage.logicalId = QString::fromLatin1(kStageId);
+            stage.name = QStringLiteral("XY Stage");
+            stage.kind = HardwareDeviceKind::XYStage;
+            return {camera, focus, light, stage};
+        }
+
+        // The stage moves at once
+        bool getXYPosition(const QString&, double& x, double& y, QString* errorMessage) const override
+        {
+            x = m_stageXUm.load();
+            y = m_stageYUm.load();
+            return peripheralAvailable(QStringLiteral("XY stage"), errorMessage);
+        }
+
+        bool setRelativeXYPosition(const QString&, double dx, double dy, QString* errorMessage) override
+        {
+            if (!peripheralAvailable(QStringLiteral("XY stage"), errorMessage))
+            {
+                return false;
+            }
+            m_stageXUm.store(m_stageXUm.load() + dx);
+            m_stageYUm.store(m_stageYUm.load() + dy);
+            return true;
+        }
+
+        bool setXYPosition(const QString&, double x, double y, QString* errorMessage) override
+        {
+            if (!peripheralAvailable(QStringLiteral("XY stage"), errorMessage))
+            {
+                return false;
+            }
+            m_stageXUm.store(x);
+            m_stageYUm.store(y);
+            return true;
         }
 
         // The focus moves at once
         bool getZPosition(const QString&, double& z, QString* errorMessage) const override
         {
             z = m_focusUm.load();
-            return focusAvailable(errorMessage);
+            return peripheralAvailable(QStringLiteral("focus"), errorMessage);
         }
 
         bool setRelativeZPosition(const QString&, double dz, QString* errorMessage) override
         {
-            if (!focusAvailable(errorMessage))
+            if (!peripheralAvailable(QStringLiteral("focus"), errorMessage))
             {
                 return false;
             }
@@ -471,7 +514,7 @@ namespace example_camera
 
         bool setZPosition(const QString&, double z, QString* errorMessage) override
         {
-            if (!focusAvailable(errorMessage))
+            if (!peripheralAvailable(QStringLiteral("focus"), errorMessage))
             {
                 return false;
             }
@@ -563,7 +606,7 @@ namespace example_camera
         // reports
         QStringList listProperties(const QString& deviceId) override
         {
-            if (deviceId == QLatin1String(kFocusId))
+            if (deviceId == QLatin1String(kFocusId) || deviceId == QLatin1String(kStageId))
             {
                 return {};
             }
@@ -577,7 +620,7 @@ namespace example_camera
 
         QString getProperty(const QString& deviceId, const QString& name, bool) override
         {
-            if (deviceId == QLatin1String(kFocusId))
+            if (deviceId == QLatin1String(kFocusId) || deviceId == QLatin1String(kStageId))
             {
                 return {};
             }
@@ -612,11 +655,11 @@ namespace example_camera
                          QString* errorMessage) override
         {
             TestPattern pattern = TestPattern::MovingSpot;
-            if (deviceId == QLatin1String(kFocusId))
+            if (deviceId == QLatin1String(kFocusId) || deviceId == QLatin1String(kStageId))
             {
                 if (errorMessage)
                 {
-                    *errorMessage = QStringLiteral("The focus has no properties");
+                    *errorMessage = QStringLiteral("The %1 has no properties").arg(deviceId);
                 }
                 return false;
             }
@@ -712,11 +755,11 @@ namespace example_camera
             return false;
         }
 
-        bool focusAvailable(QString* errorMessage) const
+        bool peripheralAvailable(const QString& name, QString* errorMessage) const
         {
             if (!m_withFocus && errorMessage)
             {
-                *errorMessage = QStringLiteral("The Example Camera has no focus");
+                *errorMessage = QStringLiteral("The Example Camera has no %1").arg(name);
             }
             return m_withFocus;
         }
@@ -744,6 +787,8 @@ namespace example_camera
         QString m_name;
         const bool m_withFocus;
         std::atomic<double> m_focusUm{0.0};
+        std::atomic<double> m_stageXUm{0.0};
+        std::atomic<double> m_stageYUm{0.0};
         Light m_light;
         ExampleCamera m_camera;
         QMutex m_mutex;

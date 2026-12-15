@@ -286,14 +286,12 @@ namespace scopeone::core::internal
             const QJsonArray deviceArray = response.value(driverhost::kDevicesField).toArray();
             const QJsonArray sourceArray = response.value(driverhost::kSignalSourcesField).toArray();
             const QJsonArray daqArray = response.value(driverhost::kDaqDevicesField).toArray();
-            int deviceIndex = 0;
             for (const QJsonValue& value : deviceArray)
             {
                 const QJsonObject object = value.toObject();
                 HardwareDeviceDescriptor device;
-                device.logicalId = m_devices.add(
-                    object.value(driverhost::kDeviceIdField).toString(),
-                    logicalName(deviceArray.size(), deviceIndex++));
+                const QString deviceId = object.value(driverhost::kDeviceIdField).toString();
+                device.logicalId = m_devices.add(deviceId, logicalName(deviceArray.size(), deviceId));
                 device.providerId = descriptor.id;
                 device.providerDeviceId =
                     object.value(driverhost::kProviderDeviceIdField).toString();
@@ -343,18 +341,16 @@ namespace scopeone::core::internal
                     m_cameraIds.append(device.logicalId);
                 }
             }
-            int sourceIndex = 0;
             for (const QJsonValue& value : sourceArray)
             {
                 SignalSourceDescriptor source = hardwarestream::signalSourceDescriptorFromJson(value.toObject());
-                source.id = m_sources.add(source.id, logicalName(sourceArray.size(), sourceIndex++));
+                source.id = m_sources.add(source.id, logicalName(sourceArray.size(), source.id));
                 signalSources.append(source);
             }
-            int daqIndex = 0;
             for (const QJsonValue& value : daqArray)
             {
                 DaqDeviceDescriptor daq = hardwarestream::daqDeviceDescriptorFromJson(value.toObject());
-                daq.id = m_daqDevices.add(daq.id, logicalName(daqArray.size(), daqIndex++));
+                daq.id = m_daqDevices.add(daq.id, logicalName(daqArray.size(), daq.id));
                 daqDevices.append(daq);
             }
             // Everything downstream of the description reads logical ids. The cameras kept the ids
@@ -1009,14 +1005,16 @@ namespace scopeone::core::internal
             QString toLogical(const QString& id) const { return toLogicalId.value(id, id); }
         };
 
-        // The label for a single device, and the label with the number of the device for several
-        QString logicalName(qsizetype count, int index) const
+        // The label for a single device, and the label with the id the driver gives each device for
+        // several. Numbering the devices in their order renamed every device after one that a
+        // driver added in the middle, so presets silently pointed at another device.
+        QString logicalName(qsizetype count, const QString& driverId) const
         {
             if (!m_rename)
             {
                 return {};
             }
-            return count == 1 ? m_providerId : QStringLiteral("%1.%2").arg(m_providerId).arg(index + 1);
+            return count == 1 ? m_providerId : QStringLiteral("%1.%2").arg(m_providerId, driverId);
         }
 
         QString logicalStreamId(const QString& streamId) const

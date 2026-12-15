@@ -7,6 +7,7 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QFuture>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
 #include <QMetaType>
@@ -16,6 +17,7 @@
 #include <QSet>
 #include <QVariantMap>
 #include <QVector>
+#include <array>
 #include <functional>
 #include <atomic>
 #include <memory>
@@ -49,6 +51,7 @@ namespace scopeone::core
     {
         class ProcessingPipelineDefinition;
         class RecordingManager;
+        class SkillManager;
         class StageMosaicManager;
     }
 
@@ -135,6 +138,23 @@ namespace scopeone::core
             int totalTiles{0};
             QString message;
             QString sessionId;
+        };
+
+        enum class SkillState
+        {
+            Idle,
+            Running,
+            Completed,
+            Canceled,
+            Failed
+        };
+
+        struct SkillStatus
+        {
+            SkillState state{SkillState::Idle};
+            QString skill;
+            QString message;
+            QJsonObject result;
         };
 
         struct RecordingProgress
@@ -361,6 +381,10 @@ namespace scopeone::core
         QStringList runningPreviewCameraIds() const;
         double cameraPixelSizeUm(const QString& cameraId) const;
         bool setCameraPixelSizeUm(const QString& cameraId, double pixelSizeUm);
+        // The 2x2 matrix [a b; c d] as {a, b, c, d} maps a pixel offset from the image centre to the
+        // stage move in um that brings that pixel to the centre, as Micro-Manager's PixelSizeAffine
+        std::optional<std::array<double, 4>> cameraStageAffine(const QString& cameraId) const;
+        bool setCameraStageAffine(const QString& cameraId, const std::array<double, 4>& affine);
 
         bool startPreview(const QString& cameraIdOrAll);
         bool stopPreview(const QString& cameraIdOrAll, QString* errorMessage = nullptr);
@@ -430,6 +454,17 @@ namespace scopeone::core
         void cancelStageMosaic();
         bool isStageMosaicRunning() const;
         StageMosaicStatus stageMosaicStatus() const;
+
+        // The skills with their parameters, each {name, description, parameters: [{name, type,
+        // required, description}]}
+        QJsonArray skills() const;
+        // Runs a closed loop behaviour such as autofocus inside Core until it ends or is canceled
+        bool startSkill(const QString& name,
+                        const QJsonObject& parameters,
+                        QString* errorMessage = nullptr);
+        void cancelSkill();
+        bool isSkillRunning() const;
+        SkillStatus skillStatus() const;
 
         QStringList xyStageDevices() const;
         QStringList zStageDevices() const;
@@ -670,6 +705,7 @@ namespace scopeone::core
             const std::shared_ptr<RecordingSessionData>& session,
             const QString& message,
             bool canceled);
+        void skillFinished(const scopeone::core::ScopeOneCore::SkillStatus& status);
         void processingError(const QString& errorMessage);
         // The measurements a processing module made on one frame of a camera
         void measurementsReady(const QString& cameraId,
@@ -993,4 +1029,6 @@ Q_DECLARE_METATYPE(scopeone::core::ScopeOneCore::RecordingWriterStatus)
 Q_DECLARE_METATYPE(scopeone::core::ScopeOneCore::HistogramStats)
 
 Q_DECLARE_METATYPE(scopeone::core::ScopeOneCore::LoadConfigResult)
+
+Q_DECLARE_METATYPE(scopeone::core::ScopeOneCore::SkillStatus)
 
