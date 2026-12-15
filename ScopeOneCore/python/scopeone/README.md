@@ -302,7 +302,7 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 
 ## API Reference
 
-`Frame` exposes image data as `frame.image` (`np.ndarray`) and typed metadata attributes: `camera`, `width`, `height`, `pixel_format`, `bits_per_sample`, `frame_index`, `timestamp_ns`, `source_roi`, `module_index`, `next_module_index`, and `start_module_index`.
+`Frame` exposes image data as `frame.image` (`np.ndarray`) and typed metadata attributes: `camera`, `width`, `height`, `pixel_format`, `bits_per_sample`, `frame_index`, `timestamp_ns`, `source_roi`, and `measurements`.
 
 <details>
 <summary><strong>Lifecycle, State, and Events</strong></summary>
@@ -386,9 +386,8 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 - `ScopeOne.add_python_script(path)` / `ScopeOne.remove_python_script(path)`
 - `ScopeOne.add_processing_module(kind, parameters=None)` / `ScopeOne.remove_processing_module(index)`
 - `ScopeOne.set_processing_module_parameters(index, parameters)` / `ScopeOne.reset_processing_module_state(index)`
-- `ScopeOne.process_image(image, camera="python", bits_per_sample=None, start_module_index=None, end_module_index=None)`
+- `ScopeOne.process_image(image, camera="python", bits_per_sample=None)`: runs the pipeline on one image as the live processing would, with the measurements in `frame.measurements`
 - `ScopeOne.latest_raw_frame(camera)` / `ScopeOne.layer_frame(layer_key)`
-- `ScopeOne.continue_pipeline(frame, image=None)`
 - `ScopeOne.show_frame(frame, image=None, layer_id="python_result", name="Python Result")`
 - `ScopeOne.show_image(image, layer_id="python_result", name="Python Result", camera="python", bits_per_sample=None)`
 - `ScopeOne.save_frame(frame, save_dir, base_name, image=None, format="ome-tiff", compression=False, compression_level=6)`
@@ -410,7 +409,6 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 - `RecordingSession.experiment_id()` / `RecordingSession.status()` / `RecordingSession.document()` / `RecordingSession.cancel()`
 - `RecordingSession.camera_ids()` / `RecordingSession.frame_count(camera=None)`
 - `RecordingSession.frame(camera, index)` / `RecordingSession.frames(camera)`
-- `RecordingSession.process_frame(camera, index, start_module_index=None, end_module_index=None)`
 - `RecordingSession.save(save_dir, base_name, format="ome-tiff", compression=False, compression_level=6)`
 - `RecordingSession.close()`
 
