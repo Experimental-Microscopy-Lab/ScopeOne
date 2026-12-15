@@ -39,18 +39,7 @@ namespace scopeone::core::internal::clesperanto
 
     cv::Mat download(const cle::Array::Pointer& array)
     {
-        int type = CV_32F;
-        switch (array->dtype())
-        {
-        case cle::dType::INT8: type = CV_8S; break;
-        case cle::dType::UINT8: type = CV_8U; break;
-        case cle::dType::INT16: type = CV_16S; break;
-        case cle::dType::UINT16: type = CV_16U; break;
-        case cle::dType::INT32:
-        case cle::dType::UINT32: type = CV_32S; break;
-        default: break;
-        }
-        cv::Mat pixels(static_cast<int>(array->height()), static_cast<int>(array->width()), type);
+        cv::Mat pixels(static_cast<int>(array->height()), static_cast<int>(array->width()), CV_32F);
         array->readTo(pixels.data);
         return pixels;
     }
