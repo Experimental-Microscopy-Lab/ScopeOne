@@ -84,7 +84,7 @@ namespace scopeone::core
             QStringLiteral("remove_config_preset"), QStringLiteral("rename_config_preset"),
             QStringLiteral("add_config_group"), QStringLiteral("remove_config_group"),
             QStringLiteral("rename_config_group"), QStringLiteral("set_config_group_properties"),
-            QStringLiteral("set_light_source")
+            QStringLiteral("set_light_source"), QStringLiteral("set_episode_directory")
         };
         const QStringList kProcessingMutationOperations{
             QStringLiteral("add_processing_module"), QStringLiteral("remove_processing_module"),
@@ -362,32 +362,14 @@ namespace scopeone::core
             return object;
         }
 
-        QString skillStateName(scopeone::core::ScopeOneCore::SkillState state)
-        {
-            using State = scopeone::core::ScopeOneCore::SkillState;
-            switch (state)
-            {
-            case State::Idle:
-                return QStringLiteral("idle");
-            case State::Running:
-                return QStringLiteral("running");
-            case State::Completed:
-                return QStringLiteral("completed");
-            case State::Canceled:
-                return QStringLiteral("canceled");
-            case State::Failed:
-                return QStringLiteral("failed");
-            }
-            return QStringLiteral("failed");
-        }
-
         QJsonObject skillStatusToJson(const scopeone::core::ScopeOneCore::SkillStatus& status)
         {
             QJsonObject object;
-            object.insert(QStringLiteral("state"), skillStateName(status.state));
+            object.insert(QStringLiteral("state"), scopeone::core::ScopeOneCore::skillStateName(status.state));
             object.insert(QStringLiteral("skill"), status.skill);
             object.insert(QStringLiteral("message"), status.message);
             object.insert(QStringLiteral("result"), status.result);
+            object.insert(QStringLiteral("episode"), status.episode);
             return object;
         }
 
@@ -757,7 +739,8 @@ namespace scopeone::core
             }));
             groups.insert(QStringLiteral("skills"), QJsonArray::fromStringList(QStringList{
                 QStringLiteral("skills"), QStringLiteral("run_skill"),
-                QStringLiteral("skill_status"), QStringLiteral("cancel_skill")
+                QStringLiteral("skill_status"), QStringLiteral("cancel_skill"),
+                QStringLiteral("episode_directory"), QStringLiteral("set_episode_directory")
             }));
             groups.insert(QStringLiteral("processing"), QJsonArray::fromStringList(QStringList{
                 QStringLiteral("processing_modules"), QStringLiteral("set_processing_bit_depth"),
@@ -4089,6 +4072,25 @@ namespace scopeone::core
         {
             QJsonObject response = makeResponse(type, true);
             response.insert(QStringLiteral("status"), skillStatusToJson(m_scopeonecore->skillStatus()));
+            return response;
+        }
+
+        if (type == QStringLiteral("episode_directory"))
+        {
+            QJsonObject response = makeResponse(type, true);
+            response.insert(QStringLiteral("directory"), m_scopeonecore->episodeDirectory());
+            return response;
+        }
+
+        if (type == QStringLiteral("set_episode_directory"))
+        {
+            QString error;
+            if (!m_scopeonecore->setEpisodeDirectory(request.value(QStringLiteral("directory")).toString(), &error))
+            {
+                return errorResponse(type, error);
+            }
+            QJsonObject response = makeResponse(type, true);
+            response.insert(QStringLiteral("directory"), m_scopeonecore->episodeDirectory());
             return response;
         }
 

@@ -81,6 +81,7 @@ file(GLOB CORE_HEADERS CONFIGURE_DEPENDS internal/*.h internal/processing/*.h in
 # own so a driver that reaches for anything else of Core does not compile or link.
 set(SDK_HEADERS
         sdk/include/scopeone/Camera.h
+        sdk/include/scopeone/Clock.h
         sdk/include/scopeone/DaqDevice.h
         sdk/include/scopeone/Driver.h
         sdk/include/scopeone/HardwareCapabilities.h

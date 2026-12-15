@@ -939,6 +939,20 @@ namespace
                 {},
                 ToolAccess::Destructive),
             makeTool(
+                QStringLiteral("episode_directory"),
+                QStringLiteral("Read the folder skill runs are recorded in as episodes, empty when none are recorded")),
+            makeTool(
+                QStringLiteral("set_episode_directory"),
+                QStringLiteral("Record every skill run as an episode in a subfolder of this folder: steps.csv with "
+                               "each move, position and frame on one clock, the frames as TIFF and episode.json. "
+                               "An empty folder stops recording"),
+                inputProperties({
+                    {QStringLiteral("directory"),
+                     inputProperty(QStringLiteral("string"), QStringLiteral("Absolute folder path, or empty"))}
+                }),
+                {QStringLiteral("directory")},
+                ToolAccess::Confirmed),
+            makeTool(
                 QStringLiteral("processing_modules"),
                 QStringLiteral("Read processing bit depth, real-time state, and pipeline modules")),
             makeTool(

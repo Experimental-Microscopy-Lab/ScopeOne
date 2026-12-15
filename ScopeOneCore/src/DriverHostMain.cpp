@@ -1,4 +1,5 @@
 #include <QCommandLineParser>
+#include "scopeone/Clock.h"
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
@@ -1018,7 +1019,7 @@ namespace scopeone::core::internal
         if (header.timestampNs == 0)
         {
             header.timestampNs =
-                static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) * 1000000ull;
+                timestampNs();
         }
         if (!sharedframe::writeFrame(static_cast<uchar*>(transport.shm->data()),
                                      transport.nextWriteSlot,

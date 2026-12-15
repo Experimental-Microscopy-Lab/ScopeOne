@@ -3,6 +3,7 @@
 // patterns of TestPatterns.h on an acquisition thread, as a vendor SDK delivers frames from a
 // thread of its own.
 #include "TestPatterns.h"
+#include "scopeone/Clock.h"
 
 #include "scopeone/DriverSDK.h"
 
@@ -338,8 +339,7 @@ namespace example_camera
             frame.bitsPerSample = kBitsPerSample;
             frame.pixelFormat = ImagePixelFormat::Mono16;
             frame.frameIndex = m_frameIndex++;
-            frame.timestampNs = static_cast<quint64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch()).count());
+            frame.timestampNs = scopeone::core::timestampNs();
             frame.sourceRoiX = roiX;
             frame.sourceRoiY = roiY;
             frame.sourceRoiWidth = roiWidth;

@@ -1,4 +1,5 @@
 #include "internal/RecordingManager.h"
+#include "scopeone/Clock.h"
 
 #include <scopewriter/ScopeWriter.h>
 
@@ -109,11 +110,6 @@ namespace scopeone::core::internal
         QString sessionOutputDir(const QString& saveDir, const QString& baseName)
         {
             return QDir(saveDir).filePath(baseName.trimmed());
-        }
-
-        quint64 currentTimestampNs()
-        {
-            return static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) * 1000000ull;
         }
 
         QString displayOutputPath(const QString& path)
@@ -962,7 +958,7 @@ namespace scopeone::core::internal
         m_activeSession->setCameraPixelSizesUm(cameraPixelSizesUm);
         m_activeSession->setCameraSettings(cameraSettings);
         m_activeSession->prepareForSave(plan.streamToDisk, recordedMaxBytes());
-        m_activeSession->setStartedTimestampNs(currentTimestampNs());
+        m_activeSession->setStartedTimestampNs(timestampNs());
         m_activeSession->setRunState(ExperimentRunState::Running);
     }
 
@@ -986,7 +982,7 @@ namespace scopeone::core::internal
         {
             state = ExperimentRunState::Failed;
         }
-        m_activeSession->setRunState(state, currentTimestampNs(), finalError);
+        m_activeSession->setRunState(state, timestampNs(), finalError);
 
         if (!m_captureState.streamToDisk)
         {
@@ -1875,7 +1871,7 @@ namespace scopeone::core::internal
         frame.cameraId = frame.cameraId.trimmed();
         if (frame.timestampNs == 0)
         {
-            frame.timestampNs = currentTimestampNs();
+            frame.timestampNs = timestampNs();
         }
         const QString& cameraId = frame.cameraId;
 
@@ -2030,7 +2026,7 @@ namespace scopeone::core::internal
                 {
                     frame.timestampNs = output.completedTimestampNs != 0
                                             ? output.completedTimestampNs
-                                            : currentTimestampNs();
+                                            : timestampNs();
                 }
                 record.frames.insert(cameraId, frameRecordFromImageFrame(frame));
             }
@@ -2050,7 +2046,7 @@ namespace scopeone::core::internal
             {
                 rawFrame.timestampNs = output.completedTimestampNs != 0
                                            ? output.completedTimestampNs
-                                           : currentTimestampNs();
+                                           : timestampNs();
             }
             if (rawFrame.frameIndex <= m_captureState.lastFrameIndex.value(rawFrame.cameraId, 0))
             {

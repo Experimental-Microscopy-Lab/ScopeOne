@@ -1,4 +1,5 @@
 #include "internal/MDAManager.h"
+#include "scopeone/Clock.h"
 
 #include "internal/HardwareRuntime.h"
 #include "scopeone/ConfigSetting.h"
@@ -16,13 +17,6 @@
 
 namespace scopeone::core::internal
 {
-    namespace
-    {
-        quint64 currentTimestampNs()
-        {
-            return static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) * 1000000ull;
-        }
-    }
 
     // Creates the MDA manager and registers queued signal types
     MDAManager::MDAManager(QObject* parent)
@@ -221,12 +215,12 @@ namespace scopeone::core::internal
             {
                 MDAOutput output;
                 output.event = event;
-                output.startedTimestampNs = currentTimestampNs();
+                output.startedTimestampNs = timestampNs();
                 output.succeeded = setupEvent(event, state, &errorMessage)
                     && openShutter(event, state, &errorMessage)
                     && captureCameras(event, output, &errorMessage);
                 closeShutter(event, state);
-                output.completedTimestampNs = currentTimestampNs();
+                output.completedTimestampNs = timestampNs();
                 output.errorMessage = output.succeeded
                                           ? QString()
                                           : (errorMessage.isEmpty()
@@ -804,7 +798,7 @@ namespace scopeone::core::internal
         const AcquisitionEvent& head = events.at(first);
         const AcquisitionEvent& last = events.at(first + count - 1);
         const QString cameraId = head.cameraIds.first();
-        const quint64 startedNs = currentTimestampNs();
+        const quint64 startedNs = timestampNs();
 
         if (!openShutter(head, state, errorMessage))
         {
@@ -837,7 +831,7 @@ namespace scopeone::core::internal
             state.reportedSequence = true;
             qInfo().noquote() << QStringLiteral("Taking %1 images in hardware sequences").arg(count);
         }
-        const quint64 completedNs = currentTimestampNs();
+        const quint64 completedNs = timestampNs();
         for (int index = 0; index < count; ++index)
         {
             MDAOutput output;

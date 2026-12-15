@@ -155,6 +155,8 @@ namespace scopeone::core
             QString skill;
             QString message;
             QJsonObject result;
+            // The folder the run is recorded in, or empty when episodes are not recorded
+            QString episode;
         };
 
         struct RecordingProgress
@@ -322,6 +324,8 @@ namespace scopeone::core
             QJsonObject parameters;
             bool success{true};
             QString error;
+            // The same instant as time on the clock of the frames, scopeone::core::timestampNs
+            quint64 timestampNs{0};
         };
 
         // Held while a Local API request, a console command, a trigger action or an operation
@@ -358,6 +362,7 @@ namespace scopeone::core
         static QString triggerActionName(Trigger::Action action);
         static bool triggerActionFromName(const QString& name, Trigger::Action& action);
         static QString hookPointName(HookPoint point);
+        static QString skillStateName(SkillState state);
         static bool hookPointFromName(const QString& name, HookPoint& point);
         // time is ISO 8601 UTC with milliseconds
         static QJsonObject actionLogEntryToJson(const ActionLogEntry& entry);
@@ -465,6 +470,10 @@ namespace scopeone::core
         void cancelSkill();
         bool isSkillRunning() const;
         SkillStatus skillStatus() const;
+        // The folder each skill run is recorded in as an episode, one subfolder per run, or empty
+        // to record none. It holds for the session, as the pixel sizes do.
+        QString episodeDirectory() const;
+        bool setEpisodeDirectory(const QString& directory, QString* errorMessage = nullptr);
 
         QStringList xyStageDevices() const;
         QStringList zStageDevices() const;

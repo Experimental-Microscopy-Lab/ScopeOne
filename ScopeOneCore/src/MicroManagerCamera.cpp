@@ -1,4 +1,5 @@
 #include "internal/MicroManagerCamera.h"
+#include "scopeone/Clock.h"
 
 #include "internal/MicroManagerCalls.h"
 
@@ -136,7 +137,7 @@ namespace scopeone::core::internal
             frame.bitsPerSample = layout.bitsPerSample;
             frame.pixelFormat = layout.pixelFormat;
             frame.frameIndex = frameIndex;
-            frame.timestampNs = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) * 1000000ull;
+            frame.timestampNs = timestampNs();
             frame.sourceRoiX = layout.sourceRoiX;
             frame.sourceRoiY = layout.sourceRoiY;
             frame.sourceRoiWidth = layout.sourceRoiWidth;

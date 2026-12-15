@@ -1,4 +1,5 @@
 #include "scopeone/ScopeOneCore.h"
+#include "scopeone/Clock.h"
 #include "scopeone/ImageSceneModel.h"
 #include "scopeone/ImageWorkspace.h"
 #include "internal/ScanImageAssembler.h"
@@ -928,7 +929,7 @@ namespace scopeone::core
             if (normalizedFrame.timestampNs == 0)
             {
                 normalizedFrame.timestampNs =
-                    static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) * 1000000ull;
+                    timestampNs();
             }
             normalizedFrames.append(std::move(normalizedFrame));
             cameraFrameCounts[cameraId] += 1;
@@ -1305,6 +1306,7 @@ namespace scopeone::core
         RecordingWriterStatus recordingWriterStatus;
         QHash<QString, double> cameraPixelSizesUm;
         QHash<QString, std::array<double, 4>> cameraStageAffines;
+        QString episodeDirectory;
         QMutex processedDeliveryMutex;
         QHash<QString, PendingProcessedFrame> pendingProcessedFrames;
         bool processedFlushQueued{false};
@@ -1444,6 +1446,24 @@ namespace scopeone::core
             }
         }
         return false;
+    }
+
+    QString ScopeOneCore::skillStateName(SkillState state)
+    {
+        switch (state)
+        {
+        case SkillState::Idle:
+            return QStringLiteral("idle");
+        case SkillState::Running:
+            return QStringLiteral("running");
+        case SkillState::Completed:
+            return QStringLiteral("completed");
+        case SkillState::Canceled:
+            return QStringLiteral("canceled");
+        case SkillState::Failed:
+            return QStringLiteral("failed");
+        }
+        return QStringLiteral("failed");
     }
 
     QString ScopeOneCore::hookPointName(HookPoint point)
@@ -3902,6 +3922,25 @@ namespace scopeone::core
         return m_managers->skillManager->status();
     }
 
+    QString ScopeOneCore::episodeDirectory() const
+    {
+        return m_managers->episodeDirectory;
+    }
+
+    bool ScopeOneCore::setEpisodeDirectory(const QString& directory, QString* errorMessage)
+    {
+        const QString path = directory.trimmed().isEmpty() ? QString() : QDir::cleanPath(directory.trimmed());
+        ActionRecord action(this, QStringLiteral("set_episode_directory"), {{QStringLiteral("directory"), path}},
+                            errorMessage);
+        if (!path.isEmpty() && !QDir().mkpath(path))
+        {
+            if (errorMessage) *errorMessage = QStringLiteral("Cannot create %1").arg(path);
+            return action.done(false);
+        }
+        m_managers->episodeDirectory = path;
+        return action.done(true);
+    }
+
     // Check whether one layer currently needs continuously refreshed statistics
     bool ScopeOneCore::histogramUpdatesEnabled(const QString& layerKey) const
     {
@@ -6162,15 +6201,24 @@ namespace scopeone::core
         return false;
     }
 
+    namespace
+    {
+        // The wall time of an action log entry, read from the same clock as its timestampNs
+        QDateTime actionTime(quint64 timestampNs)
+        {
+            return QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(timestampNs / 1000000ull), QTimeZone::UTC);
+        }
+    }
+
     void ScopeOneCore::logAction(const QString& origin,
                                  const QString& operation,
                                  const QJsonObject& parameters,
                                  bool success,
                                  const QString& error)
     {
+        const quint64 now = timestampNs();
         const QMutexLocker locker(&m_actionLogMutex);
-        appendActionLocked(ActionLogEntry{QDateTime::currentDateTimeUtc(), origin, operation, parameters,
-                                          success, error});
+        appendActionLocked(ActionLogEntry{actionTime(now), origin, operation, parameters, success, error, now});
     }
 
     void ScopeOneCore::recordAction(const QString& operation,
@@ -6180,7 +6228,8 @@ namespace scopeone::core
                                     Coalesce coalesce,
                                     const QString& target)
     {
-        const QDateTime now = QDateTime::currentDateTimeUtc();
+        const quint64 nowNs = timestampNs();
+        const QDateTime now = actionTime(nowNs);
         const QString key = coalesce == Coalesce::None || !success
                                 ? QString()
                                 : operation + QLatin1Char('\n') + target;
@@ -6205,9 +6254,10 @@ namespace scopeone::core
                 last.parameters = parameters;
             }
             last.time = now;
+            last.timestampNs = nowNs;
             return;
         }
-        appendActionLocked(ActionLogEntry{now, QStringLiteral("gui"), operation, parameters, success, error});
+        appendActionLocked(ActionLogEntry{now, QStringLiteral("gui"), operation, parameters, success, error, nowNs});
         m_coalesceKey = key;
         m_coalesceCount = m_actionLogCount;
     }
@@ -6241,6 +6291,7 @@ namespace scopeone::core
     {
         QJsonObject object;
         object.insert(QStringLiteral("time"), entry.time.toString(Qt::ISODateWithMs));
+        object.insert(QStringLiteral("timestampNs"), QString::number(entry.timestampNs));
         object.insert(QStringLiteral("origin"), entry.origin);
         object.insert(QStringLiteral("operation"), entry.operation);
         object.insert(QStringLiteral("parameters"), entry.parameters);
@@ -6317,7 +6368,7 @@ namespace scopeone::core
         runningDocument.plan = planSnapshot;
         runningDocument.runState = ExperimentRunState::Running;
         runningDocument.startedTimestampNs =
-            static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) * 1000000ull;
+            timestampNs();
         m_managers->activeExperimentId = planSnapshot.experimentId;
         m_managers->experimentCancelRequested = false;
         m_managers->experiments.insert(planSnapshot.experimentId, runningDocument);

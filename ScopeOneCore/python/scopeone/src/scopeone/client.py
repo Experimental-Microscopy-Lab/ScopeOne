@@ -1127,6 +1127,14 @@ class ScopeOne:
                                   "parameters": dict(parameters or {})})
         return dict(response.get("status", {}))
 
+    def episode_directory(self) -> str:
+        return str(self._request({"type": "episode_directory"}).get("directory", ""))
+
+    def set_episode_directory(self, directory: str) -> str:
+        """Records every skill run as an episode in a subfolder of directory; "" stops recording."""
+        response = self._request({"type": "set_episode_directory", "directory": str(directory)})
+        return str(response.get("directory", ""))
+
     def skill_status(self) -> dict:
         response = self._request({"type": "skill_status"})
         return dict(response.get("status", {}))

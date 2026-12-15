@@ -1,12 +1,19 @@
 #include "internal/SkillManager.h"
 
 #include "internal/FrameBufferUtils.h"
+#include "scopeone/Clock.h"
 
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
 #include <QHash>
+#include <QJsonDocument>
 #include <QMetaObject>
+#include <QTextStream>
 #include <QPointF>
 #include <QSet>
 #include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <chrono>
@@ -31,6 +38,8 @@ namespace scopeone::core::internal
         ImageFrame frame;
         QSet<quint64> finishedMoves;
         QHash<quint64, QString> failedMoves;
+        // When each move finished, on the clock of the frames
+        QHash<quint64, quint64> moveFinishedNs;
     };
 
     namespace
@@ -45,12 +54,87 @@ namespace scopeone::core::internal
             QString message;
         };
 
+        // One run of a skill as it happened: every move the skill sent and when it finished, every
+        // position it read and every frame it looked at, in steps.csv, each frame as a TIFF in
+        // frames/, and the skill, its parameters and its outcome in episode.json. All times are
+        // scopeone::core::timestampNs, the clock of the frames.
+        class Episode
+        {
+        public:
+            explicit Episode(QString folder)
+                : m_folder(std::move(folder)),
+                  m_steps(QDir(m_folder).filePath(QStringLiteral("steps.csv")))
+            {
+                QDir().mkpath(QDir(m_folder).filePath(QStringLiteral("frames")));
+                m_steps.open(QIODevice::WriteOnly | QIODevice::Text);
+                m_out.setDevice(&m_steps);
+                m_out << "timestampNs,event,device,x,y,z,frameIndex,file\n";
+            }
+
+            QString folder() const { return m_folder; }
+
+            // A move the skill sent, with the target, or the offset for move_relative
+            void move(quint64 timeNs, const char* event, const QString& device,
+                      std::optional<double> x, std::optional<double> y, std::optional<double> z)
+            {
+                row(timeNs, event, device, x, y, z, {}, {});
+            }
+
+            void moved(quint64 timeNs, const QString& device) { row(timeNs, "moved", device, {}, {}, {}, {}, {}); }
+
+            void position(quint64 timeNs, const QString& device,
+                          std::optional<double> x, std::optional<double> y, std::optional<double> z)
+            {
+                row(timeNs, "position", device, x, y, z, {}, {});
+            }
+
+            void frame(const ImageFrame& frame)
+            {
+                const QString file = QStringLiteral("frames/%1.tif").arg(++m_frames, 6, 10, QLatin1Char('0'));
+                // Uncompressed, as OpenCV's default LZW needs an extra codec in tifffile and other readers
+                cv::imwrite(QDir(m_folder).filePath(file).toStdString(), frameMatView(frame),
+                            {cv::IMWRITE_TIFF_COMPRESSION, 1});
+                row(frame.timestampNs, "frame", frame.cameraId, {}, {}, {}, frame.frameIndex, file);
+            }
+
+            void finish(const QJsonObject& description)
+            {
+                m_out.flush();
+                m_steps.close();
+                QFile file(QDir(m_folder).filePath(QStringLiteral("episode.json")));
+                file.open(QIODevice::WriteOnly);
+                file.write(QJsonDocument(description).toJson());
+            }
+
+        private:
+            void row(quint64 timeNs, const char* event, const QString& device, std::optional<double> x,
+                     std::optional<double> y, std::optional<double> z, std::optional<quint64> frameIndex,
+                     const QString& file)
+            {
+                const auto number = [](std::optional<double> value)
+                { return value ? QString::number(*value, 'g', 12) : QString(); };
+                // Device ids may hold commas, which CSV quotes
+                const QString quoted = device.contains(QLatin1Char(',')) || device.contains(QLatin1Char('"'))
+                    ? QLatin1Char('"') + QString(device).replace(QLatin1Char('"'), QStringLiteral("\"\"")) + QLatin1Char('"')
+                    : device;
+                m_out << timeNs << ',' << event << ',' << quoted << ',' << number(x) << ',' << number(y) << ','
+                      << number(z) << ',' << (frameIndex ? QString::number(*frameIndex) : QString()) << ','
+                      << file << '\n';
+            }
+
+            QString m_folder;
+            QFile m_steps;
+            QTextStream m_out;
+            int m_frames{0};
+        };
+
         class Context
         {
         public:
-            Context(ScopeOneCore* core, std::shared_ptr<SkillManager::Shared> shared)
+            Context(ScopeOneCore* core, std::shared_ptr<SkillManager::Shared> shared, Episode* episode)
                 : m_core(core),
-                  m_shared(std::move(shared))
+                  m_shared(std::move(shared)),
+                  m_episode(episode)
             {
             }
 
@@ -97,63 +181,79 @@ namespace scopeone::core::internal
                 {
                     throw SkillStop{false, QStringLiteral("Timed out waiting for camera frame")};
                 }
-                return std::exchange(m_shared->frame, ImageFrame{});
+                ImageFrame frame = std::exchange(m_shared->frame, ImageFrame{});
+                lock.unlock();
+                if (m_episode) m_episode->frame(frame);
+                return frame;
             }
 
+            // Each move and read is stamped on Core's thread, where it is sent to the device
             void moveZTo(const QString& stage, double z)
             {
-                waitForMove(onCore([stage, z](ScopeOneCore* core)
+                const auto [timeNs, commandId] = onCore([stage, z](ScopeOneCore* core)
                 {
                     // The moves belong to the skill, which is logged when it starts
                     const ScopeOneCore::ActionScope scope;
-                    return core->moveZTo(stage, z);
-                }));
+                    return std::pair{timestampNs(), core->moveZTo(stage, z)};
+                });
+                if (m_episode) m_episode->move(timeNs, "move", stage, {}, {}, z);
+                waitForMove(commandId, stage);
             }
 
             void moveXYTo(const QString& stage, double x, double y)
             {
-                waitForMove(onCore([stage, x, y](ScopeOneCore* core)
+                const auto [timeNs, commandId] = onCore([stage, x, y](ScopeOneCore* core)
                 {
                     const ScopeOneCore::ActionScope scope;
-                    return core->moveXYTo(stage, x, y);
-                }));
+                    return std::pair{timestampNs(), core->moveXYTo(stage, x, y)};
+                });
+                if (m_episode) m_episode->move(timeNs, "move", stage, x, y, {});
+                waitForMove(commandId, stage);
             }
 
             void moveXYRelative(const QString& stage, double dx, double dy)
             {
-                waitForMove(onCore([stage, dx, dy](ScopeOneCore* core)
+                const auto [timeNs, commandId] = onCore([stage, dx, dy](ScopeOneCore* core)
                 {
                     const ScopeOneCore::ActionScope scope;
-                    return core->moveXYRelative(stage, dx, dy);
-                }));
+                    return std::pair{timestampNs(), core->moveXYRelative(stage, dx, dy)};
+                });
+                if (m_episode) m_episode->move(timeNs, "move_relative", stage, dx, dy, {});
+                waitForMove(commandId, stage);
             }
 
             double readZ(const QString& stage)
             {
-                const std::optional<double> z = onCore([stage](ScopeOneCore* core) -> std::optional<double>
+                const auto [timeNs, z] = onCore([stage](ScopeOneCore* core)
                 {
                     double value = 0.0;
-                    return core->readZPosition(stage, value) ? std::optional<double>(value) : std::nullopt;
+                    const quint64 time = timestampNs();
+                    return std::pair{time, core->readZPosition(stage, value) ? std::optional<double>(value)
+                                                                             : std::nullopt};
                 });
                 if (!z)
                 {
                     throw SkillStop{false, QStringLiteral("Failed to read the focus position")};
                 }
+                if (m_episode) m_episode->position(timeNs, stage, {}, {}, *z);
                 return *z;
             }
 
             QPointF readXY(const QString& stage)
             {
-                const std::optional<QPointF> position = onCore([stage](ScopeOneCore* core) -> std::optional<QPointF>
+                const auto [timeNs, position] = onCore([stage](ScopeOneCore* core)
                 {
                     double x = 0.0;
                     double y = 0.0;
-                    return core->readXYPosition(stage, x, y) ? std::optional<QPointF>(QPointF(x, y)) : std::nullopt;
+                    const quint64 time = timestampNs();
+                    return std::pair{time, core->readXYPosition(stage, x, y) ? std::optional<QPointF>(QPointF(x, y))
+                                                                             : std::nullopt};
                 });
                 if (!position)
                 {
                     throw SkillStop{false, QStringLiteral("Failed to read the stage position")};
                 }
+                if (m_episode) m_episode->position(timeNs, stage, position->x(), position->y(), {});
                 return *position;
             }
 
@@ -183,7 +283,7 @@ namespace scopeone::core::internal
                 return finished;
             }
 
-            void waitForMove(quint64 commandId)
+            void waitForMove(quint64 commandId, const QString& stage)
             {
                 if (commandId == 0)
                 {
@@ -192,6 +292,8 @@ namespace scopeone::core::internal
                 std::unique_lock lock(m_shared->mutex);
                 waitUntil(lock, -1, [this, commandId]() { return m_shared->finishedMoves.contains(commandId); });
                 m_shared->finishedMoves.remove(commandId);
+                const quint64 finishedNs = m_shared->moveFinishedNs.take(commandId);
+                if (m_episode) m_episode->moved(finishedNs, stage);
                 if (m_shared->failedMoves.contains(commandId))
                 {
                     const QString error = m_shared->failedMoves.take(commandId);
@@ -201,6 +303,7 @@ namespace scopeone::core::internal
 
             ScopeOneCore* m_core;
             std::shared_ptr<SkillManager::Shared> m_shared;
+            Episode* m_episode;
             QList<std::function<void(ScopeOneCore*)>> m_abortActions;
             int m_frameTimeoutMs{kFrameMarginMs};
         };
@@ -486,6 +589,7 @@ namespace scopeone::core::internal
                 return;
             }
             shared->finishedMoves.insert(commandId);
+            shared->moveFinishedNs.insert(commandId, timestampNs());
             if (!success)
             {
                 shared->failedMoves.insert(commandId, errorMessage);
@@ -556,16 +660,28 @@ namespace scopeone::core::internal
             m_shared->frameCameraId.clear();
             m_shared->finishedMoves.clear();
             m_shared->failedMoves.clear();
+            m_shared->moveFinishedNs.clear();
+        }
+        // An episode folder is named by the local time the skill starts and the skill
+        std::shared_ptr<Episode> episode;
+        const QString episodeDirectory = m_core->episodeDirectory();
+        if (!episodeDirectory.isEmpty())
+        {
+            episode = std::make_shared<Episode>(QDir(episodeDirectory).filePath(
+                QStringLiteral("%1_%2").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz")), name)));
         }
         m_status = ScopeOneCore::SkillStatus{};
         m_status.state = ScopeOneCore::SkillState::Running;
         m_status.skill = name;
         m_status.message = QStringLiteral("Running %1").arg(name);
-        m_thread = std::thread([this, shared = m_shared, run = skill->run, name, parameters]()
+        m_status.episode = episode ? episode->folder() : QString();
+        m_thread = std::thread([this, shared = m_shared, run = skill->run, name, parameters, episode]()
         {
-            Context context(m_core, shared);
+            const quint64 startNs = timestampNs();
+            Context context(m_core, shared, episode.get());
             ScopeOneCore::SkillStatus status;
             status.skill = name;
+            status.episode = episode ? episode->folder() : QString();
             try
             {
                 status.result = run(context, parameters);
@@ -589,6 +705,17 @@ namespace scopeone::core::internal
                 const std::lock_guard lock(shared->mutex);
                 shared->running = false;
                 shared->frameCameraId.clear();
+            }
+            if (episode)
+            {
+                episode->finish({{QStringLiteral("skill"), name},
+                                 {QStringLiteral("parameters"), parameters},
+                                 {QStringLiteral("state"), ScopeOneCore::skillStateName(status.state)},
+                                 {QStringLiteral("message"), status.message},
+                                 {QStringLiteral("result"), status.result},
+                                 {QStringLiteral("startNs"), QString::number(startNs)},
+                                 {QStringLiteral("endNs"), QString::number(timestampNs())},
+                                 {QStringLiteral("clock"), QStringLiteral("nanoseconds since the Unix epoch, system clock")}});
             }
             QMetaObject::invokeMethod(this, [this, status, abortActions = context.abortActions()]()
             {
