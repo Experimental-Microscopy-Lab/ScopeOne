@@ -442,11 +442,7 @@ namespace scopeone::core::internal
         QJsonObject autofocus(Context& context, const QJsonObject& parameters)
         {
             const QString camera = parameters.value(QStringLiteral("cameraId")).toString();
-            QString stage = parameters.value(QStringLiteral("zStageId")).toString();
-            if (stage.isEmpty())
-            {
-                stage = context.onCore([](ScopeOneCore* core) { return core->currentFocusDevice(); });
-            }
+            const QString stage = parameters.value(QStringLiteral("zStageId")).toString();
             // The defaults of Micro-Manager's OughtaFocus, search range 10 um and z step 1 um
             const double rangeUm = parameters.value(QStringLiteral("rangeUm")).toDouble(10.0);
             const double stepUm = parameters.value(QStringLiteral("stepUm")).toDouble(1.0);
@@ -501,11 +497,7 @@ namespace scopeone::core::internal
         QJsonObject autofocusLearned(Context& context, const QJsonObject& parameters)
         {
             const QString camera = parameters.value(QStringLiteral("cameraId")).toString();
-            QString stage = parameters.value(QStringLiteral("zStageId")).toString();
-            if (stage.isEmpty())
-            {
-                stage = context.onCore([](ScopeOneCore* core) { return core->currentFocusDevice(); });
-            }
+            const QString stage = parameters.value(QStringLiteral("zStageId")).toString();
             const DefocusModel model = defocusModelLoader()(parameters.value(QStringLiteral("modelPath")).toString());
             const double stepUm = parameters.value(QStringLiteral("stepUm")).toDouble();
             const double rangeUm = parameters.value(QStringLiteral("rangeUm")).toDouble();
@@ -677,7 +669,8 @@ namespace scopeone::core::internal
                 {QStringLiteral("autofocus"),
                  QStringLiteral("Sweeps the focus over a range, coarse then fine, and moves to the z of the "
                                 "highest normalized variance. Returns to the start z on failure."),
-                 {{QStringLiteral("cameraId"), QStringLiteral("string"), true, false, QStringLiteral("Camera to focus with")},
+                 {{QStringLiteral("cameraId"), QStringLiteral("string"), false, false,
+                   QStringLiteral("Camera to focus with, the first camera by default")},
                   {QStringLiteral("zStageId"), QStringLiteral("string"), false, false,
                    QStringLiteral("Z stage, the device of the Focus role by default")},
                   {QStringLiteral("rangeUm"), QStringLiteral("number"), false, true,
@@ -696,7 +689,8 @@ namespace scopeone::core::internal
                                 "an ONNX file with one input [1, 2, height, width] of float32, the two frames each "
                                 "divided by its mean, and one output, the defocus z - z_focus of the first frame "
                                 "in um. Returns to the start z on failure."),
-                 {{QStringLiteral("cameraId"), QStringLiteral("string"), true, false, QStringLiteral("Camera to focus with")},
+                 {{QStringLiteral("cameraId"), QStringLiteral("string"), false, false,
+                   QStringLiteral("Camera to focus with, the first camera by default")},
                   {QStringLiteral("zStageId"), QStringLiteral("string"), false, false,
                    QStringLiteral("Z stage, the device of the Focus role by default")},
                   {QStringLiteral("modelPath"), QStringLiteral("string"), true, false, QStringLiteral("ONNX model file")},
@@ -714,18 +708,21 @@ namespace scopeone::core::internal
                  QStringLiteral("Moves the XY stage in x and in y, from 1 um up to a step that shifts the image "
                                 "a quarter of the frame, measures the image shift and stores the camera to stage "
                                 "transform and the pixel size of the camera"),
-                 {{QStringLiteral("cameraId"), QStringLiteral("string"), true, false, QStringLiteral("Camera to calibrate")},
-                  {QStringLiteral("xyStageId"), QStringLiteral("string"), true, false, QStringLiteral("XY stage")},
+                 {{QStringLiteral("cameraId"), QStringLiteral("string"), false, false,
+                   QStringLiteral("Camera to calibrate, the first camera by default")},
+                  {QStringLiteral("xyStageId"), QStringLiteral("string"), false, false,
+                   QStringLiteral("XY stage, the device of the XYStage role by default")},
                   {QStringLiteral("settleMs"), QStringLiteral("integer"), false, false,
                    QStringLiteral("Wait after each move before a frame is taken, 150 by default")}},
                  calibrateStage},
                 {QStringLiteral("find_targets"),
                  QStringLiteral("Finds bright spots in one frame, brightest first, as local maxima that rise snr "
-                                "times the noise above the background. With xyStageId and calibrate_stage done, "
+                                "times the noise above the background. After calibrate_stage, "
                                 "each target also gets stageX and stageY, the stage position that centres it."),
-                 {{QStringLiteral("cameraId"), QStringLiteral("string"), true, false, QStringLiteral("Camera to look with")},
+                 {{QStringLiteral("cameraId"), QStringLiteral("string"), false, false,
+                   QStringLiteral("Camera to look with, the first camera by default")},
                   {QStringLiteral("xyStageId"), QStringLiteral("string"), false, false,
-                   QStringLiteral("XY stage, for the stage positions of the targets")},
+                   QStringLiteral("XY stage for the stage positions of the targets, the device of the XYStage role by default")},
                   {QStringLiteral("snr"), QStringLiteral("number"), false, true,
                    QStringLiteral("Height above the background in noise standard deviations, 5 by default")},
                   {QStringLiteral("separationPx"), QStringLiteral("integer"), false, true,
@@ -736,8 +733,10 @@ namespace scopeone::core::internal
                 {QStringLiteral("center"),
                  QStringLiteral("Moves the XY stage so that a pixel of the camera frame comes to the centre. "
                                 "Needs calibrate_stage first."),
-                 {{QStringLiteral("cameraId"), QStringLiteral("string"), true, false, QStringLiteral("Camera of the pixel")},
-                  {QStringLiteral("xyStageId"), QStringLiteral("string"), true, false, QStringLiteral("XY stage")},
+                 {{QStringLiteral("cameraId"), QStringLiteral("string"), false, false,
+                   QStringLiteral("Camera of the pixel, the first camera by default")},
+                  {QStringLiteral("xyStageId"), QStringLiteral("string"), false, false,
+                   QStringLiteral("XY stage, the device of the XYStage role by default")},
                   {QStringLiteral("x"), QStringLiteral("number"), true, false, QStringLiteral("Pixel column")},
                   {QStringLiteral("y"), QStringLiteral("number"), true, false, QStringLiteral("Pixel row")}},
                  center},
@@ -856,6 +855,17 @@ namespace scopeone::core::internal
             if (parameter.type == QStringLiteral("string") && parameters.contains(parameter.name))
             {
                 parameters.insert(parameter.name, parameters.value(parameter.name).toString().trimmed());
+            }
+        }
+        // A device left out is the one of its role, as Micro-Manager uses the core's default camera and stages
+        const QHash<QString, QString> defaults{{QStringLiteral("cameraId"), m_core->cameraIds().value(0)},
+                                               {QStringLiteral("xyStageId"), m_core->currentXYStageDevice()},
+                                               {QStringLiteral("zStageId"), m_core->currentFocusDevice()}};
+        for (const SkillParameter& parameter : skill->parameters)
+        {
+            if (defaults.contains(parameter.name) && parameters.value(parameter.name).toString().isEmpty())
+            {
+                parameters.insert(parameter.name, defaults.value(parameter.name));
             }
         }
         const QString error = checkParameters(*skill, parameters);
