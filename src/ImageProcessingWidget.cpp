@@ -39,6 +39,7 @@
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QSpinBox>
+#include <QStyledItemDelegate>
 #include <QStackedWidget>
 #include <QVBoxLayout>
 #include <QMouseEvent>
@@ -55,6 +56,37 @@ namespace scopeone::ui
         using ProcessingModuleInfo = scopeone::core::ScopeOneCore::ProcessingModuleInfo;
         using ProcessingParameterDescriptor = scopeone::core::ProcessingParameterDescriptor;
         using ProcessingParameterType = scopeone::core::ProcessingParameterType;
+
+        constexpr int kProviderRole = Qt::UserRole + 1;
+
+        // Shows a step's name on the left and its library dimmed on the right, so the names line up
+        // and the libraries form a column of their own
+        class ModuleTypeDelegate final : public QStyledItemDelegate
+        {
+        public:
+            using QStyledItemDelegate::QStyledItemDelegate;
+
+            void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+            {
+                QStyledItemDelegate::paint(painter, option, index);
+                QStyleOptionViewItem item(option);
+                initStyleOption(&item, index);
+                const QRect textRect = item.widget->style()->subElementRect(QStyle::SE_ItemViewItemText, &item, item.widget);
+                painter->save();
+                painter->setPen(item.palette.color((item.state & QStyle::State_Selected) ? QPalette::HighlightedText
+                                                                                          : QPalette::PlaceholderText));
+                painter->drawText(textRect.adjusted(0, 0, -6, 0), Qt::AlignRight | Qt::AlignVCenter,
+                                  index.data(kProviderRole).toString());
+                painter->restore();
+            }
+
+            QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
+            {
+                QSize size = QStyledItemDelegate::sizeHint(option, index);
+                size.rwidth() += option.fontMetrics.horizontalAdvance(index.data(kProviderRole).toString()) + 24;
+                return size;
+            }
+        };
 
         // Size a push button to its text instead of the style's minimum button width
         void fitButtonToText(QPushButton* button)
@@ -870,6 +902,8 @@ namespace scopeone::ui
         m_moduleTypeCombo->setInsertPolicy(QComboBox::NoInsert);
         m_moduleTypeCombo->completer()->setFilterMode(Qt::MatchContains);
         m_moduleTypeCombo->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+        m_moduleTypeCombo->setItemDelegate(new ModuleTypeDelegate(m_moduleTypeCombo));
+        m_moduleTypeCombo->completer()->popup()->setItemDelegate(new ModuleTypeDelegate(m_moduleTypeCombo));
         m_moduleTypeCombo->lineEdit()->setPlaceholderText(tr("Search or pick a step..."));
         connect(m_moduleTypeCombo->lineEdit(), &QLineEdit::returnPressed, this, [this]()
         {
@@ -1522,8 +1556,8 @@ namespace scopeone::ui
         storePresets(settings, presets);
     }
 
-    // The steps are listed by name as Core sorts them, each with its provider, so the versions of one
-    // operation are listed together, and the box finds them by any part of the name
+    // The steps are listed by name as Core sorts them, each with its provider beside it, so the versions
+    // of one operation are listed together, and the box finds them by any part of the name
     void ImageProcessingWidget::fillModuleTypes()
     {
         const QString current = m_moduleTypeCombo->currentData().toString();
@@ -1536,8 +1570,9 @@ namespace scopeone::ui
         }
         for (const ProcessingModuleDescriptor& descriptor : m_scopeonecore->availableProcessingModules())
         {
-            m_moduleTypeCombo->addItem(tr("%1 (%2)").arg(descriptor.name, providerNames.value(descriptor.providerId)),
-                                       descriptor.id);
+            m_moduleTypeCombo->addItem(descriptor.name, descriptor.id);
+            m_moduleTypeCombo->setItemData(m_moduleTypeCombo->count() - 1, providerNames.value(descriptor.providerId),
+                                           kProviderRole);
         }
         m_moduleTypeCombo->setCurrentIndex((std::max)(0, m_moduleTypeCombo->findData(current)));
     }
