@@ -348,6 +348,11 @@ namespace scopeone::ui
                 }
                 for (const ProcessingParameterDescriptor& parameter : info.descriptor().parameters)
                 {
+                    // A choice with one option, such as the only device of a module, leaves nothing to pick
+                    if (parameter.type == ProcessingParameterType::Choice && parameter.choices.size() < 2)
+                    {
+                        continue;
+                    }
                     QWidget* editor = createEditor(parameter,
                                                    info.parameters().value(parameter.key,
                                                                            parameter.defaultValue),

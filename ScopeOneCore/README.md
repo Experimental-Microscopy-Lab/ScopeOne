@@ -158,7 +158,9 @@ The installed headers in `include/scopeone/` and `sdk/include/scopeone/` are the
 
 ## Processing Modules
 
-Processing modules come from providers, the processing counterpart of the hardware providers. A provider is one source of modules: an algorithm library whose operations become modules (`opencv`, `cuda` for ScopeOne's own CUDA kernels, `onnx`), ScopeOne's own algorithms that are more than one library call (`scopeone`, such as iSCAT and background calibration), or the user's scripts (`python`). Each provider translates its library's terms into module descriptors in one place, so the GUI, the Local API, Python and MCP see only ScopeOne's terms. A module id is the provider id, a dot and the operation, such as `opencv.gaussian_blur` or `cuda.gaussian_blur`, and the versions of one operation from different providers are offered side by side. A provider that cannot run on the computer, such as `cuda` without a CUDA device, reports why and offers no modules.
+Processing modules come from providers, the processing counterpart of the hardware providers. A provider says whose algorithm a module is and is named after it: a library (`opencv`, `onnx` for ONNX Runtime), ScopeOne's own algorithms (`scopeone`, such as iSCAT, background calibration and the CUDA kernels of ScopeOne), or the user's scripts (`python`). A library added later, such as a GPU deconvolution library, is one more provider named after the library. Each provider translates its library's terms into module descriptors in one place, so the GUI, the Local API, Python and MCP see only ScopeOne's terms. A module id is the provider id, a dot and the operation, such as `opencv.median_blur`, and the versions of one operation from different providers are offered side by side, each with its provider in the list. A provider that cannot run on the computer reports why and offers no modules.
+
+Where a module runs is its parameter `device`, not its provider. A module can have one implementation on the CPU and one on the GPU under the same id; Core then offers one module whose Device lists the devices of this computer, and the same module added twice, once on each device, compares them.
 
 Every C++ processing method is a `ProcessingModule` that self-registers with its provider at the end of its `.cpp` file:
 
@@ -174,14 +176,14 @@ SCOPEONE_REGISTER_PROCESSING_MODULE(
 ```
 
 - Parameters are declared with `integerParameter`, `realParameter`, `booleanParameter`, and `choiceParameter` (`internal/processing/ProcessingParameters.h`).
-- A provider built into Core is added once with `SCOPEONE_REGISTER_PROCESSING_PROVIDER` (see `cuda/CudaDevice.cpp`). A module whose descriptor depends on the computer, such as the ONNX Runtime execution providers, calls `addBuiltInProcessingModule` with a function that makes it when the registry is built (see `inference/OnnxInferenceModule.cpp`).
+- A provider built into Core is added once with `addBuiltInProcessingProvider` (see `processing/ProcessingModuleRegistry.cpp`). A GPU implementation of a module registers with `SCOPEONE_REGISTER_PROCESSING_MODULE_ON(Module, provider, GPU, available, ...)` under the id of the module (see `processing/modules/MedianBlurModule.cpp`, `cuda/CudaGaussianBlurModule.cpp`). A module whose descriptor depends on the computer, such as the ONNX Runtime execution providers, calls `addBuiltInProcessingModule` with a function that makes it when the registry is built (see `inference/OnnxInferenceModule.cpp`).
 - CMake globs Core sources by folder, so adding a new module requires only adding its source file. The processing list is sorted alphabetically by name.
 
 ---
 
 ## CUDA Modules
 
-CUDA modules provide GPU-accelerated counterparts to CPU processing steps. They are compiled into Core when CUDA is enabled, belong to the provider `cuda`, share the CPU module's parameter keys and name, and use IDs prefixed with `cuda.`, so CPU and GPU variants appear side by side.
+CUDA modules provide GPU-accelerated counterparts to CPU processing steps. They are compiled into Core when CUDA is enabled and register as the GPU implementation of a `scopeone` module, with the id and parameter keys of its CPU implementation when it has one, so one module runs on either device.
 
 `CudaModule` handles host↔device transfers: it uploads frames into a 2D float `GpuImage`, invokes `processDevice`, and converts the result back to 8-bit or 16-bit output.
 
@@ -207,7 +209,7 @@ namespace scopeone::core::internal::cuda
     class CudaInvertModule : public CudaModule
     {
     public:
-        QString id() const override { return QStringLiteral("cuda.invert"); }
+        QString id() const override { return QStringLiteral("scopeone.invert"); }
         QString name() const override { return QStringLiteral("Invert"); }
         QVariantMap parameters() const override { return {}; }
         void setParameters(const QVariantMap&) override {}
@@ -226,6 +228,7 @@ namespace scopeone::core::internal::cuda
 // src/cuda/CudaInvertModule.cpp
 #include "internal/cuda/CudaInvertModule.h"
 
+#include "internal/cuda/CudaDevice.h"
 #include "internal/cuda/CudaInvertKernels.h"
 #include "internal/processing/ProcessingModuleRegistry.h"
 
@@ -238,8 +241,9 @@ namespace scopeone::core::internal::cuda
     }
 }
 
-SCOPEONE_REGISTER_PROCESSING_MODULE(scopeone::core::internal::cuda::CudaInvertModule, "cuda",
-                                    QStringLiteral("cuda.invert"), QStringLiteral("Invert"), 1, {})
+SCOPEONE_REGISTER_PROCESSING_MODULE_ON(scopeone::core::internal::cuda::CudaInvertModule, "scopeone", GPU,
+                                       scopeone::core::internal::cuda::isCudaDeviceAvailable,
+                                       QStringLiteral("scopeone.invert"), QStringLiteral("Invert"), 1, {})
 ```
 
 ```cpp

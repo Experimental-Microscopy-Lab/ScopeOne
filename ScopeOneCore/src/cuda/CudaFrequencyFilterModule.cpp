@@ -2,6 +2,7 @@
 
 #include "internal/cuda/CudaFrequencyFilterKernels.h"
 #include "internal/processing/ProcessingModuleRegistry.h"
+#include "internal/cuda/CudaDevice.h"
 #include "internal/processing/ProcessingParameters.h"
 
 #include <algorithm>
@@ -22,7 +23,7 @@ namespace scopeone::core::internal::cuda
 
     QString CudaFrequencyFilterModule::id() const
     {
-        return QStringLiteral("cuda.frequency_filter");
+        return QStringLiteral("scopeone.frequency_filter");
     }
 
     QString CudaFrequencyFilterModule::name() const
@@ -159,10 +160,12 @@ namespace scopeone::core::internal::cuda
     }
 }
 
-SCOPEONE_REGISTER_PROCESSING_MODULE(
+SCOPEONE_REGISTER_PROCESSING_MODULE_ON(
     scopeone::core::internal::cuda::CudaFrequencyFilterModule,
-    "cuda",
-    QStringLiteral("cuda.frequency_filter"),
+    "scopeone",
+    GPU,
+    scopeone::core::internal::cuda::isCudaDeviceAvailable,
+    QStringLiteral("scopeone.frequency_filter"),
     QStringLiteral("Frequency Domain Filter"),
     1,
     {scopeone::core::internal::choiceParameter(

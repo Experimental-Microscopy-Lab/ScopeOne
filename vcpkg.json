@@ -6,7 +6,7 @@
     {
       "name": "opencv4",
       "default-features": false,
-      "features": ["fs", "intrinsics", "jpeg", "png", "thread", "tiff", "webp"]
+      "features": ["fs", "intrinsics", "jpeg", "opencl", "png", "thread", "tiff", "webp"]
     },
     "pocketfft",
     {

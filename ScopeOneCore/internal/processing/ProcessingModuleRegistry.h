@@ -40,9 +40,20 @@ namespace scopeone::core::internal
         QString (*unavailableReason)();
     };
 
+    enum class ProcessingDevice
+    {
+        CPU,
+        GPU
+    };
+
+    // One implementation of a module. Implementations of one module id on different devices
+    // become one module with a Device parameter that lists the devices of this computer.
     struct BuiltInProcessingModule
     {
         QString providerId;
+        ProcessingDevice device;
+        // Whether the device can run it on this computer, always when null
+        bool (*available)();
         // Called when a registry is built and not while Core is loaded, so a descriptor that
         // depends on the computer, such as the ONNX Runtime execution providers, is made then
         ProcessingModuleDescriptor (*describe)();
@@ -54,24 +65,20 @@ namespace scopeone::core::internal
     bool addBuiltInProcessingModule(const BuiltInProcessingModule& module);
 }
 
-// Adds a provider built into Core. UnavailableReason returns why it cannot be used on this
-// computer, or an empty string.
-#define SCOPEONE_REGISTER_PROCESSING_PROVIDER(Id, Name, UnavailableReason)                        \
-    namespace                                                                                    \
-    {                                                                                            \
-        [[maybe_unused]] const bool processingProviderRegistered =                               \
-            ::scopeone::core::internal::addBuiltInProcessingProvider(                            \
-                {QStringLiteral(Id), QStringLiteral(Name), UnavailableReason});                  \
-    }
-
-// Adds one module with its descriptor to the provider ProviderId. Placed once at the end of the
-// module's source file, so the registry and the processing list need no change.
+// Adds the CPU implementation of a module with its descriptor to the provider ProviderId. Placed
+// once at the end of the module's source file, so the registry and the processing list need no change.
 #define SCOPEONE_REGISTER_PROCESSING_MODULE(Module, ProviderId, ...)                             \
+    SCOPEONE_REGISTER_PROCESSING_MODULE_ON(Module, ProviderId, CPU, nullptr, __VA_ARGS__)
+
+// Adds the implementation of a module on Device, which Available says the computer has
+#define SCOPEONE_REGISTER_PROCESSING_MODULE_ON(Module, ProviderId, Device, Available, ...)       \
     namespace                                                                                    \
     {                                                                                            \
         [[maybe_unused]] const bool processingModuleRegistered =                                 \
             ::scopeone::core::internal::addBuiltInProcessingModule(                              \
                 {QStringLiteral(ProviderId),                                                     \
+                 ::scopeone::core::internal::ProcessingDevice::Device,                           \
+                 Available,                                                                      \
                  []() { return ::scopeone::core::ProcessingModuleDescriptor{__VA_ARGS__}; },     \
                  []() -> std::unique_ptr<::scopeone::core::ProcessingModule>                     \
                  { return std::make_unique<Module>(); }});                                       \
