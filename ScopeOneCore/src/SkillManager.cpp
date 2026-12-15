@@ -325,13 +325,115 @@ namespace scopeone::core::internal
             return view;
         }
 
-        // Normalized variance, sum((I-mean)^2)/(N*mean), as Micro-Manager's OughtaFocus offers it
-        double normalizedVariance(const ImageFrame& frame)
+        // Normalized variance, sum((I-mean)^2)/(N*mean), as Micro-Manager's OughtaFocus offers it, of the
+        // whole frame or of a square of regionPx at its centre
+        double normalizedVariance(const ImageFrame& frame, int regionPx)
         {
+            cv::Mat image = pixels(frame);
+            if (regionPx > 0)
+            {
+                const int width = std::min(regionPx, image.cols);
+                const int height = std::min(regionPx, image.rows);
+                image = image(cv::Rect((image.cols - width) / 2, (image.rows - height) / 2, width, height));
+            }
             cv::Scalar mean;
             cv::Scalar stdDev;
-            cv::meanStdDev(pixels(frame), mean, stdDev);
+            cv::meanStdDev(image, mean, stdDev);
             return stdDev[0] * stdDev[0] / mean[0];
+        }
+
+        double median(cv::Mat values)
+        {
+            std::vector<float> list(values.begin<float>(), values.end<float>());
+            const auto middle = list.begin() + static_cast<std::ptrdiff_t>(list.size() / 2);
+            std::nth_element(list.begin(), middle, list.end());
+            return *middle;
+        }
+
+        // Bright spots in one frame, as local maxima of the frame smoothed by a Gaussian of one pixel
+        // that rise snr times the noise above the background, placed to a fraction of a pixel by the
+        // centroid of the 3 x 3 pixels around each maximum. The background is the median and the
+        // noise 1.4826 times the median absolute deviation, which estimate the level and the standard
+        // deviation of the background without the spots. With the camera to stage transform and an XY
+        // stage, each spot also gets the stage position that brings it to the image centre.
+        QJsonObject findTargets(Context& context, const QJsonObject& parameters)
+        {
+            const QString camera = parameters.value(QStringLiteral("cameraId")).toString();
+            const QString stage = parameters.value(QStringLiteral("xyStageId")).toString();
+            const double snr = parameters.value(QStringLiteral("snr")).toDouble(5.0);
+            const int separationPx = parameters.value(QStringLiteral("separationPx")).toInt(5);
+            const int maxTargets = parameters.value(QStringLiteral("maxTargets")).toInt(20);
+
+            context.useCamera(camera);
+            const ImageFrame frame = context.frameAfterSettle(camera, 0);
+            cv::Mat image;
+            pixels(frame).convertTo(image, CV_32F);
+            cv::GaussianBlur(image, image, cv::Size(), 1.0);
+            const double background = median(image);
+            const double noise = 1.4826 * median(cv::abs(image - background));
+            cv::Mat dilated;
+            cv::dilate(image, dilated, cv::getStructuringElement(cv::MORPH_RECT,
+                                                                 cv::Size(2 * separationPx + 1, 2 * separationPx + 1)));
+            struct Spot
+            {
+                double x;
+                double y;
+                double height;
+            };
+            std::vector<Spot> spots;
+            for (int y = 0; y < image.rows; ++y)
+            {
+                for (int x = 0; x < image.cols; ++x)
+                {
+                    const float value = image.at<float>(y, x);
+                    if (value == dilated.at<float>(y, x) && value - background > snr * noise
+                        && x > 0 && y > 0 && x < image.cols - 1 && y < image.rows - 1)
+                    {
+                        double sum = 0.0;
+                        double sumX = 0.0;
+                        double sumY = 0.0;
+                        for (int dy = -1; dy <= 1; ++dy)
+                        {
+                            for (int dx = -1; dx <= 1; ++dx)
+                            {
+                                const double weight = std::max(0.0, image.at<float>(y + dy, x + dx) - background);
+                                sum += weight;
+                                sumX += weight * dx;
+                                sumY += weight * dy;
+                            }
+                        }
+                        spots.push_back({x + sumX / sum, y + sumY / sum, value - background});
+                    }
+                }
+            }
+            std::sort(spots.begin(), spots.end(), [](const Spot& a, const Spot& b) { return a.height > b.height; });
+
+            std::optional<std::array<double, 4>> affine;
+            QPointF position;
+            if (!stage.isEmpty())
+            {
+                affine = context.onCore([camera](ScopeOneCore* core) { return core->cameraStageAffine(camera); });
+                position = context.readXY(stage);
+            }
+            QJsonArray targets;
+            for (std::size_t i = 0; i < spots.size() && static_cast<int>(i) < maxTargets; ++i)
+            {
+                QJsonObject target{{QStringLiteral("x"), spots[i].x},
+                                   {QStringLiteral("y"), spots[i].y},
+                                   {QStringLiteral("height"), spots[i].height}};
+                if (affine)
+                {
+                    const double px = spots[i].x - (frame.width - 1) / 2.0;
+                    const double py = spots[i].y - (frame.height - 1) / 2.0;
+                    target.insert(QStringLiteral("stageX"), position.x() + (*affine)[0] * px + (*affine)[1] * py);
+                    target.insert(QStringLiteral("stageY"), position.y() + (*affine)[2] * px + (*affine)[3] * py);
+                }
+                targets.append(target);
+            }
+            return {{QStringLiteral("targets"), targets},
+                    {QStringLiteral("found"), static_cast<int>(spots.size())},
+                    {QStringLiteral("background"), background},
+                    {QStringLiteral("noise"), noise}};
         }
 
         // Sweeps start z +- rangeUm/2 in stepUm steps, then the best z +- stepUm in stepUm/5 steps,
@@ -348,6 +450,7 @@ namespace scopeone::core::internal
             const double rangeUm = parameters.value(QStringLiteral("rangeUm")).toDouble();
             const double stepUm = parameters.value(QStringLiteral("stepUm")).toDouble();
             const int settleMs = parameters.value(QStringLiteral("settleMs")).toInt(150);
+            const int regionPx = parameters.value(QStringLiteral("regionPx")).toInt(0);
 
             context.useCamera(camera);
             const double startZ = context.readZ(stage);
@@ -369,7 +472,7 @@ namespace scopeone::core::internal
                 {
                     const double z = firstZ + i * step;
                     context.moveZTo(stage, z);
-                    const double metric = normalizedVariance(context.frameAfterSettle(camera, settleMs));
+                    const double metric = normalizedVariance(context.frameAfterSettle(camera, settleMs), regionPx);
                     samples.append(QJsonObject{{QStringLiteral("z"), z}, {QStringLiteral("metric"), metric}});
                     minZ = samples.size() == 1 ? z : std::min(minZ, z);
                     maxZ = samples.size() == 1 ? z : std::max(maxZ, z);
@@ -558,7 +661,10 @@ namespace scopeone::core::internal
                   {QStringLiteral("stepUm"), QStringLiteral("number"), true, true,
                    QStringLiteral("Coarse step in um. The fine sweep uses a fifth of it")},
                   {QStringLiteral("settleMs"), QStringLiteral("integer"), false, false,
-                   QStringLiteral("Wait after each move before a frame is taken, 150 by default")}},
+                   QStringLiteral("Wait after each move before a frame is taken, 150 by default")},
+                  {QStringLiteral("regionPx"), QStringLiteral("integer"), false, false,
+                   QStringLiteral("Side of a square at the image centre the metric is taken in, the whole "
+                                  "frame by default, so that a target brought to the centre is focused")}},
                  autofocus},
                 {QStringLiteral("autofocus_learned"),
                  QStringLiteral("Focuses with a learned model in a few frames: takes a frame at z and one stepUm "
@@ -590,6 +696,20 @@ namespace scopeone::core::internal
                   {QStringLiteral("settleMs"), QStringLiteral("integer"), false, false,
                    QStringLiteral("Wait after each move before a frame is taken, 150 by default")}},
                  calibrateStage},
+                {QStringLiteral("find_targets"),
+                 QStringLiteral("Finds bright spots in one frame, brightest first, as local maxima that rise snr "
+                                "times the noise above the background. With xyStageId and calibrate_stage done, "
+                                "each target also gets stageX and stageY, the stage position that centres it."),
+                 {{QStringLiteral("cameraId"), QStringLiteral("string"), true, false, QStringLiteral("Camera to look with")},
+                  {QStringLiteral("xyStageId"), QStringLiteral("string"), false, false,
+                   QStringLiteral("XY stage, for the stage positions of the targets")},
+                  {QStringLiteral("snr"), QStringLiteral("number"), false, true,
+                   QStringLiteral("Height above the background in noise standard deviations, 5 by default")},
+                  {QStringLiteral("separationPx"), QStringLiteral("integer"), false, true,
+                   QStringLiteral("Smallest distance between two targets in pixels, 5 by default")},
+                  {QStringLiteral("maxTargets"), QStringLiteral("integer"), false, true,
+                   QStringLiteral("Most targets returned, 20 by default")}},
+                 findTargets},
                 {QStringLiteral("center"),
                  QStringLiteral("Moves the XY stage so that a pixel of the camera frame comes to the centre. "
                                 "Needs calibrate_stage first."),
