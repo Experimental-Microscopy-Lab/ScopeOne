@@ -16,7 +16,7 @@
 
 - **Live view** — Stream a camera feed into a napari image layer with automatic physical pixel scaling (`µm`).
 - **Snap** — Capture the current frame into its own standalone napari layer for inspection or analysis.
-- **Hardware controls** — Switch cameras, adjust exposure (`ms`), and apply Micro-Manager / ScopeOne configuration presets directly from the dock.
+- **Hardware controls** — Switch cameras, adjust exposure (`ms`), and apply configuration presets directly from the dock.
 - **Time & Z-stack recording** — Acquire time series and relative Z-stacks as OME-TIFFs that automatically open as a single axis-labeled (`t`, `z`, `y`, `x`), physically scaled napari layer.
 - **Built-in console integration** — The active [`scopeone.ScopeOne`](https://github.com/Experimental-Microscopy-Lab/ScopeOne/blob/main/ScopeOneCore/python/scopeone/README.md) client is automatically available as `scope` in napari's Python console.
 - **Headless or desktop backend** — Works with either the full ScopeOne desktop app or `ScopeOne --headless`.
@@ -66,7 +66,7 @@ python -m pip install -e ScopeOneCore/python/scopeone -e ScopeOneCore/python/nap
 | Section | Controls | What it does |
 | --- | --- | --- |
 | **Camera** | `Camera`, `Exposure (ms)`, **Live**, **Snap** | Select camera, set exposure, toggle live streaming (`ScopeOne <camera>` layer), or grab a standalone `Snap N` layer. |
-| **Presets** | One dropdown per config group | View and switch Micro-Manager / ScopeOne configuration presets; refreshes automatically when configs are loaded or unloaded. |
+| **Presets** | One dropdown per config group | View and switch configuration presets; refreshes automatically when configs are loaded or unloaded. |
 | **Record (Z relative to the focus)** | `Time points`, `Interval (ms)`, `Z from / Z to / Z step (µm)`, `Folder`, `Name`, **Record** | Runs an OME-TIFF experiment relative to the current Z focus and automatically opens the completed stack in napari with `T/Z/Y/X` scale and units. |
 
 ---

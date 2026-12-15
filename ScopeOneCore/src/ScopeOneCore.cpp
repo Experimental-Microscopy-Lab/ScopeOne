@@ -2006,7 +2006,7 @@ namespace scopeone::core
         for (const HardwareDeviceDescriptor& device
              : m_managers->hardwareRuntime->devices())
         {
-            const QString logicalId = device.logicalId.trimmed();
+            const QString logicalId = device.deviceId.trimmed();
             if (device.kind == HardwareDeviceKind::Camera
                 && !logicalId.isEmpty()
                 && !nextCameraIds.contains(logicalId))
@@ -2260,9 +2260,9 @@ namespace scopeone::core
                 for (const HardwareDeviceDescriptor& device : m_managers->hardwareRuntime->devices())
                 {
                     if (device.kind == HardwareDeviceKind::Camera
-                        && !result.cameraIds.contains(device.logicalId))
+                        && !result.cameraIds.contains(device.deviceId))
                     {
-                        result.cameraIds.append(device.logicalId);
+                        result.cameraIds.append(device.deviceId);
                     }
                 }
                 // The startup settings of the ScopeOne devices go over the DriverHosts, which the
@@ -4093,7 +4093,7 @@ namespace scopeone::core
         {
             if (device.kind == HardwareDeviceKind::XYStage)
             {
-                devices.append(device.logicalId);
+                devices.append(device.deviceId);
             }
         }
         return devices;
@@ -4110,7 +4110,7 @@ namespace scopeone::core
         {
             if (device.kind == HardwareDeviceKind::ZStage)
             {
-                devices.append(device.logicalId);
+                devices.append(device.deviceId);
             }
         }
         return devices;
@@ -4137,6 +4137,15 @@ namespace scopeone::core
             return {};
         }
         return m_managers->hardwareRuntime->defaultZStage();
+    }
+
+    QString ScopeOneCore::channelGroup() const
+    {
+        if (m_configurationOperationRunning)
+        {
+            return {};
+        }
+        return m_managers->hardwareRuntime->channelGroup();
     }
 
     // Read the current XY stage position through its provider
@@ -4641,7 +4650,7 @@ namespace scopeone::core
         QStringList devices;
         for (const HardwareDeviceDescriptor& device : hardwareDevices())
         {
-            devices.append(device.logicalId);
+            devices.append(device.deviceId);
         }
         return devices;
     }

@@ -76,7 +76,7 @@ namespace scopeone::core::internal
         {
             if (device.kind == HardwareDeviceKind::ZStage)
             {
-                m_zStages.insert(device.logicalId);
+                m_zStages.insert(device.deviceId);
             }
         }
     }
@@ -124,7 +124,7 @@ namespace scopeone::core::internal
         }
         QReadLocker locker(&m_camerasLock);
         return std::none_of(m_devices.cbegin(), m_devices.cend(), [&](const HardwareDeviceDescriptor& device)
-                            { return device.logicalId == setting.value; });
+                            { return device.deviceId == setting.value; });
     }
 
     QString MicroManagerProvider::role(const QString& role) const

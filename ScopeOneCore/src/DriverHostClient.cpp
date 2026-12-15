@@ -276,7 +276,7 @@ namespace scopeone::core::internal
             descriptor.version = response.value(driverhost::kProviderVersionField).toString();
             if (descriptor.id != m_providerId)
             {
-                if (errorMessage) *errorMessage = QStringLiteral("Provider identity mismatch");
+                if (errorMessage) *errorMessage = QStringLiteral("Driver identity mismatch");
                 cleanup();
                 return false;
             }
@@ -291,10 +291,10 @@ namespace scopeone::core::internal
                 const QJsonObject object = value.toObject();
                 HardwareDeviceDescriptor device;
                 const QString deviceId = object.value(driverhost::kDeviceIdField).toString();
-                device.logicalId = m_devices.add(deviceId, logicalName(deviceArray.size(), deviceId));
+                device.deviceId = m_devices.add(deviceId, logicalName(deviceId));
                 device.providerId = descriptor.id;
-                device.providerDeviceId =
-                    object.value(driverhost::kProviderDeviceIdField).toString();
+                // The id the driver gives the device, which deviceId no longer holds
+                device.providerDeviceId = deviceId;
                 device.hardwareId = object.value(driverhost::kHardwareIdField).toString();
                 device.name = object.value(driverhost::kDeviceNameField).toString();
                 device.kind = driverhost::deviceKindFromName(
@@ -305,9 +305,9 @@ namespace scopeone::core::internal
                 device.endpoint = HardwareEndpointKind::DriverHost;
                 device.properties = object.value(driverhost::kDevicePropertiesField)
                                         .toObject().toVariantMap();
-                if (device.logicalId.trimmed().isEmpty()
-                    || device.logicalId != device.logicalId.trimmed()
-                    || logicalIds.contains(device.logicalId))
+                if (device.deviceId.trimmed().isEmpty()
+                    || device.deviceId != device.deviceId.trimmed()
+                    || logicalIds.contains(device.deviceId))
                 {
                     if (errorMessage)
                     {
@@ -316,7 +316,7 @@ namespace scopeone::core::internal
                     cleanup();
                     return false;
                 }
-                logicalIds.insert(device.logicalId);
+                logicalIds.insert(device.deviceId);
                 devices.append(device);
 
                 if (device.kind == HardwareDeviceKind::Camera)
@@ -328,29 +328,29 @@ namespace scopeone::core::internal
                         if (errorMessage)
                         {
                             *errorMessage = QStringLiteral("Camera '%1' has no shared memory mapping")
-                                                .arg(device.logicalId);
+                                                .arg(device.deviceId);
                         }
                         cleanup();
                         return false;
                     }
                     auto reader = std::make_shared<Reader>();
-                    reader->cameraId = device.logicalId;
+                    reader->cameraId = device.deviceId;
                     reader->shmKey = shmKey;
                     reader->shm = std::make_unique<QSharedMemory>(driverhost::sharedMemoryNativeKey(shmKey));
-                    m_readers.insert(device.logicalId, std::move(reader));
-                    m_cameraIds.append(device.logicalId);
+                    m_readers.insert(device.deviceId, std::move(reader));
+                    m_cameraIds.append(device.deviceId);
                 }
             }
             for (const QJsonValue& value : sourceArray)
             {
                 SignalSourceDescriptor source = hardwarestream::signalSourceDescriptorFromJson(value.toObject());
-                source.id = m_sources.add(source.id, logicalName(sourceArray.size(), source.id));
+                source.id = m_sources.add(source.id, logicalName(source.id));
                 signalSources.append(source);
             }
             for (const QJsonValue& value : daqArray)
             {
                 DaqDeviceDescriptor daq = hardwarestream::daqDeviceDescriptorFromJson(value.toObject());
-                daq.id = m_daqDevices.add(daq.id, logicalName(daqArray.size(), daq.id));
+                daq.id = m_daqDevices.add(daq.id, logicalName(daq.id));
                 daqDevices.append(daq);
             }
             // Everything downstream of the description reads logical ids. The cameras kept the ids
@@ -1005,16 +1005,18 @@ namespace scopeone::core::internal
             QString toLogical(const QString& id) const { return toLogicalId.value(id, id); }
         };
 
-        // The label for a single device, and the label with the id the driver gives each device for
-        // several. Numbering the devices in their order renamed every device after one that a
-        // driver added in the middle, so presets silently pointed at another device.
-        QString logicalName(qsizetype count, const QString& driverId) const
+        // The label for the device a driver gives the empty id, and the label with the id the driver
+        // gives each other device. Numbering the devices in their order renamed every device after one
+        // that a driver added in the middle, and leaving the id out of a driver's only device renamed it
+        // when a second one came, as a second card in a DAQ chassis does, so presets pointed at another
+        // device or at none.
+        QString logicalName(const QString& driverId) const
         {
             if (!m_rename)
             {
                 return {};
             }
-            return count == 1 ? m_providerId : QStringLiteral("%1.%2").arg(m_providerId, driverId);
+            return driverId.isEmpty() ? m_providerId : QStringLiteral("%1.%2").arg(m_providerId, driverId);
         }
 
         QString logicalStreamId(const QString& streamId) const
@@ -1927,7 +1929,7 @@ namespace scopeone::core::internal
                                [&normalized](const HardwareDeviceDescriptor& device)
                                {
                                    return device.kind == HardwareDeviceKind::Camera
-                                       && device.logicalId == normalized;
+                                       && device.deviceId == normalized;
                                });
         }
 

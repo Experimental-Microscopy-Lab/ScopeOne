@@ -12,7 +12,7 @@ ScopeOne runs each device in its own isolated `ScopeOne_DriverHost` process so a
 
 | Driver | Folder | Purpose & Reference Template |
 | --- | --- | --- |
-| **Example Camera** | [`ExampleCamera/`](ExampleCamera/) | Simulated camera rendering test patterns (template for `Camera` drivers). Also provides `Example Microscope`, a `Hub` combining a camera, a Z focus drive and an XY stage for the 3D Beads and USAF Target scenes, and a light device (`State` + `Power`). |
+| **Example Camera** | [`ExampleCamera/`](ExampleCamera/) | Simulated camera rendering test patterns (template for `Camera` drivers). Also provides `Example Microscope`, a `Hub` combining a camera, a Z stage and an XY stage for the 3D Beads and USAF Target scenes, and a light device (`State` + `Power`). |
 | **Example PMT** | [`ExamplePmt/`](ExamplePmt/) | Simulated PMT (template for `SignalSource` drivers). |
 | **NI-DAQmx** | [`NIDaqmx/`](NIDaqmx/) | National Instruments DAQ devices via the NI-DAQmx runtime. Exposes timed DAQ tasks (`Daq`) and analog inputs as `SignalSource` channels sharing one sample clock. |
 | **Serial Devices** | [`Serial/`](Serial/) | Generic driver that runs ASCII serial instruments described by JSON files in [`Serial/profiles/`](Serial/profiles/) (e.g., Cobolt 05-01 lasers). |
@@ -123,14 +123,15 @@ ScopeOne devices are declared in standard `.cfg` files using directive lines tha
 ```text
 ScopeOneDevice,<label>,<driver id>,<device name>
 ScopeOneProperty,<label>,<property>,<value>
-ScopeOneConfigGroup,<group>,<preset>,<label>,<property>,<value>
-ScopeOneLightSource,<name>,<label>,Enable,<property>,<on value>,<off value>
-ScopeOneLightSource,<name>,<label>,Power,<property>
-ScopeOneLightSource,<name>,<label>,Reading,<property>
-ScopeOneLimit,<label>,<property>,<min>,<max>
+ScopeOneConfigGroup,<group>,<preset>,<device id>,<property>,<value>
+ScopeOneLightSource,<name>,<device id>,Enable,<property>,<on value>,<off value>
+ScopeOneLightSource,<name>,<device id>,Power,<property>
+ScopeOneLightSource,<name>,<device id>,Reading,<property>
+ScopeOneLimit,<device id>,<property>,<min>,<max>
 ```
 
-- `<label>` is the unique device ID in ScopeOne (a driver with several devices registers `<label>.<id>` for each, with the id the driver gives the device, so the id of a device must not change between driver versions).
+- `<label>` names the device line and must be unique in the file; `Core` and `All` are reserved, and a label has no dot.
+- `<device id>` is the id of a device in ScopeOne: `<label>.<id>` for a device the driver gives an id, such as `Example Microscope.zstage`, and `<label>` for a device with the empty id. The id a driver gives a device names what the device is (`camera`, `zstage`, `xystage`), not what it is used for; the use is a Core role such as `Focus`. The id must not change between driver versions.
 - `<driver id>` matches `id` in `driver.json` (or the stem of a Serial JSON file), and `<device name>` is one of `deviceNames()`.
 - `ScopeOneProperty` lines supply pre-init properties to `createDevice()` and apply post-init properties after startup.
 - `ScopeOneConfigGroup` adds a preset entry and merges with Micro-Manager presets of the same group and name.

@@ -221,7 +221,7 @@ namespace scopeone::core::internal::hardwarestream
         }
         return {{QStringLiteral("id"), descriptor.id},
                 {QStringLiteral("name"), descriptor.name},
-                {QStringLiteral("provider"), descriptor.provider},
+                {QStringLiteral("manufacturer"), descriptor.manufacturer},
                 {QStringLiteral("quantity"), descriptor.quantity},
                 {QStringLiteral("unit"), descriptor.unit},
                 {QStringLiteral("streamType"), static_cast<int>(descriptor.streamType)},
@@ -233,7 +233,7 @@ namespace scopeone::core::internal::hardwarestream
         SignalSourceDescriptor descriptor;
         descriptor.id = object.value(QStringLiteral("id")).toString();
         descriptor.name = object.value(QStringLiteral("name")).toString();
-        descriptor.provider = object.value(QStringLiteral("provider")).toString();
+        descriptor.manufacturer = object.value(QStringLiteral("manufacturer")).toString();
         descriptor.quantity = object.value(QStringLiteral("quantity")).toString();
         descriptor.unit = object.value(QStringLiteral("unit")).toString();
         descriptor.streamType = static_cast<SignalStreamType>(object.value(QStringLiteral("streamType")).toInt());
@@ -312,7 +312,7 @@ namespace scopeone::core::internal::hardwarestream
         }
         return {{QStringLiteral("id"), descriptor.id},
                 {QStringLiteral("name"), descriptor.name},
-                {QStringLiteral("provider"), descriptor.provider},
+                {QStringLiteral("manufacturer"), descriptor.manufacturer},
                 {QStringLiteral("product"), descriptor.product},
                 {QStringLiteral("channels"), channels},
                 {QStringLiteral("terminals"), toJsonArray(descriptor.terminals)}};
@@ -323,7 +323,7 @@ namespace scopeone::core::internal::hardwarestream
         DaqDeviceDescriptor descriptor;
         descriptor.id = object.value(QStringLiteral("id")).toString();
         descriptor.name = object.value(QStringLiteral("name")).toString();
-        descriptor.provider = object.value(QStringLiteral("provider")).toString();
+        descriptor.manufacturer = object.value(QStringLiteral("manufacturer")).toString();
         descriptor.product = object.value(QStringLiteral("product")).toString();
         for (const QJsonValue& value : object.value(QStringLiteral("channels")).toArray())
         {

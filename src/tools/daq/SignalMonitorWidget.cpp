@@ -479,7 +479,7 @@ namespace scopeone::ui
                     channel.source->addItem(source.name, source.id);
                     channel.source->setItemData(channel.source->count() - 1,
                                                 QStringLiteral("%1, %2 [%3]")
-                                                    .arg(source.provider, source.quantity, source.unit),
+                                                    .arg(source.manufacturer, source.quantity, source.unit),
                                                 Qt::ToolTipRole);
                 }
                 int selected = channel.source->findData(channel.preferredSource);

@@ -139,7 +139,7 @@ The installed headers in `include/scopeone/` and `sdk/include/scopeone/` are the
 
 ### Hardware Providers & DriverHost
 
-- **`ScopeOneProvider`** loads `ScopeOneDevice` entries from the `.cfg` file. Each device runs in its own isolated `DriverHost` process with its `ScopeOneProperty` lines as pre-init properties. A driver reporting multiple devices registers them as `<label>.1`, `<label>.2`, etc.
+- **`ScopeOneProvider`** loads `ScopeOneDevice` entries from the `.cfg` file. Each device runs in its own isolated `DriverHost` process with its `ScopeOneProperty` lines as pre-init properties. A device the driver gives an id registers as `<label>.<id>` (for example `Example Microscope.zstage`), and a device with the empty id as `<label>`.
 - **`MicroManagerProvider`** runs Micro-Manager device adapters. Single-camera configurations run in-process; multi-camera configurations isolate each camera in its own `DriverHost` process so two cameras of the same model never share one vendor library.
 - **Unique labels:** Device labels must be unique across the entire `.cfg` file (as in Micro-Manager). A `ScopeOneDevice` that reuses a Micro-Manager device label is skipped and reported.
 - **`HardwareRuntime` routing:** All internal Core subsystems reach hardware exclusively through `HardwareRuntime`, which routes per-device calls to the owning provider and handles cross-provider queries (all cameras, default stages/shutter, and frame delivery to live view, live processing, and recording).

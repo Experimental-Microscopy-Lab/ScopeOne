@@ -75,6 +75,12 @@ namespace scopeone::core
         // The device whose properties are the roles: Camera, XYStage, Focus, Shutter, AutoFocus and
         // AutoShutter
         static QString coreDevice();
+        // Whether a label is taken by ScopeOne: Core, the device of the roles, All, every camera, and
+        // any label with a dot, which separates a label from the id of a subdevice
+        static bool isReservedLabel(const QString& label);
+        // Whether a property of the Core device holds a device id, as the roles Camera, XYStage,
+        // Focus, Shutter, AutoFocus, SLM and Galvo do, unlike AutoShutter, ChannelGroup or Initialize
+        static bool isDeviceRole(const QString& role);
         // A value a cfg line can hold: no surrounding spaces, line breaks or NUL, and no comma unless
         // the line allows it
         static bool isValidField(const QString& value, bool allowComma = false);

@@ -161,7 +161,7 @@ jobs:
 
           REPOSITORY = Path(os.environ["GITHUB_WORKSPACE"])
           MICROSCOPE_CAMERA = "Example Microscope.camera"
-          MICROSCOPE_FOCUS = "Example Microscope.focus"
+          MICROSCOPE_FOCUS = "Example Microscope.zstage"
           CAMERAS = ["Camera", MICROSCOPE_CAMERA]
 
 

@@ -470,6 +470,8 @@ namespace scopeone::core
         QStringList zStageDevices() const;
         QString currentXYStageDevice() const;
         QString currentFocusDevice() const;
+        // The configuration group whose presets are the channels, or empty when the cfg names none
+        QString channelGroup() const;
         bool readXYPosition(const QString& xyStageLabel, double& x, double& y) const;
         bool readZPosition(const QString& zStageLabel, double& z) const;
         quint64 moveXYRelative(const QString& xyStageLabel, double dx, double dy);

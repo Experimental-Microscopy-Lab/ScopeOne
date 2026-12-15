@@ -58,7 +58,7 @@ namespace scopeone::core
     {
         QString id;
         QString name;
-        QString provider;
+        QString manufacturer;
         QString product;
         QList<DaqChannelDescriptor> channels;
         QStringList terminals;

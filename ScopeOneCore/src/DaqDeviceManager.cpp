@@ -192,7 +192,7 @@ namespace scopeone::core::internal
                 const QString deviceId = descriptor.id.trimmed();
                 if (deviceId.isEmpty() || m_descriptors.contains(deviceId))
                 {
-                    qWarning().noquote() << QStringLiteral("Hardware provider %1: invalid or duplicate DAQ device %2")
+                    qWarning().noquote() << QStringLiteral("Device %1: invalid or duplicate DAQ device %2")
                                                 .arg(it.key(), descriptor.id);
                     continue;
                 }

@@ -149,6 +149,12 @@ namespace scopeone::ui
                                          QObject::tr("Enter a driver, label and device name without commas or line breaks."));
                     return;
                 }
+                if (HardwareConfiguration::isReservedLabel(labelText))
+                {
+                    QMessageBox::warning(&dialog, QObject::tr("Device"),
+                                         QObject::tr("The label %1 is reserved by ScopeOne, or has a dot.").arg(labelText));
+                    return;
+                }
                 for (auto it = editors.cbegin(); it != editors.cend(); ++it)
                 {
                     if (!HardwareConfiguration::isValidField(it.value()->currentText()))
@@ -425,7 +431,7 @@ namespace scopeone::ui
             combo->addItem(QString(), QString());
             for (const auto& d : devices)
             {
-                if (d.kind == kind) combo->addItem(d.name, d.logicalId);
+                if (d.kind == kind) combo->addItem(d.deviceId, d.deviceId);
             }
             m_roles.append({role, combo});
         }

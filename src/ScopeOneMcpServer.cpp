@@ -219,12 +219,12 @@ namespace
                 })),
             makeTool(
                 QStringLiteral("load_config"),
-                QStringLiteral("Load a Micro-Manager configuration and report partial failures"),
+                QStringLiteral("Load a cfg configuration and report partial failures"),
                 inputProperties({
                     {QStringLiteral("configPath"),
                      inputProperty(
                          QStringLiteral("string"),
-                         QStringLiteral("Absolute path to a Micro-Manager cfg file"))}
+                         QStringLiteral("Absolute path to a cfg file"))}
                 }),
                 {QStringLiteral("configPath")},
                 ToolAccess::Confirmed),
@@ -239,13 +239,13 @@ namespace
                 QStringLiteral("List configured camera IDs")),
             makeTool(
                 QStringLiteral("loaded_devices"),
-                QStringLiteral("List loaded Micro-Manager devices")),
+                QStringLiteral("List loaded device ids")),
             makeTool(
                 QStringLiteral("config_groups"),
-                QStringLiteral("List available Micro-Manager configuration groups")),
+                QStringLiteral("List configuration groups")),
             makeTool(
                 QStringLiteral("configs"),
-                QStringLiteral("List presets in a Micro-Manager configuration group"),
+                QStringLiteral("List presets in a configuration group"),
                 inputProperties({
                     {QStringLiteral("group"),
                      inputProperty(QStringLiteral("string"), QStringLiteral("Configuration group name"))}
@@ -253,7 +253,7 @@ namespace
                 {QStringLiteral("group")}),
             makeTool(
                 QStringLiteral("current_config"),
-                QStringLiteral("Read the active preset in a Micro-Manager configuration group"),
+                QStringLiteral("Read the active preset in a configuration group"),
                 inputProperties({
                     {QStringLiteral("group"),
                      inputProperty(QStringLiteral("string"), QStringLiteral("Configuration group name"))}
@@ -261,7 +261,7 @@ namespace
                 {QStringLiteral("group")}),
             makeTool(
                 QStringLiteral("set_config"),
-                QStringLiteral("Apply a Micro-Manager configuration preset"),
+                QStringLiteral("Apply a configuration preset"),
                 inputProperties({
                     {QStringLiteral("group"),
                      inputProperty(QStringLiteral("string"), QStringLiteral("Configuration group name"))},
@@ -653,7 +653,7 @@ namespace
                 QStringLiteral("Read device property metadata and values"),
                 inputProperties({
                     {QStringLiteral("device"),
-                     inputProperty(QStringLiteral("string"), QStringLiteral("Device label"))},
+                     inputProperty(QStringLiteral("string"), QStringLiteral("Device id"))},
                     {QStringLiteral("fromCache"),
                      inputProperty(
                          QStringLiteral("boolean"),
@@ -666,7 +666,7 @@ namespace
                 QStringLiteral("List property names for one loaded device"),
                 inputProperties({
                     {QStringLiteral("device"),
-                     inputProperty(QStringLiteral("string"), QStringLiteral("Device label"))}
+                     inputProperty(QStringLiteral("string"), QStringLiteral("Device id"))}
                 }),
                 {QStringLiteral("device")}),
             makeTool(
@@ -674,7 +674,7 @@ namespace
                 QStringLiteral("Read one device property"),
                 inputProperties({
                     {QStringLiteral("device"),
-                     inputProperty(QStringLiteral("string"), QStringLiteral("Device label"))},
+                     inputProperty(QStringLiteral("string"), QStringLiteral("Device id"))},
                     {QStringLiteral("property"),
                      inputProperty(QStringLiteral("string"), QStringLiteral("Property name"))},
                     {QStringLiteral("fromCache"),
@@ -689,11 +689,11 @@ namespace
                 QStringLiteral("Set one device property"),
                 inputProperties({
                     {QStringLiteral("device"),
-                     inputProperty(QStringLiteral("string"), QStringLiteral("Device label"))},
+                     inputProperty(QStringLiteral("string"), QStringLiteral("Device id"))},
                     {QStringLiteral("property"),
                      inputProperty(QStringLiteral("string"), QStringLiteral("Property name"))},
                     {QStringLiteral("value"),
-                     inputProperty(QStringLiteral("string"), QStringLiteral("Micro-Manager property value"))}
+                     inputProperty(QStringLiteral("string"), QStringLiteral("Property value"))}
                 }),
                 {QStringLiteral("device"), QStringLiteral("property"), QStringLiteral("value")},
                 ToolAccess::Confirmed),
@@ -773,13 +773,13 @@ namespace
                 QStringLiteral("List loaded XY stage devices")),
             makeTool(
                 QStringLiteral("z_stage_devices"),
-                QStringLiteral("List loaded focus or Z stage devices")),
+                QStringLiteral("List loaded Z stage devices")),
             makeTool(
                 QStringLiteral("current_xy_stage_device"),
-                QStringLiteral("Read the current XY stage device label")),
+                QStringLiteral("Read the id of the XY stage that has the XYStage role")),
             makeTool(
                 QStringLiteral("current_focus_device"),
-                QStringLiteral("Read the current focus device label")),
+                QStringLiteral("Read the id of the Z stage that has the Focus role")),
             makeTool(
                 QStringLiteral("read_xy_position"),
                 QStringLiteral("Read the current XY stage position"),
@@ -787,17 +787,17 @@ namespace
                     {QStringLiteral("device"),
                      inputProperty(
                          QStringLiteral("string"),
-                         QStringLiteral("XY stage label or empty for the current stage"),
+                         QStringLiteral("XY stage id, or empty for the XYStage role"),
                          QString())}
                 })),
             makeTool(
                 QStringLiteral("read_z_position"),
-                QStringLiteral("Read the current focus position"),
+                QStringLiteral("Read the position of a Z stage"),
                 inputProperties({
                     {QStringLiteral("device"),
                      inputProperty(
                          QStringLiteral("string"),
-                         QStringLiteral("Focus device label or empty for the current device"),
+                         QStringLiteral("Z stage id, or empty for the Focus role"),
                          QString())}
                 })),
             makeTool(
@@ -807,7 +807,7 @@ namespace
                     {QStringLiteral("device"),
                      inputProperty(
                          QStringLiteral("string"),
-                         QStringLiteral("XY stage label or empty for the current stage"),
+                         QStringLiteral("XY stage id, or empty for the XYStage role"),
                          QString())},
                     {QStringLiteral("dx"),
                      inputProperty(QStringLiteral("number"), QStringLiteral("Relative X distance in device units"))},
@@ -818,12 +818,12 @@ namespace
                 ToolAccess::Confirmed),
             makeTool(
                 QStringLiteral("move_z_relative"),
-                QStringLiteral("Move a focus device by a relative offset"),
+                QStringLiteral("Move a Z stage by a relative offset"),
                 inputProperties({
                     {QStringLiteral("device"),
                      inputProperty(
                          QStringLiteral("string"),
-                         QStringLiteral("Focus device label or empty for the current device"),
+                         QStringLiteral("Z stage id, or empty for the Focus role"),
                          QString())},
                     {QStringLiteral("dz"),
                      inputProperty(QStringLiteral("number"), QStringLiteral("Relative Z distance in device units"))}
@@ -837,7 +837,7 @@ namespace
                     {QStringLiteral("device"),
                      inputProperty(
                          QStringLiteral("string"),
-                         QStringLiteral("XY stage label or empty for the current stage"),
+                         QStringLiteral("XY stage id, or empty for the XYStage role"),
                          QString())},
                     {QStringLiteral("x"),
                      inputProperty(QStringLiteral("number"), QStringLiteral("Absolute X position in device units"))},
@@ -848,12 +848,12 @@ namespace
                 ToolAccess::Confirmed),
             makeTool(
                 QStringLiteral("move_z_to"),
-                QStringLiteral("Move a focus device to an absolute position"),
+                QStringLiteral("Move a Z stage to an absolute position"),
                 inputProperties({
                     {QStringLiteral("device"),
                      inputProperty(
                          QStringLiteral("string"),
-                         QStringLiteral("Focus device label or empty for the current device"),
+                         QStringLiteral("Z stage id, or empty for the Focus role"),
                          QString())},
                     {QStringLiteral("z"),
                      inputProperty(QStringLiteral("number"), QStringLiteral("Absolute Z position in device units"))}
@@ -867,7 +867,7 @@ namespace
                     {QStringLiteral("cameraId"),
                      inputProperty(QStringLiteral("string"), QStringLiteral("Camera ID"))},
                     {QStringLiteral("xyStageId"),
-                     inputProperty(QStringLiteral("string"), QStringLiteral("XY stage device label"))},
+                     inputProperty(QStringLiteral("string"), QStringLiteral("XY stage id"))},
                     {QStringLiteral("rows"),
                      withMaximum(
                          withMinimum(
@@ -915,7 +915,7 @@ namespace
             makeTool(
                 QStringLiteral("run_skill"),
                 QStringLiteral(
-                    "Start a skill and return its status. autofocus sweeps the focus coarse then fine and "
+                    "Start a skill and return its status. autofocus sweeps a Z stage coarse then fine and "
                     "moves to the sharpest z. calibrate_stage moves the XY stage one step in x and y and "
                     "stores the camera to stage transform and the pixel size from the image shift. center "
                     "moves the XY stage so that a pixel of the frame comes to the image centre, after "
@@ -1137,7 +1137,7 @@ namespace
                               {QStringLiteral("continue"), QStringLiteral("skip"), QStringLiteral("stop")})},
                     {QStringLiteral("x"), inputProperty(QStringLiteral("number"), QStringLiteral("Stage X in um"))},
                     {QStringLiteral("y"), inputProperty(QStringLiteral("number"), QStringLiteral("Stage Y in um"))},
-                    {QStringLiteral("z"), inputProperty(QStringLiteral("number"), QStringLiteral("Focus Z in um"))},
+                    {QStringLiteral("z"), inputProperty(QStringLiteral("number"), QStringLiteral("Z in um"))},
                     {QStringLiteral("exposureMs"),
                      inputProperty(QStringLiteral("number"), QStringLiteral("Exposure in milliseconds"))}
                 }),

@@ -1268,7 +1268,7 @@ namespace ni_daqmx
             DaqDeviceDescriptor descriptor;
             descriptor.id = device;
             descriptor.name = device;
-            descriptor.provider = QStringLiteral("National Instruments");
+            descriptor.manufacturer = QStringLiteral("National Instruments");
             descriptor.product = readDeviceString(api.getProductType, device);
             appendChannels(descriptor,
                            readDeviceString(api.getAiChannels, device),
@@ -1317,7 +1317,7 @@ namespace ni_daqmx
                     SignalSourceDescriptor source;
                     source.id = channel.physicalName;
                     source.name = QStringLiteral("%1 (%2)").arg(channel.physicalName, device.product);
-                    source.provider = QStringLiteral("National Instruments");
+                    source.manufacturer = QStringLiteral("National Instruments");
                     source.quantity = QStringLiteral("Voltage");
                     source.unit = QStringLiteral("V");
                     source.streamType = SignalStreamType::TimeSeries;

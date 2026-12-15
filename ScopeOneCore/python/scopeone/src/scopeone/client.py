@@ -672,6 +672,10 @@ class ScopeOne:
         response = self._request({"type": "config_groups"})
         return list(response.get("groups", []))
 
+    def channel_group(self) -> str:
+        """The configuration group whose presets are the channels, or "" when the cfg names none."""
+        return str(self._request({"type": "config_groups"}).get("channelGroup", ""))
+
     def configs(self, group: str) -> list[str]:
         response = self._request(
             {

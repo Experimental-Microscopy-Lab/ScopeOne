@@ -3237,6 +3237,7 @@ namespace scopeone::core
             QJsonObject response = makeResponse(type, true);
             response.insert(QStringLiteral("groups"),
                             QJsonArray::fromStringList(m_scopeonecore->availableConfigGroups()));
+            response.insert(QStringLiteral("channelGroup"), m_scopeonecore->channelGroup());
             return response;
         }
 

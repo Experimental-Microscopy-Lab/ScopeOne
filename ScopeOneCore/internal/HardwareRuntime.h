@@ -211,6 +211,8 @@ namespace scopeone::core::internal
         // The shutdown settings of the cfg, before the devices are released
         void applyShutdownSettings();
 
+        // The configuration group whose presets are the channels, the ChannelGroup role of the cfg
+        QString channelGroup() const { return m_channelGroupRole; }
         bool autoShutter() const { return m_autoShutter; }
         void setAutoShutter(bool enabled) { m_autoShutter = enabled; }
         // An MDA sequence drives the shutter from its start to its end, also between its blocks,
@@ -317,6 +319,7 @@ namespace scopeone::core::internal
         QString m_focusRole;
         QString m_shutterRole;
         QString m_autofocusRole;
+        QString m_channelGroupRole;
         std::atomic<bool> m_autoShutter{true};
         std::atomic<bool> m_shutterHeldByAcquisition{false};
         // Whether a camera ran when the preview state was last published, on the thread of the runtime

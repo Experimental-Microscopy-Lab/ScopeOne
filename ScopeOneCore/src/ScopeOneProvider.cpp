@@ -86,18 +86,18 @@ namespace scopeone::core::internal
             }
             for (const HardwareDeviceDescriptor& peripheral : device->devices())
             {
-                const QStringList names = device->listProperties(peripheral.logicalId);
+                const QStringList names = device->listProperties(peripheral.deviceId);
                 // One read of every property fills the cache that the presets are matched against
                 for (const QString& name : names)
                 {
-                    device->getProperty(peripheral.logicalId, name, false);
+                    device->getProperty(peripheral.deviceId, name, false);
                 }
                 for (const auto& property : line.properties)
                 {
                     if (names.contains(property.first)
-                        && !device->isPropertyPreInit(peripheral.logicalId, property.first)
+                        && !device->isPropertyPreInit(peripheral.deviceId, property.first)
                         && !device->setProperty(
-                            peripheral.logicalId, property.first, property.second, errorMessage))
+                            peripheral.deviceId, property.first, property.second, errorMessage))
                     {
                         return {};
                     }

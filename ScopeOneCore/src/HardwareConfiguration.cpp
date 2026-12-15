@@ -113,6 +113,24 @@ namespace scopeone::core
         return QStringLiteral("Core");
     }
 
+    bool HardwareConfiguration::isReservedLabel(const QString& label)
+    {
+        // A dot separates the label from the id of a subdevice, so a label A.B read as subdevice B
+        // of A, and removing A removed the lines of A.B
+        return label.compare(coreDevice(), Qt::CaseInsensitive) == 0
+               || label.compare(QStringLiteral("All"), Qt::CaseInsensitive) == 0
+               || label.contains(QLatin1Char('.'));
+    }
+
+    bool HardwareConfiguration::isDeviceRole(const QString& role)
+    {
+        static const QStringList roles{QStringLiteral("Camera"), QStringLiteral("XYStage"),
+                                       QStringLiteral("Focus"), QStringLiteral("Shutter"),
+                                       QStringLiteral("AutoFocus"), QStringLiteral("SLM"),
+                                       QStringLiteral("Galvo")};
+        return roles.contains(role);
+    }
+
     bool HardwareConfiguration::isValidField(const QString& value, bool allowComma)
     {
         return value == value.trimmed() && !value.contains(QLatin1Char('\n'))
@@ -338,18 +356,20 @@ namespace scopeone::core
         bool removed = false;
         removeLines([&](const Line& line)
         {
+            // Only the roles hold device ids. A ChannelGroup or AutoShutter value that read like a
+            // device label was removed with the roles.
             QString value;
-            if (line.kind == Kind::Property && line.fields[1] == coreDevice())
+            if (line.kind == Kind::Property && line.fields[1] == coreDevice() && isDeviceRole(line.fields[2]))
             {
                 value = line.fields[3];
             }
             else if (line.kind == Kind::ConfigGroup && line.fields.size() >= 6
                      && line.fields[1] == QStringLiteral("System") && line.fields[2] == QStringLiteral("Startup")
-                     && line.fields[3] == coreDevice())
+                     && line.fields[3] == coreDevice() && isDeviceRole(line.fields[4]))
             {
                 value = line.fields[5];
             }
-            const bool match = namesScopeOneDevice(value);
+            const bool match = !value.isEmpty() && namesScopeOneDevice(value);
             removed = removed || match;
             return match;
         });
@@ -368,7 +388,7 @@ namespace scopeone::core
             {
                 continue;
             }
-            const bool used = microManagerLabels.contains(line.fields[1])
+            const bool used = microManagerLabels.contains(line.fields[1]) || isReservedLabel(line.fields[1])
                 || std::any_of(devices.cbegin(), devices.cend(),
                                [&](const ScopeOneDevice& existing) { return existing.label == line.fields[1]; });
             if (!used)
@@ -517,6 +537,11 @@ namespace scopeone::core
                     // Its ScopeOneProperty lines are not reported again as lines without a device
                     labels.append(line.fields[1]);
                 }
+                else if (isReservedLabel(line.fields[1]))
+                {
+                    rejected.append(QStringLiteral("%1 (reserved label, or a dot in the label)").arg(line.fields[1]));
+                    labels.append(line.fields[1]);
+                }
                 else if (labels.contains(line.fields[1]))
                 {
                     rejected.append(QStringLiteral("%1 (label used twice)").arg(line.fields[1]));
@@ -578,20 +603,23 @@ namespace scopeone::core
     {
         // A Core role left naming the removed device reached MMCore on the next load, which failed
         // the whole configuration on the unknown label
+        // The lines of the device and of its subdevices, <label>.<id>. The presets, light sources and
+        // limits of a subdevice were kept and pointed at a device that no longer existed.
         const auto namesDevice = [&](const QString& value)
         { return value == label || value.startsWith(label + QLatin1Char('.')); };
         removeLines([&](const Line& line)
         {
             return (line.kind == Kind::Property && line.fields[1] == coreDevice()
-                    && namesDevice(line.fields[3]))
+                    && isDeviceRole(line.fields[2]) && namesDevice(line.fields[3]))
                    || (line.kind == Kind::ConfigGroup && line.fields.size() >= 6
                        && line.fields[1] == QStringLiteral("System") && line.fields[2] == QStringLiteral("Startup")
-                       && line.fields[3] == coreDevice() && namesDevice(line.fields[5]))
+                       && line.fields[3] == coreDevice() && isDeviceRole(line.fields[4])
+                       && namesDevice(line.fields[5]))
                    || (line.kind == Kind::ScopeOneDevice && line.fields[1] == label)
-                   || (line.kind == Kind::ScopeOneProperty && line.fields[1] == label)
-                   || (line.kind == Kind::ScopeOneConfigGroup && line.fields[3] == label)
-                   || (line.kind == Kind::ScopeOneLightSource && line.fields[2] == label)
-                   || (line.kind == Kind::ScopeOneLimit && line.fields[1] == label);
+                   || (line.kind == Kind::ScopeOneProperty && namesDevice(line.fields[1]))
+                   || (line.kind == Kind::ScopeOneConfigGroup && namesDevice(line.fields[3]))
+                   || (line.kind == Kind::ScopeOneLightSource && namesDevice(line.fields[2]))
+                   || (line.kind == Kind::ScopeOneLimit && namesDevice(line.fields[1]));
         });
     }
 

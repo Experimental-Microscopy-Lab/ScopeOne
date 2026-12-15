@@ -815,7 +815,7 @@ namespace scopeone::ui
         auto* autofocusLayout = new QHBoxLayout();
         m_mdaAutofocusCheck = new QCheckBox("Autofocus", this);
         m_mdaAutofocusCheck->setToolTip(QStringLiteral(
-            "Runs the autofocus device of Micro-Manager before the first image of each position"));
+            "Runs the autofocus device before the first image of each position"));
         m_mdaAutofocusEverySpin = new QSpinBox(this);
         m_mdaAutofocusEverySpin->setRange(1, 100000);
         m_mdaAutofocusEverySpin->setValue(1);
@@ -1841,11 +1841,12 @@ namespace scopeone::ui
             QSignalBlocker blocker(m_channelGroupCombo);
             m_channelGroupCombo->clear();
             m_channelGroupCombo->addItems(groups);
-            // Micro-Manager calls the group of its channels "Channel" by default
+            // The group of the channels is the ChannelGroup role of the cfg. Guessing it by the name
+            // "Channel" picked a wrong group, or none, in a cfg that names its channels otherwise.
             int selected = m_channelGroupCombo->findText(previous);
             if (selected < 0)
             {
-                selected = m_channelGroupCombo->findText(QStringLiteral("Channel"));
+                selected = m_channelGroupCombo->findText(m_scopeonecore->channelGroup());
             }
             m_channelGroupCombo->setCurrentIndex(selected < 0 ? 0 : selected);
         }

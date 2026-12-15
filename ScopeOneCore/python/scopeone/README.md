@@ -347,7 +347,7 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 - `ScopeOne.start_stage_mosaic(camera_id, xy_stage_id, rows=1, columns=1, step_x_um=0.0, step_y_um=0.0, settle_ms=150, return_to_start=True, gallery_save_dir=None)`
 - `ScopeOne.stage_mosaic_status()` / `ScopeOne.cancel_stage_mosaic()`
 - `ScopeOne.skills()` / `ScopeOne.run_skill(skill, parameters=None)` / `ScopeOne.skill_status()` / `ScopeOne.cancel_skill()`: autofocus, calibrate_stage and center run inside Core; `skill_state` reports the result
-- `ScopeOne.config_groups()` / `ScopeOne.configs(group)` / `ScopeOne.current_config(group)` / `ScopeOne.set_config(group, config)`
+- `ScopeOne.config_groups()` / `ScopeOne.channel_group()` / `ScopeOne.configs(group)` / `ScopeOne.current_config(group)` / `ScopeOne.set_config(group, config)`
 - `ScopeOne.config_preset(group, preset)` / `ScopeOne.set_config_preset(group, preset, settings)`
 - `ScopeOne.remove_config_preset(group, preset)` / `ScopeOne.rename_config_preset(group, preset, new_name)`
 - `ScopeOne.add_config_group(group, properties)` / `ScopeOne.remove_config_group(group)` / `ScopeOne.rename_config_group(group, new_name)` / `ScopeOne.set_config_group_properties(group, properties)`

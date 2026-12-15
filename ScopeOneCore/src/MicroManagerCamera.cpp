@@ -413,7 +413,7 @@ namespace scopeone::core::internal
     QList<HardwareDeviceDescriptor> MicroManagerCamera::devices() const
     {
         HardwareDeviceDescriptor device;
-        device.logicalId = m_cameraId;
+        device.deviceId = m_cameraId;
         device.providerId = QStringLiteral("micro-manager");
         device.providerDeviceId = m_cameraId;
         device.name = m_cameraId;

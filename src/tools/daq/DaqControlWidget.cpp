@@ -303,7 +303,7 @@ namespace scopeone::ui
             m_deviceCombo->addItem(device.name, device.id);
             m_deviceCombo->setItemData(
                 m_deviceCombo->count() - 1,
-                QStringLiteral("%1, %2").arg(device.provider, device.product),
+                QStringLiteral("%1, %2").arg(device.manufacturer, device.product),
                 Qt::ToolTipRole);
         }
         const int selected = m_deviceCombo->findData(selectedId);
@@ -343,7 +343,7 @@ namespace scopeone::ui
         }
         m_productLabel->setText(available
                                     ? QStringLiteral("%1, %2")
-                                          .arg(device.provider, device.product)
+                                          .arg(device.manufacturer, device.product)
                                     : tr("DAQ device not found"));
         if (available)
         {

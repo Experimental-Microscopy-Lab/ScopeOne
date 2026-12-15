@@ -65,7 +65,7 @@ namespace scopeone::core::internal
             {
                 if (device.providerId == providerId && device.kind == HardwareDeviceKind::Camera)
                 {
-                    cameraProvider->stopPreview(device.logicalId);
+                    cameraProvider->stopPreview(device.deviceId);
                 }
             }
         }
@@ -120,9 +120,9 @@ namespace scopeone::core::internal
         QSet<QString> logicalIds;
         for (const HardwareDeviceDescriptor& device : devices)
         {
-            const QString logicalId = device.logicalId.trimmed();
+            const QString logicalId = device.deviceId.trimmed();
             if (logicalId.isEmpty()
-                || device.logicalId != logicalId
+                || device.deviceId != logicalId
                 || device.providerId != providerId
                 || logicalIds.contains(logicalId))
             {
@@ -146,7 +146,7 @@ namespace scopeone::core::internal
                 }
                 for (const HardwareDeviceDescriptor& existing : providerIt->devices)
                 {
-                    if (logicalIds.contains(existing.logicalId))
+                    if (logicalIds.contains(existing.deviceId))
                     {
                         return false;
                     }
@@ -197,7 +197,7 @@ namespace scopeone::core::internal
         }
         std::sort(result.begin(), result.end(), [](const auto& lhs, const auto& rhs)
         {
-            return lhs.logicalId < rhs.logicalId;
+            return lhs.deviceId < rhs.deviceId;
         });
         return result;
     }
@@ -210,7 +210,7 @@ namespace scopeone::core::internal
         {
             for (const HardwareDeviceDescriptor& candidate : it->devices)
             {
-                if (candidate.logicalId == normalizedId)
+                if (candidate.deviceId == normalizedId)
                 {
                     return candidate;
                 }
@@ -236,7 +236,7 @@ namespace scopeone::core::internal
         {
             for (const HardwareDeviceDescriptor& device : providerIt->devices)
             {
-                if (device.logicalId == normalizedId)
+                if (device.deviceId == normalizedId)
                 {
                     return providerIt->provider;
                 }
@@ -281,11 +281,11 @@ namespace scopeone::core::internal
                         }
                         return false;
                     }
-                    if (cameraProvider->isPreviewRunning(device.logicalId))
+                    if (cameraProvider->isPreviewRunning(device.deviceId))
                     {
                         continue;
                     }
-                    if (!cameraProvider->startPreview(device.logicalId))
+                    if (!cameraProvider->startPreview(device.deviceId))
                     {
                         for (auto it = startedCameras.crbegin(); it != startedCameras.crend(); ++it)
                         {
@@ -293,7 +293,7 @@ namespace scopeone::core::internal
                         }
                         return false;
                     }
-                    startedCameras.append({cameraProvider, device.logicalId});
+                    startedCameras.append({cameraProvider, device.deviceId});
                 }
                 return found;
             }
@@ -327,9 +327,9 @@ namespace scopeone::core::internal
                         stopped = false;
                         continue;
                     }
-                    if (cameraProvider->isPreviewRunning(device.logicalId))
+                    if (cameraProvider->isPreviewRunning(device.deviceId))
                     {
-                        stopped = cameraProvider->stopPreview(device.logicalId) && stopped;
+                        stopped = cameraProvider->stopPreview(device.deviceId) && stopped;
                     }
                 }
                 return found && stopped;
@@ -430,9 +430,9 @@ namespace scopeone::core::internal
             {
                 continue;
             }
-            Camera* provider = cameraForDevice(device.logicalId);
+            Camera* provider = cameraForDevice(device.deviceId);
             double deviceExposureMs = 0.0;
-            if (!provider || !provider->getExposure(device.logicalId, deviceExposureMs))
+            if (!provider || !provider->getExposure(device.deviceId, deviceExposureMs))
             {
                 return false;
             }
@@ -463,7 +463,7 @@ namespace scopeone::core::internal
         for (const HardwareDeviceDescriptor& device : m_registry.devices())
         {
             if (device.kind == HardwareDeviceKind::Camera
-                && !checkLimit(device.logicalId, QStringLiteral("Exposure"), exposureMs, errorMessage))
+                && !checkLimit(device.deviceId, QStringLiteral("Exposure"), exposureMs, errorMessage))
             {
                 return false;
             }
@@ -476,9 +476,9 @@ namespace scopeone::core::internal
             {
                 continue;
             }
-            Camera* provider = cameraForDevice(device.logicalId);
+            Camera* provider = cameraForDevice(device.deviceId);
             ok = true;
-            all = provider && provider->setExposure(device.logicalId, exposureMs) && all;
+            all = provider && provider->setExposure(device.deviceId, exposureMs) && all;
         }
         return ok && all;
     }
@@ -714,7 +714,7 @@ namespace scopeone::core::internal
         {
             // Only cameras whose buffer turns on or off switch, as pushing every camera refused triggers
             // without pre-trigger frames whenever one camera could not take a mode
-            const QString& cameraId = device.logicalId;
+            const QString& cameraId = device.deviceId;
             if (device.kind == HardwareDeviceKind::Camera
                 && m_frameDelivery.preTriggerEnabled(cameraId) != (frameCounts.value(cameraId) > 0))
             {
@@ -741,7 +741,7 @@ namespace scopeone::core::internal
         {
             if (device.kind == HardwareDeviceKind::Camera)
             {
-                modes.insert(device.logicalId, m_frameDelivery.mode(device.logicalId));
+                modes.insert(device.deviceId, m_frameDelivery.mode(device.deviceId));
             }
         }
         return applyFrameDeliveryModes(modes);
@@ -1416,6 +1416,26 @@ namespace scopeone::core::internal
             qWarning().noquote() << QStringLiteral("Startup settings failed: %1").arg(error);
         }
         m_microManager->applyRoles(m_microManager->readConfiguration(m_configurationPath, nullptr));
+        // A role with several devices of its kind and none named in the cfg stays empty, and the stage
+        // positions or the shutter of that role are then left out, so the load says so
+        const std::pair<const char*, HardwareDeviceKind> roles[] = {
+            {"XYStage", HardwareDeviceKind::XYStage}, {"Focus", HardwareDeviceKind::ZStage},
+            {"Shutter", HardwareDeviceKind::Shutter}, {"AutoFocus", HardwareDeviceKind::AutoFocus}};
+        for (const auto& [role, kind] : roles)
+        {
+            const auto devices = m_registry.devices();
+            const auto count = std::count_if(devices.cbegin(), devices.cend(),
+                                             [kind](const HardwareDeviceDescriptor& d) { return d.kind == kind; });
+            const QString name = QLatin1String(role);
+            const QString configured = name == QLatin1String("XYStage") ? m_xyStageRole
+                                     : name == QLatin1String("Focus") ? m_focusRole
+                                     : name == QLatin1String("Shutter") ? m_shutterRole : m_autofocusRole;
+            if (count > 1 && configured.isEmpty() && m_microManager->role(name).isEmpty())
+            {
+                qWarning().noquote() << QStringLiteral("Several devices can take the %1 role and the cfg names "
+                                                       "none: set Property,Core,%1,<device id>").arg(name);
+            }
+        }
     }
 
     // Runs off the GUI thread, as the ScopeOne devices are set over their DriverHosts. The previews
@@ -1488,13 +1508,14 @@ namespace scopeone::core::internal
         const QList<HardwareDeviceDescriptor> devices = m_registry.devices();
         return std::any_of(devices.cbegin(), devices.cend(), [this](const HardwareDeviceDescriptor& device)
         {
-            return device.kind == HardwareDeviceKind::Camera && isPreviewRunning(device.logicalId);
+            return device.kind == HardwareDeviceKind::Camera && isPreviewRunning(device.deviceId);
         });
     }
 
     // The device of a role. Micro-Manager holds one of its devices, which presets may change, as a
-    // channel that switches the shutter. A ScopeOne device comes from the cfg. Otherwise the first
-    // device of the kind takes the role, as Micro-Manager gives a role to a device it loads.
+    // channel that switches the shutter. A ScopeOne device comes from the cfg. Otherwise the only
+    // device of the kind takes the role. The first of several in the order of their ids took it
+    // before, so adding a device could move the role to another one; with several the cfg names it.
     QString HardwareRuntime::roleDevice(const QString& role, const QString& configured, HardwareDeviceKind kind) const
     {
         QString id = m_microManager->role(role);
@@ -1502,7 +1523,12 @@ namespace scopeone::core::internal
         if (id.isEmpty())
         {
             for (const HardwareDeviceDescriptor& device : m_registry.devices())
-                if (device.kind == kind) return device.logicalId;
+            {
+                if (device.kind != kind) continue;
+                if (!id.isEmpty()) return {};
+                id = device.deviceId;
+            }
+            return id;
         }
         return m_registry.device(id).kind == kind ? id : QString{};
     }
@@ -1546,6 +1572,7 @@ namespace scopeone::core::internal
         m_focusRole = document.role(QStringLiteral("Focus"));
         m_shutterRole = document.role(QStringLiteral("Shutter"));
         m_autofocusRole = document.role(QStringLiteral("AutoFocus"));
+        m_channelGroupRole = document.role(QStringLiteral("ChannelGroup"));
         m_autoShutter = document.role(QStringLiteral("AutoShutter")) != QStringLiteral("0");
         QWriteLocker locker(&m_limitsLock);
         m_limits = document.limits();
@@ -1888,7 +1915,7 @@ namespace scopeone::core::internal
             const bool started = !result.failedCameras.contains(camera.cameraId);
             for (HardwareDeviceDescriptor& device : loaded.devices)
             {
-                if (device.logicalId == camera.cameraId)
+                if (device.deviceId == camera.cameraId)
                 {
                     device.state = started ? HardwareDeviceState::Initialized : HardwareDeviceState::Faulted;
                 }
@@ -2021,7 +2048,7 @@ namespace scopeone::core::internal
             {
                 if (device.kind == HardwareDeviceKind::Camera)
                 {
-                    cameraIds.append(device.logicalId);
+                    cameraIds.append(device.deviceId);
                 }
             }
             m_frameDelivery.removeCameras(cameraIds);
