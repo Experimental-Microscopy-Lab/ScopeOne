@@ -410,6 +410,8 @@ namespace scopeone::core
         void stopDaqSession(const QString& deviceId);
         QString daqStateMessage(const QString& deviceId) const;
         ImageFrame graphFrame(const QString& layerKey) const;
+        // The last frame a camera took at a position of the running or the last experiment
+        ImageFrame positionFrame(const QString& cameraId, int positionIndex) const;
         QList<ImageFrame> graphFrames(const QStringList& layerKeys) const;
         bool graphPixelValue(const QString& layerKey, const QPoint& imagePos, int& value) const;
         std::shared_ptr<RecordingSessionData> createFrameSession(

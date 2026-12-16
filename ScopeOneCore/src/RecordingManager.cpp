@@ -924,6 +924,7 @@ namespace scopeone::core::internal
         m_captureState.lastFrameIndex.clear();
         m_captureState.framesCapturedThisBurst.clear();
         m_captureState.framesCapturedTotal.clear();
+        m_positionFrames.clear();
         for (const QString& cameraId : m_captureState.activeCameraIds)
         {
             m_captureState.framesCapturedThisBurst[cameraId] = 0;
@@ -1969,6 +1970,10 @@ namespace scopeone::core::internal
             m_activeSession->appendImageFrame(frame);
         }
         m_captureState.lastFrameIndex[cameraId] = frame.frameIndex;
+        if (packet.hasEvent && !m_mdaState.plan.positions.empty())
+        {
+            m_positionFrames.insert({cameraId, packet.event.positionIndex}, frame);
+        }
 
         if (!m_mdaState.usingMda)
         {

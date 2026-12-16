@@ -3132,6 +3132,11 @@ namespace scopeone::core
         }
     }
 
+    ImageFrame ScopeOneCore::positionFrame(const QString& cameraId, int positionIndex) const
+    {
+        return m_managers->recordingManager->positionFrame(cameraId.trimmed(), positionIndex);
+    }
+
     // Return the latest frame for one graph layer key
     ImageFrame ScopeOneCore::graphFrame(const QString& layerKey) const
     {

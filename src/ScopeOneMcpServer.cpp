@@ -1239,10 +1239,14 @@ namespace
             makeTool(
                 QStringLiteral("latest_raw_frame"),
                 QStringLiteral("Return the latest raw camera frame, also during a recording, as an image with its "
-                               "contrast stretched"),
+                               "contrast stretched. With position, the last frame taken at that position of "
+                               "the running or the last experiment"),
                 inputProperties({
                     {QStringLiteral("camera"),
-                     inputProperty(QStringLiteral("string"), QStringLiteral("Camera ID"))}
+                     inputProperty(QStringLiteral("string"), QStringLiteral("Camera ID"))},
+                    {QStringLiteral("position"),
+                     withMinimum(inputProperty(QStringLiteral("integer"),
+                                               QStringLiteral("Index in plan.positions")), 0.0)}
                 }),
                 {QStringLiteral("camera")}),
             makeTool(

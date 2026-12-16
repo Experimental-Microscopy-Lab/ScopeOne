@@ -1466,13 +1466,13 @@ class ScopeOne:
             end_module_index,
         )
 
-    def latest_raw_frame(self, camera: str) -> Frame:
-        response = self._request(
-            {
-                "type": "latest_raw_frame",
-                "camera": camera,
-            }
-        )
+    def latest_raw_frame(self, camera: str, position: int | None = None) -> Frame:
+        """With position, the last frame taken at that index of plan.positions in the running or the
+        last experiment."""
+        request = {"type": "latest_raw_frame", "camera": camera}
+        if position is not None:
+            request["position"] = position
+        response = self._request(request)
         return self._frame_result_from_mapping_response(response)
 
     def layer_frame(self, layer_key: str) -> Frame:

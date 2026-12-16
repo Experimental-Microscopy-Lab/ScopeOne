@@ -67,6 +67,12 @@ namespace scopeone::core::internal
             return m_captureState.isRecording && !m_mdaState.usingMda ? m_captureState.activeCameraIds : QStringList{};
         }
         bool isFinalizing() const { return m_completionPending; }
+        // The last frame a camera took at a position of the plan in the running or the last
+        // recording, as Micro-Manager shows each position of a running acquisition
+        ImageFrame positionFrame(const QString& cameraId, int positionIndex) const
+        {
+            return m_positionFrames.value({cameraId, positionIndex});
+        }
 
         void onRawFramesReady(const QList<ImageFrame>& frames);
         void onFrameDeliveryFailed(const QString& errorMessage, quint64 droppedFrames);
@@ -227,6 +233,7 @@ namespace scopeone::core::internal
         MDAHook m_mdaHook;
 
         std::shared_ptr<RecordingSessionData> m_activeSession;
+        QHash<QPair<QString, int>, ImageFrame> m_positionFrames;
         WriterState m_writerState;
         CaptureState m_captureState;
         MdaState m_mdaState;

@@ -4624,12 +4624,16 @@ namespace scopeone::core
                                                 : QStringLiteral("Missing layerKey"));
             }
 
-            const scopeone::core::ImageFrame frame = m_scopeonecore->graphFrame(layerKey);
+            const bool positionRequest = rawFrameRequest && request.contains(QStringLiteral("position"));
+            const scopeone::core::ImageFrame frame = positionRequest
+                ? m_scopeonecore->positionFrame(cameraId, request.value(QStringLiteral("position")).toInt())
+                : m_scopeonecore->graphFrame(layerKey);
             if (!frame.isValid())
             {
                 return errorResponse(type,
-                                rawFrameRequest ? QStringLiteral("No latest raw frame for camera")
-                                                : QStringLiteral("Layer has no current frame"));
+                                positionRequest ? QStringLiteral("No frame of the camera at this position")
+                                : rawFrameRequest ? QStringLiteral("No latest raw frame for camera")
+                                                  : QStringLiteral("Layer has no current frame"));
             }
 
             const int previewPx = request.value(QStringLiteral("previewPx")).toInt(0);
