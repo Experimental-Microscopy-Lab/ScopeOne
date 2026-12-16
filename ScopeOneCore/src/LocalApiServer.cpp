@@ -4611,6 +4611,17 @@ namespace scopeone::core
                                                 : QStringLiteral("Layer has no current frame"));
             }
 
+            const int previewPx = request.value(QStringLiteral("previewPx")).toInt(0);
+            if (previewPx > 0)
+            {
+                QJsonObject response = makeResponse(type, true);
+                response.insert(QStringLiteral("layerKey"), layerKey);
+                addFrameMetadata(response, frame);
+                response.insert(QStringLiteral("png"),
+                                QString::fromLatin1(framePreviewPng(frame, previewPx).toBase64()));
+                return response;
+            }
+
             QString errorMessage;
             scopeone::core::ImageFrame exportedFrame;
             if (!exportFrameToSharedMemory(frame, exportedFrame, errorMessage))

@@ -11,6 +11,7 @@
 #include <QStringList>
 #include <QtEndian>
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <optional>
@@ -1234,7 +1235,8 @@ namespace
                 {QStringLiteral("sessionId"), QStringLiteral("camera"), QStringLiteral("index")}),
             makeTool(
                 QStringLiteral("latest_raw_frame"),
-                QStringLiteral("Export the latest raw camera frame to the shared frame mapping"),
+                QStringLiteral("Return the latest raw camera frame, also during a recording, as an image with its "
+                               "contrast stretched"),
                 inputProperties({
                     {QStringLiteral("camera"),
                      inputProperty(QStringLiteral("string"), QStringLiteral("Camera ID"))}
@@ -1491,6 +1493,10 @@ namespace
 
             const double requestId = static_cast<double>(m_nextRequestId++);
             request.insert(QStringLiteral("requestId"), requestId);
+            // A record longer than the default wait failed here while ScopeOne still recorded, so a
+            // request that names its own timeout is waited for that long
+            m_responseTimeoutMs = std::max(kRequestTimeoutMs,
+                                           request.value(QStringLiteral("timeoutMs")).toInt(0) + kRequestTimeoutMs);
             const QByteArray payload = QJsonDocument(request).toJson(QJsonDocument::Compact);
             if (payload.isEmpty() || payload.size() > static_cast<qsizetype>(kMaxMessageBytes))
             {
@@ -1653,6 +1659,12 @@ namespace
 
         bool ensureConnected(QString& error)
         {
+            // Without an event loop the socket learns that ScopeOne closed only when it next waits,
+            // so the first call after a restart of ScopeOne wrote to the old connection and failed
+            if (m_socket.state() == QLocalSocket::ConnectedState)
+            {
+                m_socket.waitForReadyRead(0);
+            }
             if (m_socket.state() == QLocalSocket::ConnectedState)
             {
                 return true;
@@ -1722,7 +1734,7 @@ namespace
             {
                 if (m_socket.bytesAvailable() == 0)
                 {
-                    const int remaining = kRequestTimeoutMs - static_cast<int>(timer.elapsed());
+                    const int remaining = m_responseTimeoutMs - static_cast<int>(timer.elapsed());
                     if (remaining <= 0 || !m_socket.waitForReadyRead(remaining))
                     {
                         error = QStringLiteral("Timed out reading Local API response: %1")
@@ -1745,6 +1757,7 @@ namespace
 
         QLocalSocket m_socket;
         qint64 m_nextRequestId{1};
+        int m_responseTimeoutMs{kRequestTimeoutMs};
         // The newest hook event that no wait_event has returned yet
         QJsonObject m_hookEvent;
         // Whether this connection set hooks, which its loss turns off
@@ -1847,7 +1860,8 @@ namespace
         QJsonObject request = arguments;
         request.insert(QStringLiteral("type"), spec->name);
         // A model cannot open the shared frame mapping, so it is given frames as images
-        if (spec->name == QStringLiteral("session_frame"))
+        if (spec->name == QStringLiteral("session_frame") || spec->name == QStringLiteral("latest_raw_frame")
+            || spec->name == QStringLiteral("layer_frame"))
         {
             request.insert(QStringLiteral("previewPx"), kPreviewPx);
         }
