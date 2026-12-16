@@ -9,6 +9,7 @@
 #include <QJsonParseError>
 #include <QLocalSocket>
 #include <QStringList>
+#include <QThread>
 #include <QtEndian>
 
 #include <algorithm>
@@ -1114,7 +1115,8 @@ namespace
                 {QStringLiteral("experimentId")}),
             makeTool(
                 QStringLiteral("cancel_experiment"),
-                QStringLiteral("Request cancellation of a running experiment"),
+                QStringLiteral("Cancel a running experiment and return its status once it has ended, so that "
+                               "the next experiment can start"),
                 inputProperties({
                     {QStringLiteral("experimentId"),
                      inputProperty(QStringLiteral("string"), QStringLiteral("Experiment ID"))}
@@ -1905,6 +1907,25 @@ namespace
                     return toolError(error);
                 }
                 pngs.append(frame.value(QStringLiteral("png")).toString());
+            }
+        }
+        // A start right after a cancel was refused, as the canceled run was still writing its last
+        // frames; the status is read until the run has ended
+        if (ok && spec->name == QStringLiteral("cancel_experiment"))
+        {
+            QElapsedTimer waited;
+            waited.start();
+            while (response.value(QStringLiteral("state")).toString() == QStringLiteral("Running")
+                   && waited.elapsed() < kRequestTimeoutMs)
+            {
+                QThread::msleep(100);
+                if (!client.request({{QStringLiteral("type"), QStringLiteral("experiment_status")},
+                                     {QStringLiteral("experimentId"), arguments.value(QStringLiteral("experimentId"))}},
+                                    response, error))
+                {
+                    logToolCall(name, false);
+                    return toolError(error);
+                }
             }
         }
         logToolCall(name, ok);
