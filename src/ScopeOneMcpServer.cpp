@@ -1226,7 +1226,8 @@ namespace
                 ToolAccess::Destructive),
             makeTool(
                 QStringLiteral("session_frame"),
-                QStringLiteral("Return one retained recording frame as an image with its contrast stretched"),
+                QStringLiteral("Return one retained recording frame as an image with its contrast stretched, and its "
+                               "saturatedPixels"),
                 inputProperties({
                     {QStringLiteral("sessionId"),
                      inputProperty(QStringLiteral("string"), QStringLiteral("Recording session ID"))},
@@ -1239,8 +1240,8 @@ namespace
             makeTool(
                 QStringLiteral("latest_raw_frame"),
                 QStringLiteral("Return the latest raw camera frame, also during a recording, as an image with its "
-                               "contrast stretched. With position, the last frame taken at that position of "
-                               "the running or the last experiment"),
+                               "contrast stretched, and its saturatedPixels. With position, the last frame taken at "
+                               "that position of the running or the last experiment"),
                 inputProperties({
                     {QStringLiteral("camera"),
                      inputProperty(QStringLiteral("string"), QStringLiteral("Camera ID"))},

@@ -1110,6 +1110,28 @@ namespace scopeone::core
         }
 
         // Add common frame metadata to a local API response
+        // Pixels at the top of the camera's bit depth, which Micro-Manager marks as saturated
+        qint64 saturatedPixelCount(const scopeone::core::ImageFrame& frame)
+        {
+            const int top = (1 << frame.bitsPerSample) - 1;
+            qint64 count = 0;
+            for (int y = 0; y < frame.height; ++y)
+            {
+                const char* row = frame.bytes.constData() + static_cast<qsizetype>(y) * frame.stride;
+                if (frame.isMono16())
+                {
+                    const auto* pixels = reinterpret_cast<const quint16*>(row);
+                    count += std::count_if(pixels, pixels + frame.width, [top](quint16 v) { return v >= top; });
+                }
+                else
+                {
+                    const auto* pixels = reinterpret_cast<const quint8*>(row);
+                    count += std::count_if(pixels, pixels + frame.width, [top](quint8 v) { return v >= top; });
+                }
+            }
+            return count;
+        }
+
         void addFrameMetadata(QJsonObject& response, const scopeone::core::ImageFrame& frame)
         {
             response.insert(QStringLiteral("camera"), frame.cameraId);
@@ -1129,6 +1151,7 @@ namespace scopeone::core
             response.insert(QStringLiteral("sourceRoiWidth"), frame.sourceRoiWidth);
             response.insert(QStringLiteral("sourceRoiHeight"), frame.sourceRoiHeight);
             response.insert(QStringLiteral("sourceRoiValid"), frame.hasSourceRoi());
+            response.insert(QStringLiteral("saturatedPixels"), saturatedPixelCount(frame));
         }
 
         struct ProcessFrameRequestResult
