@@ -246,14 +246,27 @@ namespace scopeone::ui
             form->addRow(QObject::tr("Enable"), enable);
             auto* on = new QComboBox(&dialog);
             auto* off = new QComboBox(&dialog);
+            // A switch property without allowed values, such as a plain 0/1 number, left both boxes
+            // empty and unclickable, so its values can also be typed
+            on->setEditable(true); off->setEditable(true);
             form->addRow(QObject::tr("On value"), on); form->addRow(QObject::tr("Off value"), off);
             auto updateValues = [&] {
                 on->clear(); off->clear();
                 const auto key = enable->currentData().toList();
                 if (key.size() != 2) return;
                 for (const auto& property : core->deviceProperties(key[0].toString(), true))
-                    if (property.name() == key[1].toString()) { on->addItems(property.allowedValues()); off->addItems(property.allowedValues()); break; }
-                if (off->count() > 1) off->setCurrentIndex(1);
+                {
+                    if (property.name() != key[1].toString()) continue;
+                    QStringList values = property.allowedValues();
+                    // An integer switch such as 0/1 may give limits instead of allowed values
+                    if (values.isEmpty() && property.type().compare(QStringLiteral("Integer"), Qt::CaseInsensitive) == 0 && property.hasLimits())
+                        for (int v = int(property.lowerLimit()); v <= int(property.upperLimit()); ++v) values << QString::number(v);
+                    on->addItems(values); off->addItems(values);
+                    break;
+                }
+                // Taking the first two values in order made On "Off" and Off "On" for an Off/On switch
+                for (const QString& v : {QStringLiteral("1"), QStringLiteral("On")}) if (on->findText(v) >= 0) on->setCurrentText(v);
+                for (const QString& v : {QStringLiteral("0"), QStringLiteral("Off")}) if (off->findText(v) >= 0) off->setCurrentText(v);
             };
             QObject::connect(enable, &QComboBox::currentIndexChanged, &dialog, [&](int) { updateValues(); });
             updateValues();
