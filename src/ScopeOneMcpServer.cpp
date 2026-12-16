@@ -1094,7 +1094,10 @@ namespace
                 ToolAccess::Destructive),
             makeTool(
                 QStringLiteral("start_experiment"),
-                QStringLiteral("Start a validated Draft experiment document"),
+                QStringLiteral("Start an experiment and return at once. The document needs only the fields that "
+                               "differ from a new one, for example a time-lapse of 40 frames 30 s apart is "
+                               "{\"plan\": {\"framesPerBurst\": 40, \"mdaIntervalMs\": 30000}}. Look at its "
+                               "frames during the run with latest_raw_frame"),
                 inputProperties({
                     {QStringLiteral("document"),
                      inputProperty(QStringLiteral("object"), QStringLiteral("Experiment document"))}

@@ -578,7 +578,23 @@ namespace scopeone::core
             return true;
         }
 
-        bool experimentDocumentFromRequest(const QJsonObject& request,
+        // The fields of base that given leaves out, through nested objects
+        QJsonObject mergedJson(QJsonObject base, const QJsonObject& given)
+        {
+            for (auto it = given.begin(); it != given.end(); ++it)
+            {
+                const QJsonValue value = it.value();
+                base.insert(it.key(), value.isObject() && base.value(it.key()).isObject()
+                                          ? QJsonValue(mergedJson(base.value(it.key()).toObject(), value.toObject()))
+                                          : value);
+            }
+            return base;
+        }
+
+        // A client gives only the fields it sets, as Micro-Manager takes only the acquisition settings;
+        // the rest come from a new document with a new id that records with every camera
+        bool experimentDocumentFromRequest(scopeone::core::ScopeOneCore* core,
+                                           const QJsonObject& request,
                                            scopeone::core::ExperimentDocument& document,
                                            QString& errorMessage)
         {
@@ -588,7 +604,12 @@ namespace scopeone::core
                 errorMessage = QStringLiteral("document must be an object");
                 return false;
             }
-            return scopeone::core::experimentDocumentFromJson(value.toObject(), document, &errorMessage);
+            scopeone::core::ExperimentDocument defaults;
+            defaults.plan.experimentId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            defaults.plan.cameraIds = core->cameraIds();
+            return scopeone::core::experimentDocumentFromJson(
+                mergedJson(scopeone::core::experimentDocumentToJson(defaults), value.toObject()),
+                document, &errorMessage);
         }
 
         // Reads a string field or returns the requested default value
@@ -4457,7 +4478,7 @@ namespace scopeone::core
         {
             scopeone::core::ExperimentDocument document;
             QString errorMessage;
-            const bool ok = experimentDocumentFromRequest(request, document, errorMessage)
+            const bool ok = experimentDocumentFromRequest(m_scopeonecore, request, document, errorMessage)
                 && m_scopeonecore->checkPlanLimits(document.plan, &errorMessage);
             QJsonObject response = makeResponse(type, ok);
             if (!ok)
@@ -4476,7 +4497,7 @@ namespace scopeone::core
             scopeone::core::ExperimentDocument document;
             QString errorMessage;
             const QString filePath = request.value(QStringLiteral("filePath")).toString().trimmed();
-            const bool ok = experimentDocumentFromRequest(request, document, errorMessage)
+            const bool ok = experimentDocumentFromRequest(m_scopeonecore, request, document, errorMessage)
                 && scopeone::core::saveExperimentDocument(filePath, document, &errorMessage);
             QJsonObject response = makeResponse(type, ok);
             if (!ok)
@@ -4516,7 +4537,7 @@ namespace scopeone::core
         {
             scopeone::core::ExperimentDocument document;
             QString errorMessage;
-            if (!experimentDocumentFromRequest(request, document, errorMessage))
+            if (!experimentDocumentFromRequest(m_scopeonecore, request, document, errorMessage))
             {
                 return errorResponse(type, errorMessage);
             }
