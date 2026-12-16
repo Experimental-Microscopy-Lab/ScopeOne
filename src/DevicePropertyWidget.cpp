@@ -92,6 +92,19 @@ namespace scopeone::ui
                 event->ignore();
             }
         };
+
+        class NoWheelSpinBox : public QSpinBox
+        {
+        public:
+            using QSpinBox::QSpinBox;
+
+        protected:
+            // Scrolling the property table must not step a value such as a laser switch
+            void wheelEvent(QWheelEvent* event) override
+            {
+                event->ignore();
+            }
+        };
     } // namespace
 
     // Create the property browser around the shared core facade
@@ -388,9 +401,21 @@ namespace scopeone::ui
                         combo->setCurrentText(value);
                     }
                 }
+                else if (auto* spin = qobject_cast<QSpinBox*>(editor))
+                {
+                    if (!allowedValues.isEmpty() || !isInteger || !propertyInfo.hasLimits())
+                    {
+                        return false;
+                    }
+                    if (!spin->hasFocus())
+                    {
+                        const QSignalBlocker blocker(spin);
+                        spin->setValue(value.toInt());
+                    }
+                }
                 else if (auto* lineEdit = qobject_cast<QLineEdit*>(editor))
                 {
-                    if (!allowedValues.isEmpty() || (!isInteger && !isFloat))
+                    if (!allowedValues.isEmpty() || (!isInteger && !isFloat) || (isInteger && propertyInfo.hasLimits()))
                     {
                         return false;
                     }
@@ -534,6 +559,31 @@ namespace scopeone::ui
                             });
 
                     editor = combo;
+                }
+
+                // An integer with limits, such as a 0/1 switch, is stepped with the arrows instead of typed
+                if (!editor && isInteger && propertyInfo.hasLimits())
+                {
+                    auto* spin = new NoWheelSpinBox();
+                    spin->setRange(static_cast<int>(std::ceil(propertyInfo.lowerLimit())),
+                                   static_cast<int>(std::floor(propertyInfo.upperLimit())));
+                    spin->setKeyboardTracking(false);
+                    spin->setValue(value.toInt());
+                    connect(spin, &QSpinBox::valueChanged, this,
+                            [this, spin, deviceLabel, propertyName](int newValue)
+                            {
+                                QString actualValue;
+                                if (!applyPropertyValue(deviceLabel, propertyName, QString::number(newValue), actualValue))
+                                {
+                                    return;
+                                }
+                                {
+                                    QSignalBlocker blocker(spin);
+                                    spin->setValue(actualValue.toInt());
+                                }
+                                emit propertyChanged(deviceLabel, propertyName, actualValue);
+                            });
+                    editor = spin;
                 }
 
                 if (!editor && (isInteger || isFloat))
