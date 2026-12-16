@@ -474,7 +474,8 @@ namespace scopeone::core::internal
             const std::string device = name8(cameraId);
             m_core->setProperty(device.c_str(), name8(property).c_str(), value.toStdString().c_str());
             m_core->waitForDevice(device.c_str());
-            m_core->updateSystemStateCache();
+            // Refreshing the whole state cache here read every property of every device from the
+            // hardware after each change, which made switching a laser slow; MMCore caches the set value
         });
     }
 
@@ -695,7 +696,6 @@ namespace scopeone::core::internal
             const std::string device = name8(deviceId);
             m_core->setShutterOpen(device.c_str(), open);
             m_core->waitForDevice(device.c_str());
-            m_core->updateSystemStateCache();
         });
     }
 
@@ -716,7 +716,6 @@ namespace scopeone::core::internal
             const std::string device = name8(deviceId);
             m_core->setState(device.c_str(), state);
             m_core->waitForDevice(device.c_str());
-            m_core->updateSystemStateCache();
         });
     }
 
