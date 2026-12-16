@@ -4,6 +4,7 @@
 #include "internal/MDAManager.h"
 #include <QElapsedTimer>
 #include <QHash>
+#include <QPointF>
 #include <QSet>
 #include <QStringList>
 #include <QThreadPool>
@@ -12,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 namespace scopeone::core::internal
 {
@@ -234,6 +236,9 @@ namespace scopeone::core::internal
 
         std::shared_ptr<RecordingSessionData> m_activeSession;
         QHash<QPair<QString, int>, ImageFrame> m_positionFrames;
+        // The XY stage position when the recording started, written with the frames whose event
+        // does not move the stage, as Micro-Manager records the stage position of every image
+        std::optional<QPointF> m_startXY;
         WriterState m_writerState;
         CaptureState m_captureState;
         MdaState m_mdaState;

@@ -925,6 +925,14 @@ namespace scopeone::core::internal
         m_captureState.framesCapturedThisBurst.clear();
         m_captureState.framesCapturedTotal.clear();
         m_positionFrames.clear();
+        m_startXY.reset();
+        double startX = 0.0;
+        double startY = 0.0;
+        const QString xyStage = m_hardwareRuntime->defaultXYStage();
+        if (!xyStage.isEmpty() && m_hardwareRuntime->getXYPosition(xyStage, startX, startY))
+        {
+            m_startXY = QPointF(startX, startY);
+        }
         for (const QString& cameraId : m_captureState.activeCameraIds)
         {
             m_captureState.framesCapturedThisBurst[cameraId] = 0;
@@ -1957,6 +1965,17 @@ namespace scopeone::core::internal
         const AcquisitionEvent* writeEvent = packet.hasEvent
                                                  ? &packet.event
                                                  : (!m_mdaState.usingMda ? &previewEvent : nullptr);
+        // A plan without positions wrote no stage position, so its files did not say where the
+        // sample was imaged
+        AcquisitionEvent stagedEvent;
+        if (writeEvent && !writeEvent->hasXY && m_startXY)
+        {
+            stagedEvent = *writeEvent;
+            stagedEvent.hasXY = true;
+            stagedEvent.x = m_startXY->x();
+            stagedEvent.y = m_startXY->y();
+            writeEvent = &stagedEvent;
+        }
 
         if (m_captureState.streamToDisk)
         {
