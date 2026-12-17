@@ -774,6 +774,8 @@ namespace scopeone::core
         void recordingWriterStatusChanged(const RecordingWriterStatus& status);
         void recordingStateChanged(bool isRecording);
         void recordingStopped(const std::shared_ptr<RecordingSessionData>& session);
+        // Every event of one time point of the running experiment has finished
+        void timePointFinished(int timeIndex, int timeCount);
         // The session is null when the snap failed
         void snapFinished(const QString& snapId,
                           const std::shared_ptr<RecordingSessionData>& session,

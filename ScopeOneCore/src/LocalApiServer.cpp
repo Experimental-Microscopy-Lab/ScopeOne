@@ -58,7 +58,7 @@ namespace scopeone::core
         const QStringList kEventNames{
             QStringLiteral("config_loaded"), QStringLiteral("config_unloaded"),
             QStringLiteral("preview_state"), QStringLiteral("stage_moved"),
-            QStringLiteral("experiment_state"), QStringLiteral("recording_saved"),
+            QStringLiteral("experiment_state"), QStringLiteral("time_point"), QStringLiteral("recording_saved"),
             QStringLiteral("skill_state"), QStringLiteral("measurement"), QStringLiteral("trigger_fired"), QStringLiteral("log"),
             // Sent to the socket that set the hooks, whether or not it subscribed
             QStringLiteral("before_event"), QStringLiteral("after_event")
@@ -712,7 +712,8 @@ namespace scopeone::core
                 QStringLiteral("ping"), QStringLiteral("version"), QStringLiteral("status"),
                 QStringLiteral("capabilities"), QStringLiteral("state_snapshot"),
                 QStringLiteral("frame_mapping_info"), QStringLiteral("subscribe"),
-                QStringLiteral("unsubscribe"), QStringLiteral("action_log"), QStringLiteral("log")
+                QStringLiteral("unsubscribe"), QStringLiteral("action_log"), QStringLiteral("comment"),
+                QStringLiteral("log")
             }));
             groups.insert(QStringLiteral("configuration"), QJsonArray::fromStringList(QStringList{
                 QStringLiteral("camera_ids"), QStringLiteral("loaded_devices"),
@@ -1344,6 +1345,15 @@ namespace scopeone::core
                     data.insert(QStringLiteral("error"), session->experimentDocument().errorMessage);
                     data.insert(QStringLiteral("paths"), savedFramePaths(session));
                     publishEvent(QStringLiteral("experiment_state"), data);
+                });
+        connect(core, &scopeone::core::ScopeOneCore::timePointFinished,
+                this, [this](int timeIndex, int timeCount)
+                {
+                    QJsonObject data;
+                    data.insert(QStringLiteral("experimentId"), m_scopeonecore->activeExperimentId());
+                    data.insert(QStringLiteral("timeIndex"), timeIndex);
+                    data.insert(QStringLiteral("timeCount"), timeCount);
+                    publishEvent(QStringLiteral("time_point"), data);
                 });
         connect(core, &scopeone::core::ScopeOneCore::skillFinished,
                 this, [this](const scopeone::core::ScopeOneCore::SkillStatus& status)
@@ -2660,7 +2670,7 @@ namespace scopeone::core
         // Hook replies are left out, as the session records the events they changed and a long
         // hooked run filled the log with them and pushed out the settings before it
         if ((!kHardwareMutationOperations.contains(type) && !kFilesystemMutationOperations.contains(type)
-             && !kProcessingMutationOperations.contains(type))
+             && !kProcessingMutationOperations.contains(type) && type != QStringLiteral("comment"))
             || type == QStringLiteral("hook_reply"))
         {
             return;
@@ -2709,6 +2719,17 @@ namespace scopeone::core
             QJsonObject response = makeResponse(type, true);
             response.insert(QStringLiteral("entries"), entries);
             return response;
+        }
+
+        // The comment is the request itself, which logRequest writes to the action log, so what a client
+        // saw and why it acted stands beside its actions and goes into the files of later recordings
+        if (type == QStringLiteral("comment"))
+        {
+            if (request.value(QStringLiteral("text")).toString().trimmed().isEmpty())
+            {
+                return errorResponse(type, QStringLiteral("text is required"));
+            }
+            return makeResponse(type, true);
         }
 
         if (type == QStringLiteral("log"))

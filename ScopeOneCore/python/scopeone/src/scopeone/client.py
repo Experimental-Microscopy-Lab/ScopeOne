@@ -1302,6 +1302,11 @@ class ScopeOne:
             request["since"] = since
         return list(self._request(request)["entries"])
 
+    def comment(self, text: str) -> None:
+        """Adds a comment to the action log, such as what was seen and why an action was taken. It is
+        saved with the experiments recorded after it."""
+        self._request({"type": "comment", "text": text})
+
     def log(self, since: str | None = None, after: int | None = None) -> list[dict]:
         request = {"type": "log"}
         if since is not None:

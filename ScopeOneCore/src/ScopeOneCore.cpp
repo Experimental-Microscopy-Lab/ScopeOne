@@ -1760,6 +1760,8 @@ namespace scopeone::core
                 });
         connect(m_managers->recordingManager, &RecordingManager::recordingStateChanged,
                 this, &ScopeOneCore::recordingStateChanged);
+        connect(m_managers->recordingManager, &RecordingManager::timePointFinished,
+                this, &ScopeOneCore::timePointFinished);
         connect(m_managers->recordingManager, &RecordingManager::recordingStopped,
                 this, [this](const std::shared_ptr<RecordingSessionData>& session)
                 {

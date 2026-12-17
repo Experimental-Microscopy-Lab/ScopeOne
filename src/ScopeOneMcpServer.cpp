@@ -182,13 +182,24 @@ namespace
             makeTool(
                 QStringLiteral("action_log"),
                 QStringLiteral(
-                    "Read the log of hardware and file changes made through the Local API and by triggers, "
-                    "oldest first. Each entry has time, origin, operation, parameters, success and error"),
+                    "Read the log of hardware and file changes and comments made through the Local API and by "
+                    "triggers, oldest first. Each entry has time, origin, operation, parameters, success and error"),
                 inputProperties({
                     {QStringLiteral("since"),
                      inputProperty(QStringLiteral("string"),
                                    QStringLiteral("ISO 8601 time; only entries at or after it"))}
                 })),
+            makeTool(
+                QStringLiteral("comment"),
+                QStringLiteral(
+                    "Add a comment to the action log, such as what you saw, with experiment ids and frame "
+                    "indices, and why you act. It stands beside the actions in action_log and is saved with "
+                    "the experiments recorded after it"),
+                inputProperties({
+                    {QStringLiteral("text"), inputProperty(QStringLiteral("string"), QStringLiteral("The comment"))}
+                }),
+                {QStringLiteral("text")},
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("log"),
                 QStringLiteral(
@@ -1098,7 +1109,8 @@ namespace
                 QStringLiteral("Start an experiment and return at once. The document needs only the fields that "
                                "differ from a new one, for example a time-lapse of 40 frames 30 s apart is "
                                "{\"plan\": {\"framesPerBurst\": 40, \"mdaIntervalMs\": 30000}}. Look at its "
-                               "frames during the run with latest_raw_frame"),
+                               "frames during the run with latest_raw_frame. When the end is not known, plan more "
+                               "frames than needed and cancel: the files of a canceled run hold the frames taken"),
                 inputProperties({
                     {QStringLiteral("document"),
                      inputProperty(QStringLiteral("object"), QStringLiteral("Experiment document"))}

@@ -105,6 +105,9 @@ namespace scopeone::core::internal
         void writerStatusChanged(const RecordingWriterStatus& status);
         void recordingStateChanged(bool isRecording);
         void recordingStopped(const std::shared_ptr<RecordingSessionData>& session);
+        // Every event of one time point of an MDA run has finished, in whatever order the plan
+        // takes them
+        void timePointFinished(int timeIndex, int timeCount);
 
     private:
         struct FramePacket
@@ -176,6 +179,8 @@ namespace scopeone::core::internal
             // Events of the running burst and how many of them finished
             qint64 eventsThisBurst{0};
             qint64 eventsDone{0};
+            // Events of each time point of the running burst that have not finished yet
+            QHash<int, int> eventsLeftPerTimePoint;
             // The hook taken when the recording started, for all of its bursts
             MDAHook hook;
         };

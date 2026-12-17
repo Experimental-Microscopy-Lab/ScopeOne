@@ -222,7 +222,7 @@ scope.subscribe(["experiment_state", "measurement"])
 event = scope.wait_event(["experiment_state"], timeout=60)
 ```
 
-Event names: `config_loaded`, `config_unloaded`, `preview_state`, `stage_moved`, `experiment_state`, `recording_saved`, `skill_state`, `measurement`, `trigger_fired`, `log` (only delivered when explicitly named), plus hook events `before_event` / `after_event`.
+Event names: `config_loaded`, `config_unloaded`, `preview_state`, `stage_moved`, `experiment_state`, `time_point` (every event of one time point of the running experiment finished), `recording_saved`, `skill_state`, `measurement`, `trigger_fired`, `log` (only delivered when explicitly named), plus hook events `before_event` / `after_event`.
 
 ### Triggers
 
@@ -318,6 +318,7 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 - `ScopeOne.unsubscribe(events=None)`
 - `ScopeOne.wait_event(names=None, timeout=None)`
 - `ScopeOne.action_log(since=None)`
+- `ScopeOne.comment(text)`
 - `ScopeOne.log(since=None, after=None)`
 
 </details>
@@ -468,7 +469,7 @@ Experiment documents (schema version 2) are parsed strictly: every schema field 
 <details>
 <summary><strong>Action Log, Application Log, and Agent Adapters</strong></summary>
 
-- **Action log (`action_log(since=None)`):** Records every hardware/filesystem mutation, pipeline edit, trigger action, and equivalent GUI action (up to 10,000 entries) with `time`, `origin` (`api`, `console`, `trigger`, `gui`), `operation`, `parameters`, `success`, and `error`. Saved recordings include relevant entries as `actionLog` in `<baseName>_metadata.json`.
+- **Action log (`action_log(since=None)`):** Records every hardware/filesystem mutation, pipeline edit, trigger action, equivalent GUI action and `comment(text)` (up to 10,000 entries) with `time`, `origin` (`api`, `console`, `trigger`, `gui`), `operation`, `parameters`, `success`, and `error`. Saved recordings include relevant entries as `actionLog` in `<baseName>_metadata.json`.
 - **Application log (`log(since=None, after=None)`):** Human-readable messages from ScopeOne, driver hosts (`driverhost:<driver>`), and Python modules (`python:<module>`), also written to `ScopeOne.log` / `ScopeOne.previous.log` in the app data `logs` folder. Micro-Manager adapters write to `CoreLog.txt` / `CoreLog-<camera>.txt`.
 - **Agent adapters:** The desktop app ships with a standalone C++ `ScopeOneMcpServer` for MCP-compatible agents. Custom Python adapters using this package should inspect `capabilities()` (operation classifications) and `state_snapshot()` (inventory, limits, state) and serialize calls on a single `ScopeOne` connection since frame export shares one memory mapping.
 

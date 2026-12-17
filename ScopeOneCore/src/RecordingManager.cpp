@@ -2027,6 +2027,18 @@ namespace scopeone::core::internal
         m_mdaState.lastEvent = output.event;
         m_mdaState.hasLastEvent = true;
         ++m_mdaState.eventsDone;
+        // Sent once the frames of the last event of a time point are taken in, so a client woken by it
+        // finds them. The index counts on over bursts as the files do: a burst's own index starts at 0.
+        const bool timePointDone = --m_mdaState.eventsLeftPerTimePoint[output.event.timeIndex] == 0;
+        const auto finishTimePoint = [this, timePointDone, &output]()
+        {
+            if (timePointDone)
+            {
+                emit timePointFinished(output.event.burstIndex * m_mdaState.plan.framesPerBurst
+                                           + output.event.timeIndex,
+                                       m_mdaState.plan.framesPerBurst * m_mdaState.plan.targetBursts);
+            }
+        };
 
         AcquisitionEventRecord record;
         record.event = output.event;
@@ -2056,6 +2068,7 @@ namespace scopeone::core::internal
             }
             m_activeSession->appendEventRecord(record);
             emitProgress(true);
+            finishTimePoint();
             return;
         }
 
@@ -2087,6 +2100,7 @@ namespace scopeone::core::internal
         if (output.frames.isEmpty())
         {
             m_activeSession->appendEventRecord(record);
+            finishTimePoint();
             return;
         }
 
@@ -2115,6 +2129,7 @@ namespace scopeone::core::internal
             record.frames.insert(cameraId, frameRecordFromImageFrame(normalizedFrame));
         }
         m_activeSession->appendEventRecord(record);
+        finishTimePoint();
     }
 
     // Starts MDA driven recording capture
@@ -2273,6 +2288,11 @@ namespace scopeone::core::internal
             return false;
         }
         m_mdaState.eventsThisBurst = events.size();
+        m_mdaState.eventsLeftPerTimePoint.clear();
+        for (const AcquisitionEvent& event : events)
+        {
+            ++m_mdaState.eventsLeftPerTimePoint[event.timeIndex];
+        }
         if (!m_mdaState.manager->start(events, m_mdaState.hook))
         {
             if (errorMessage && errorMessage->isEmpty())
