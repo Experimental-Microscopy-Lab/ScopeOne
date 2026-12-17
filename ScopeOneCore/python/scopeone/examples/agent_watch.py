@@ -8,8 +8,12 @@
 #
 #   python agent_watch.py results/watch --mcp-server build/ScopeOneMcpServer
 #
-# Starting it approves the hardware operations the task needs. Each wake's answer, turns and cost go
-# to wakes.jsonl; the comments are saved with the experiments recorded after them.
+# The Local API access the operator gave ScopeOne bounds what the agent may do. Each wake's answer, turns
+# and cost go to wakes.jsonl; the comments are saved with the experiments recorded after them.
+#
+# The watch is kept in the folder: watch.json holds when it began and the last wake, and action_log.jsonl
+# the action log since then, which outlives a restart of ScopeOne. Run the same command again after the
+# script or ScopeOne stopped, and the watch goes on with the next wake at once.
 import argparse
 import datetime
 import json
@@ -22,7 +26,8 @@ from scopeone import ScopeOne
 
 PROMPT = """You run a microscope experiment through the ScopeOne MCP tools. It is now {now}, wake {wake}.
 task.md says what the experiment is for. Read it, and read action_log since {since}: it holds what was
-done and commented on earlier wakes. Look at the microscope and act. Before you finish, add a comment with
+done and commented on earlier wakes. If ScopeOne was restarted since, the entries before are in
+action_log.jsonl. Look at the microscope and act. Before you finish, add a comment with
 what you saw, with experiment ids and frame indices, what you did and why. End your answer with one line:
 NEXT <seconds> [<event> ...] to look again after that many seconds, or at the first of the named events
 (such as time_point or experiment_state) if one comes sooner, or DONE when the task is finished."""
@@ -53,10 +58,21 @@ def wait_for(scope, events, seconds, after):
     """
     deadline = time.monotonic() + seconds
     while (remaining := deadline - time.monotonic()) > 0:
-        event = scope.wait_event(events + ["halted"] if events else None, timeout=min(remaining, 30))
+        event = scope.wait_event(events + ["halted"], timeout=min(remaining, 30))
         if event is not None and datetime.datetime.fromisoformat(event["time"]) >= after:
             return
         scope.status()
+
+
+def save_action_log(scope, path, since):
+    """Adds the action log entries since the watch began that the file does not hold yet."""
+    lines = path.read_text().splitlines() if path.exists() else []
+    known = set(lines)
+    with open(path, "a") as file:
+        for entry in scope.action_log(since):
+            line = json.dumps(entry, sort_keys=True)
+            if line not in known:
+                file.write(line + "\n")
 
 
 def main():
@@ -70,15 +86,23 @@ def main():
 
     folder = args.folder.resolve()
     mcp_config = json.dumps({"mcpServers": {"scopeone": {"command": str(args.mcp_server.resolve())}}})
-    since = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    state_path = folder / "watch.json"
+    state = (json.loads(state_path.read_text()) if state_path.exists()
+             else {"since": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "wake": 0})
+    if state.get("done"):
+        print("the watch is done")
+        return
+    since = state["since"]
     scope = ScopeOne()
-    # Subscribed for the whole watch: an event that came while the agent was still at work, after it had
-    # looked, was missed when the subscription began only once the agent had answered
+    # Subscribed for the whole watch, so an event between the answer and the start of the wait is not missed
     scope.subscribe([name for name in scope.capabilities()["events"] if name not in ("log", "measurement")])
-    wake = 1
+    wake = state["wake"] + 1
     while True:
-        started = datetime.datetime.now(datetime.timezone.utc)
         reply = run_agent(folder, mcp_config, wake, since, args.model, args.disallowed_tools)
+        # Counting the events from the start of the wake woke the agent again at once on the events of
+        # what it had just done itself, such as the experiment it started. An event between its last look
+        # and its answer waits for the next wake, which reads the state first.
+        answered = datetime.datetime.now(datetime.timezone.utc)
         text = reply.get("result", "")
         with open(folder / "wakes.jsonl", "a") as log:
             log.write(json.dumps({"wake": wake, "time": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -88,15 +112,17 @@ def main():
                    if re.fullmatch(r"DONE|NEXT \d+(?:\.\d+)?(?: \w+)*", line.strip())]
         answer = answers[-1] if answers else ""
         print(f"wake {wake}: {answer or 'no answer'}", flush=True)
+        save_action_log(scope, folder / "action_log.jsonl", since)
+        state.update(wake=wake, done=answer == "DONE")
+        state_path.write_text(json.dumps(state))
         if answer == "DONE":
             break
         # A wake that failed or did not answer is tried again in a minute, as the experiment it watches
         # runs on
         seconds, *events = answer.split()[1:] if answer else ("60",)
-        if events:
-            wait_for(scope, events, float(seconds), started)
-        else:
-            time.sleep(float(seconds))
+        # A wait without events slept without a request, and the watchdog of the configuration
+        # halted the experiment
+        wait_for(scope, events, float(seconds), answered)
         wake += 1
 
 
