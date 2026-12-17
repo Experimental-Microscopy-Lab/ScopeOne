@@ -103,7 +103,7 @@ namespace example_camera
             double bottom;
         };
         std::vector<Bar> m_usafBars;
-        // Cell nuclei in micrometers from the zero of the stage, one of which divides once
+        // Cell nuclei in micrometers from the zero of the stage, some of which divide once
         struct Nucleus
         {
             double x;
@@ -112,10 +112,14 @@ namespace example_camera
             double brightness;
         };
         std::vector<Nucleus> m_nuclei;
-        std::size_t m_dividingNucleus{0};
-        // The spindle axis of the dividing nucleus, the direction its halves move apart, in radians
-        double m_divisionAngle{0.0};
-        // When the dividing nucleus enters prometaphase
-        std::chrono::steady_clock::time_point m_divisionStart;
+        struct Division
+        {
+            std::size_t nucleus;
+            // The spindle axis, the direction the halves move apart, in radians
+            double angle;
+            // When the nucleus enters prometaphase
+            std::chrono::steady_clock::time_point start;
+        };
+        std::vector<Division> m_divisions;
     };
 }

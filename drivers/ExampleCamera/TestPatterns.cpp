@@ -1,5 +1,8 @@
 #include "TestPatterns.h"
 
+#include <QDateTime>
+#include <QDebug>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -759,11 +762,13 @@ namespace example_camera
         constexpr double kDaughterSeparationUm = 14.0;
     }
 
-    // Lays out nuclei on a jittered grid over 3 x 3 fields of view and picks, anew at every start, one
-    // nucleus of the central field and a moment 2 to 10 minutes after the start at which it divides
+    // Lays out nuclei on a jittered grid over 3 x 3 fields of view and picks none, one or two of them,
+    // each with a moment 2 to 10 minutes after the start at which it divides, all anew at every start, so
+    // that a watcher of the fields is tried on a scene it has not seen. What was picked goes to the log.
     void TestPatterns::layOutNuclei()
     {
-        std::mt19937 layout(20261216u);
+        std::random_device device;
+        std::mt19937 chance(device());
         std::uniform_real_distribution<double> unit(0.0, 1.0);
         const double pixelUm = pixelSizeUm();
         const double halfWidthUm = 1.5 * m_sensorWidth * pixelUm;
@@ -772,32 +777,52 @@ namespace example_camera
         {
             for (double x = -halfWidthUm; x < halfWidthUm; x += kNucleusSpacingUm)
             {
-                m_nuclei.push_back({x + kNucleusSpacingUm * (0.5 + 0.4 * (unit(layout) - 0.5)),
-                                    y + kNucleusSpacingUm * (0.5 + 0.4 * (unit(layout) - 0.5)),
-                                    2.0 * (unit(layout) - 0.5),
-                                    0.7 + 0.3 * unit(layout)});
+                m_nuclei.push_back({x + kNucleusSpacingUm * (0.5 + 0.4 * (unit(chance) - 0.5)),
+                                    y + kNucleusSpacingUm * (0.5 + 0.4 * (unit(chance) - 0.5)),
+                                    2.0 * (unit(chance) - 0.5),
+                                    0.7 + 0.3 * unit(chance)});
             }
         }
 
-        std::random_device device;
-        std::mt19937 chance(device());
         // The image centre is the position the stage moves to, so the view at the zero of the stage shows
-        // the sample from -width/2 to width/2
-        const double viewHalfWidthUm = 0.5 * m_sensorWidth * pixelUm - kDaughterSeparationUm;
-        const double viewHalfHeightUm = 0.5 * m_sensorHeight * pixelUm - kDaughterSeparationUm;
-        std::vector<std::size_t> central;
+        // the sample from -width/2 to width/2, and the fields beside it are one view further. A nucleus
+        // that divides lies far enough inside its field for both daughters to stay in it.
+        const double fieldWidthUm = m_sensorWidth * pixelUm;
+        const double fieldHeightUm = m_sensorHeight * pixelUm;
+        std::vector<std::size_t> inside;
         for (std::size_t index = 0; index < m_nuclei.size(); ++index)
         {
-            if (std::abs(m_nuclei[index].x) < viewHalfWidthUm && std::abs(m_nuclei[index].y) < viewHalfHeightUm)
+            const double x = m_nuclei[index].x - fieldWidthUm * std::round(m_nuclei[index].x / fieldWidthUm);
+            const double y = m_nuclei[index].y - fieldHeightUm * std::round(m_nuclei[index].y / fieldHeightUm);
+            if (std::abs(m_nuclei[index].x) < 1.5 * fieldWidthUm && std::abs(m_nuclei[index].y) < 1.5 * fieldHeightUm
+                && std::abs(x) < 0.5 * fieldWidthUm - kDaughterSeparationUm
+                && std::abs(y) < 0.5 * fieldHeightUm - kDaughterSeparationUm)
             {
-                central.push_back(index);
+                inside.push_back(index);
             }
         }
-        m_dividingNucleus = central[std::uniform_int_distribution<std::size_t>(0, central.size() - 1)(chance)];
-        m_divisionAngle = kPi * std::uniform_real_distribution<double>(0.0, 1.0)(chance);
-        const double startMin = std::uniform_real_distribution<double>(2.0, 10.0)(chance);
-        m_divisionStart = std::chrono::steady_clock::now()
-            + std::chrono::milliseconds(static_cast<qint64>(startMin * 60000.0));
+        std::shuffle(inside.begin(), inside.end(), chance);
+        const int count = std::uniform_int_distribution<int>(0, 2)(chance);
+        const auto now = std::chrono::steady_clock::now();
+        const QDateTime wallNow = QDateTime::currentDateTimeUtc();
+        for (int index = 0; index < count; ++index)
+        {
+            const double startMin = std::uniform_real_distribution<double>(2.0, 10.0)(chance);
+            const qint64 startMs = static_cast<qint64>(startMin * 60000.0);
+            m_divisions.push_back({inside[static_cast<std::size_t>(index)], kPi * unit(chance),
+                                   now + std::chrono::milliseconds(startMs)});
+            const Nucleus& n = m_nuclei[inside[static_cast<std::size_t>(index)]];
+            qInfo().noquote() << QStringLiteral("Dividing Cells: the nucleus at x %1 um, y %2 um, in the field at "
+                                                "x %3 um, y %4 um, enters prometaphase at %5")
+                                     .arg(n.x, 0, 'f', 1).arg(n.y, 0, 'f', 1)
+                                     .arg(fieldWidthUm * std::round(n.x / fieldWidthUm), 0, 'f', 1)
+                                     .arg(fieldHeightUm * std::round(n.y / fieldHeightUm), 0, 'f', 1)
+                                     .arg(wallNow.addMSecs(startMs).toString(Qt::ISODateWithMs));
+        }
+        if (count == 0)
+        {
+            qInfo().noquote() << QStringLiteral("Dividing Cells: no nucleus divides");
+        }
     }
 
     // The nuclei seen at a focus and a stage position. Each is an ellipse of even brightness, seen through
@@ -820,22 +845,26 @@ namespace example_camera
             double light;
         };
         std::vector<Ellipse> ellipses;
-        ellipses.reserve(m_nuclei.size() + 1);
-        const double minutes = std::chrono::duration<double, std::ratio<60>>(
-            std::chrono::steady_clock::now() - m_divisionStart).count();
+        ellipses.reserve(m_nuclei.size() + m_divisions.size());
+        const auto now = std::chrono::steady_clock::now();
         for (std::size_t index = 0; index < m_nuclei.size(); ++index)
         {
             const Nucleus& n = m_nuclei[index];
             const double light = n.brightness * kNucleusRadiusUm * kNucleusRadiusUm;
-            if (index != m_dividingNucleus || minutes < 0.0)
+            const auto division = std::find_if(m_divisions.cbegin(), m_divisions.cend(),
+                                               [index](const Division& d) { return d.nucleus == index; });
+            const double minutes = division == m_divisions.cend()
+                                       ? -1.0
+                                       : std::chrono::duration<double, std::ratio<60>>(now - division->start).count();
+            if (minutes < 0.0)
             {
                 ellipses.push_back({n.x, n.y, n.z, kNucleusRadiusUm, kNucleusRadiusUm, 0.0, light});
                 continue;
             }
             // The plate lies across the spindle, and the halves move along it
-            const double plateAngle = m_divisionAngle + kPi / 2.0;
-            const double ux = std::cos(m_divisionAngle);
-            const double uy = std::sin(m_divisionAngle);
+            const double plateAngle = division->angle + kPi / 2.0;
+            const double ux = std::cos(division->angle);
+            const double uy = std::sin(division->angle);
             if (minutes < kPrometaphaseMin)
             {
                 const double s = minutes / kPrometaphaseMin;
