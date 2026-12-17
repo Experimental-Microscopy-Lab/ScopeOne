@@ -1574,6 +1574,8 @@ namespace scopeone::core::internal
         m_autofocusRole = document.role(QStringLiteral("AutoFocus"));
         m_channelGroupRole = document.role(QStringLiteral("ChannelGroup"));
         m_autoShutter = document.role(QStringLiteral("AutoShutter")) != QStringLiteral("0");
+        m_lightBudgetS = document.lightBudgetS();
+        m_watchdogS = document.watchdogS();
         QWriteLocker locker(&m_limitsLock);
         m_limits = document.limits();
         if (!m_configurationPath.isEmpty())

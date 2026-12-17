@@ -41,10 +41,6 @@ namespace
         Destructive
     };
 
-    bool requiresConfirmation(ToolAccess access)
-    {
-        return access == ToolAccess::Confirmed || access == ToolAccess::Destructive;
-    }
 
     struct ToolSpec
     {
@@ -137,16 +133,6 @@ namespace
                       QStringList required = {},
                       ToolAccess access = ToolAccess::ReadOnly)
     {
-        if (requiresConfirmation(access))
-        {
-            properties.insert(
-                QStringLiteral("confirm"),
-                inputProperty(
-                    QStringLiteral("boolean"),
-                    QStringLiteral("Set to true only after the user explicitly approves this operation")));
-            required.append(QStringLiteral("confirm"));
-        }
-
         QJsonObject schema;
         schema.insert(QStringLiteral("type"), QStringLiteral("object"));
         schema.insert(QStringLiteral("properties"), properties);
@@ -1177,8 +1163,8 @@ namespace
                      inputProperty(QStringLiteral("number"), QStringLiteral("Exposure in milliseconds"))}
                 }),
                 {QStringLiteral("hookId")},
-                // The user confirms set_hooks once for the run. A confirmation per reply could not
-                // come within the hook timeout, and the safety limits still bound every change.
+                // Asking the user for each reply could not finish within the hook timeout, and the
+                // safety limits still bound every change
                 ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("snap"),
@@ -1364,20 +1350,17 @@ namespace
 
     QJsonObject toolToJson(const ToolSpec& spec)
     {
-        const bool confirmationRequired = requiresConfirmation(spec.access);
+        // The client asks the user from these hints, and ScopeOne refuses what the operator's Local API
+        // access does not allow. A confirm argument the model set itself approved nothing.
         QJsonObject annotations;
         annotations.insert(QStringLiteral("readOnlyHint"), spec.access == ToolAccess::ReadOnly);
         annotations.insert(QStringLiteral("destructiveHint"), spec.access == ToolAccess::Destructive);
-        annotations.insert(QStringLiteral("openWorldHint"), confirmationRequired);
+        annotations.insert(QStringLiteral("openWorldHint"),
+                           spec.access == ToolAccess::Confirmed || spec.access == ToolAccess::Destructive);
 
         QJsonObject tool;
         tool.insert(QStringLiteral("name"), spec.name);
-        tool.insert(
-            QStringLiteral("description"),
-            confirmationRequired
-                ? spec.description
-                    + QStringLiteral(". Requires confirm=true after explicit user approval")
-                : spec.description);
+        tool.insert(QStringLiteral("description"), spec.description);
         tool.insert(QStringLiteral("inputSchema"), spec.inputSchema);
         tool.insert(QStringLiteral("annotations"), annotations);
         return tool;
@@ -1493,13 +1476,6 @@ namespace
             }
         }
 
-        if (requiresConfirmation(spec.access)
-            && !arguments.value(QStringLiteral("confirm")).toBool(false))
-        {
-            error = QStringLiteral("Explicit user approval is required; set confirm=true only after approval");
-            return false;
-        }
-        arguments.remove(QStringLiteral("confirm"));
         return true;
     }
 
@@ -1987,8 +1963,11 @@ namespace
             result.insert(
                 QStringLiteral("instructions"),
                 QStringLiteral(
-                    "ScopeOne must be running. Observe state before acting. Never set confirm=true until "
-                    "the user explicitly approves the requested hardware or destructive operation."));
+                    "ScopeOne must be running. Observe state before acting. The operator sets what this "
+                    "connection may do (observe, acquire or configure, in status as apiAccess); a refused "
+                    "request names the access it needs. Core halts everything when the light budget of the "
+                    "configuration is used up or no request comes for its watchdog time; the halted event "
+                    "says why."));
             return jsonRpcResponse(id, result);
         }
 

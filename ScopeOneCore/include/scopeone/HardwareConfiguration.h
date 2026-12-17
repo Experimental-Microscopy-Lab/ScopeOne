@@ -7,6 +7,7 @@
 #include <QStringList>
 
 #include <functional>
+#include <optional>
 
 #include "scopeone/ConfigSetting.h"
 #include "scopeone/scopeone_core_export.h"
@@ -17,7 +18,7 @@ namespace scopeone::core
     // trailing spaces, until it is edited, so a document that is not edited is written back byte for
     // byte. The Micro-Manager commands Device, Property, Parent, Label, ConfigGroup, ConfigPixelSize
     // and PixelSize_um and the ScopeOne commands ScopeOneDevice, ScopeOneProperty, ScopeOneConfigGroup,
-    // ScopeOneLightSource and ScopeOneLimit are split into fields. Comments, blank lines and the other
+    // ScopeOneLightSource, ScopeOneLimit, ScopeOneLightBudget and ScopeOneWatchdog are split into fields. Comments, blank lines and the other
     // commands stay as they are. A new line goes after the last line of its command, or to the end of
     // the file.
     // The roles are the lines of Micro-Manager's pseudo device Core. A preset setting of a ScopeOne
@@ -104,6 +105,12 @@ namespace scopeone::core
         QList<LightSource> lightSources() const;
         // The limits in the order of their lines, the last line of a device property wins
         QList<Limit> limits() const;
+        // The seconds of camera exposure the sample may get from the load of the configuration on,
+        // from the last valid ScopeOneLightBudget line
+        std::optional<double> lightBudgetS() const;
+        // The seconds without a Local API request after which Core stops what a client started,
+        // from the last valid ScopeOneWatchdog line
+        std::optional<double> watchdogS() const;
         // The ScopeOne lines that name no device to start, each as "label (reason)"
         QStringList rejectedLines() const;
 
@@ -155,6 +162,8 @@ namespace scopeone::core
             ScopeOneConfigGroup,
             ScopeOneLightSource,
             ScopeOneLimit,
+            ScopeOneLightBudget,
+            ScopeOneWatchdog,
             // A ScopeOneLightSource line of no valid form, its only field is the name for the message
             MalformedLightSource
         };
@@ -176,6 +185,8 @@ namespace scopeone::core
         static QByteArray encode(const QString& text, bool latin1);
 
         qsizetype lastLine(const std::function<bool(const Line&)>& match) const;
+        // The value of the last line of the kind that holds a positive number of seconds
+        std::optional<double> seconds(Kind kind) const;
         // Removes the lines that match and returns the place of the first one, or -1
         qsizetype removeLines(const std::function<bool(const Line&)>& match);
         void insertLine(qsizetype at, const QStringList& fields);

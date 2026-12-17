@@ -173,7 +173,7 @@ jobs:
                                 + "\nScopeOneDevice,Example Microscope,example.camera,Example Microscope\n")
               binary = Path(os.environ.get("SCOPEONE_BIN", REPOSITORY / "build" / "ScopeOne"))
               os.environ["TMPDIR"] = str(work)
-              process = subprocess.Popen([str(binary), "--headless", "--config", str(config)],
+              process = subprocess.Popen([str(binary), "--headless", "--api-access", "configure", "--config", str(config)],
                                          cwd=binary.parent)
               yield
               process.send_signal(signal.SIGTERM)

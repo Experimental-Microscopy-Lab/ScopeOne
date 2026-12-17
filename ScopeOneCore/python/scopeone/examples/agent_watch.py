@@ -22,8 +22,7 @@ from scopeone import ScopeOne
 
 PROMPT = """You run a microscope experiment through the ScopeOne MCP tools. It is now {now}, wake {wake}.
 task.md says what the experiment is for. Read it, and read action_log since {since}: it holds what was
-done and commented on earlier wakes. Look at the microscope and act. Starting this watch approved the
-hardware operations the task needs, so set confirm=true for them. Before you finish, add a comment with
+done and commented on earlier wakes. Look at the microscope and act. Before you finish, add a comment with
 what you saw, with experiment ids and frame indices, what you did and why. End your answer with one line:
 NEXT <seconds> [<event> ...] to look again after that many seconds, or at the first of the named events
 (such as time_point or experiment_state) if one comes sooner, or DONE when the task is finished."""
@@ -47,12 +46,17 @@ def run_agent(folder, mcp_config, wake, since, model, disallowed_tools):
 
 
 def wait_for(scope, events, seconds, after):
-    """Waits for the first of the events sent after the given time, or for the seconds to pass."""
+    """Waits for the first of the events sent after the given time, or for the seconds to pass.
+
+    A halt of Core always wakes the agent. A request every 30 s tells the watchdog of the
+    configuration that the watch goes on.
+    """
     deadline = time.monotonic() + seconds
     while (remaining := deadline - time.monotonic()) > 0:
-        event = scope.wait_event(events, timeout=remaining)
-        if event is None or datetime.datetime.fromisoformat(event["time"]) >= after:
+        event = scope.wait_event(events + ["halted"] if events else None, timeout=min(remaining, 30))
+        if event is not None and datetime.datetime.fromisoformat(event["time"]) >= after:
             return
+        scope.status()
 
 
 def main():

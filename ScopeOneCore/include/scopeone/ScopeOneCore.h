@@ -470,6 +470,17 @@ namespace scopeone::core
                         const QJsonObject& parameters,
                         QString* errorMessage = nullptr);
         void cancelSkill();
+        // Stops what exposes or moves the sample, the previews, recording, experiment, skill and
+        // mosaic, and turns the light sources off. The reason goes to the log, the action log and halted.
+        void halt(const QString& reason);
+        // Whether a preview, recording, experiment, skill or mosaic runs, which halt stops
+        bool isAcquiring() const;
+        // The seconds of camera exposure since the configuration loaded, counted while its cfg sets
+        // ScopeOneLightBudget. Core halts when they reach the budget.
+        double lightExposureS() const { return m_lightExposureS; }
+        std::optional<double> lightBudgetS() const;
+        // The ScopeOneWatchdog seconds of the cfg, which the Local API applies to its clients
+        std::optional<double> watchdogS() const;
         bool isSkillRunning() const;
         SkillStatus skillStatus() const;
         // The folder each skill run is recorded in as an episode, one subfolder per run, or empty
@@ -720,6 +731,7 @@ namespace scopeone::core
             const QString& message,
             bool canceled);
         void skillFinished(const scopeone::core::ScopeOneCore::SkillStatus& status);
+        void halted(const QString& reason);
         void processingError(const QString& errorMessage);
         // The measurements a processing module made on one frame of a camera
         void measurementsReady(const QString& cameraId,
@@ -921,6 +933,7 @@ namespace scopeone::core
         void submitProcessingFrame(const ImageFrame& frame, quint64 processingToken = 0);
         void handleProcessedFrame(const ImageFrame& frame);
         void recordLayerFrame(const QString& layerKey, quint64 count = 1);
+        void addLightExposure(const QString& cameraId, quint64 frameCount);
         void updateLayerFrameRates();
         void zeroStoppedLayerFrameRates();
         void flushProcessedFrames();
@@ -1014,6 +1027,7 @@ namespace scopeone::core
         };
         ConfigurationState m_configurationState{ConfigurationState::Unloaded};
         bool m_configurationOperationRunning{false};
+        double m_lightExposureS{0.0};
         int m_pendingStageCommands{0};
         quint64 m_nextStageCommandId{0};
         quint64 m_nextSessionFrameRequestId{0};

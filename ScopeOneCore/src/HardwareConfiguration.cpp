@@ -88,6 +88,10 @@ namespace scopeone::core
             {
                 return 5;
             }
+            if (command == QStringLiteral("ScopeOneLightBudget") || command == QStringLiteral("ScopeOneWatchdog"))
+            {
+                return 2;
+            }
             return 0;
         }
 
@@ -219,7 +223,9 @@ namespace scopeone::core
             {QStringLiteral("ScopeOneDevice"), Kind::ScopeOneDevice},
             {QStringLiteral("ScopeOneProperty"), Kind::ScopeOneProperty},
             {QStringLiteral("ScopeOneConfigGroup"), Kind::ScopeOneConfigGroup},
-            {QStringLiteral("ScopeOneLimit"), Kind::ScopeOneLimit}};
+            {QStringLiteral("ScopeOneLimit"), Kind::ScopeOneLimit},
+            {QStringLiteral("ScopeOneLightBudget"), Kind::ScopeOneLightBudget},
+            {QStringLiteral("ScopeOneWatchdog"), Kind::ScopeOneWatchdog}};
         const auto kind = std::find_if(kinds.cbegin(), kinds.cend(),
                                        [&](const auto& entry) { return entry.first == command; });
         if (kind == kinds.cend())
@@ -228,7 +234,8 @@ namespace scopeone::core
         }
         QStringList fields;
         if (kind->second == Kind::ScopeOneDevice || kind->second == Kind::ScopeOneProperty
-            || kind->second == Kind::ScopeOneConfigGroup || kind->second == Kind::ScopeOneLimit)
+            || kind->second == Kind::ScopeOneConfigGroup || kind->second == Kind::ScopeOneLimit
+            || kind->second == Kind::ScopeOneLightBudget || kind->second == Kind::ScopeOneWatchdog)
         {
             const int count = scopeOneFieldCount(command, commas);
             if (count > 0)
@@ -519,6 +526,31 @@ namespace scopeone::core
             }
         }
         return limits;
+    }
+
+    std::optional<double> HardwareConfiguration::seconds(Kind kind) const
+    {
+        std::optional<double> value;
+        for (const Line& line : m_lines)
+        {
+            bool ok = false;
+            const double seconds = line.kind == kind ? line.fields[1].toDouble(&ok) : 0.0;
+            if (ok && std::isfinite(seconds) && seconds > 0.0)
+            {
+                value = seconds;
+            }
+        }
+        return value;
+    }
+
+    std::optional<double> HardwareConfiguration::lightBudgetS() const
+    {
+        return seconds(Kind::ScopeOneLightBudget);
+    }
+
+    std::optional<double> HardwareConfiguration::watchdogS() const
+    {
+        return seconds(Kind::ScopeOneWatchdog);
     }
 
     QStringList HardwareConfiguration::rejectedLines() const

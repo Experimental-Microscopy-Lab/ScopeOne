@@ -236,6 +236,8 @@ namespace scopeone::core::internal
         // The ScopeOneLimit lines of the cfg. Every command that sets a limited property, exposure or
         // stage position is refused as a whole when a value leaves its range.
         QList<HardwareConfiguration::Limit> limits() const;
+        std::optional<double> lightBudgetS() const { return m_lightBudgetS; }
+        std::optional<double> watchdogS() const { return m_watchdogS; }
         bool checkLimit(const QString& device, const QString& property, double value,
                         QString* errorMessage) const;
         bool checkXYLimit(const QString& device, double x, double y, QString* errorMessage) const;
@@ -327,6 +329,8 @@ namespace scopeone::core::internal
         // Read on the hardware and MDA threads, set when a cfg is loaded or edited
         mutable QReadWriteLock m_limitsLock;
         QList<HardwareConfiguration::Limit> m_limits;
+        std::optional<double> m_lightBudgetS;
+        std::optional<double> m_watchdogS;
         // The limits of the last cfg loaded, kept when the path is cleared, as its shutdown
         // settings are applied after that
         QList<HardwareConfiguration::Limit> m_shutdownLimits;

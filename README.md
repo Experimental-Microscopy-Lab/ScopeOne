@@ -126,9 +126,9 @@ When prompted, select `ScopeOneMcpServer.exe` from the same directory as `ScopeO
 
 #### Other MCP hosts
 
-1. Start ScopeOne (load a configuration manually or ask the agent to load it after confirmation).
+1. Start ScopeOne and load a configuration. The agent may run the loaded configuration; to let it load and edit configurations, choose Configure under **Settings → Local API Access**.
 2. Configure your MCP host with server name `scopeone`, transport `stdio`, command `<absolute path to ScopeOneMcpServer.exe>`, and no arguments.
-3. Ask the agent to inspect state (`state_snapshot`) before requesting actions, and review hardware/destructive calls before approving `confirm=true`.
+3. Ask the agent to inspect state (`state_snapshot`) before requesting actions. The MCP host asks you before tools that change the hardware.
 
 *Note:* Config loading/unloading reports explicit lifecycle states (`loading`, `unloading`, `partially_loaded` when non-camera devices warn; failed cameras are cleaned up and reported as errors). Hardware mutations are rejected while loading or unloading is in progress.
 

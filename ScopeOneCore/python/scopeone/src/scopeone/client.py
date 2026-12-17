@@ -336,6 +336,10 @@ class ScopeOne:
             "stageMosaic": dict(response.get("stageMosaic", {})),
             "recordingProgress": dict(response.get("recordingProgress", {})),
             "recordingWriter": dict(response.get("recordingWriter", {})),
+            "apiAccess": str(response.get("apiAccess", "")),
+            "lightExposureS": float(response.get("lightExposureS", 0.0)),
+            "lightBudgetS": response.get("lightBudgetS"),
+            "watchdogS": response.get("watchdogS"),
         }
 
     def capabilities(self) -> dict:

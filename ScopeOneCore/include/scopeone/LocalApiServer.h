@@ -8,12 +8,14 @@
 #include <QString>
 #include <QThreadPool>
 #include <functional>
+#include <optional>
 
 #include "scopeone/ScopeOneCore.h"
 #include "scopeone/scopeone_core_export.h"
 
 class QLocalServer;
 class QLocalSocket;
+class QTimer;
 
 namespace scopeone::core
 {
@@ -28,10 +30,25 @@ namespace scopeone::core
     public:
         using ResponseCallback = std::function<void(QJsonObject)>;
 
+        // What the clients of the socket may do. The operator sets it, no request changes it, and
+        // the console of the window, where the operator types, is not bound by it. Observe reads and
+        // shows; Acquire also runs the devices of the loaded configuration within its limits and
+        // writes what it takes; Configure also changes the configuration and the processing.
+        enum class Access
+        {
+            Observe,
+            Acquire,
+            Configure
+        };
+
         explicit LocalApiServer(ScopeOneCore* core, QObject* parent = nullptr);
         ~LocalApiServer() override;
 
         void dispatchRequest(const QJsonObject& request, ResponseCallback callback);
+        static std::optional<Access> accessFromName(const QString& name);
+        static QString accessName(Access access);
+        void setAccess(Access access);
+        Access access() const { return m_access; }
 
     private:
         static bool intField(const QJsonObject& object, const QString& key, int& value);
@@ -39,6 +56,8 @@ namespace scopeone::core
         void handleNewConnection();
         void handleSocketReadyRead(QLocalSocket* socket);
         void handleSocketDisconnected(QLocalSocket* socket);
+        void restartWatchdog();
+        void checkWatchdog();
         void sendResponse(QLocalSocket* socket, const QJsonObject& response);
         void logRequest(const QString& origin, const QJsonObject& request, const QJsonObject& response);
         QJsonObject updateSubscription(QLocalSocket* socket, const QJsonObject& request);
@@ -67,6 +86,12 @@ namespace scopeone::core
         ScopeOneCore* m_scopeonecore{nullptr};
         ImageSceneModel* m_sceneModel{nullptr};
         QLocalServer* m_server{nullptr};
+        Access m_access{Access::Acquire};
+        // Stops what a client started once no request came for the ScopeOneWatchdog seconds of the cfg
+        QTimer* m_watchdog{nullptr};
+        // A request that needs Acquire or more came since the watchdog last ran out
+        bool m_watchdogArmed{false};
+        int m_requestsInFlight{0};
         QHash<QLocalSocket*, QByteArray> m_readBuffers;
         // The events each subscribed socket receives
         QHash<QLocalSocket*, QSet<QString>> m_subscriptions;

@@ -60,6 +60,7 @@ namespace scopeone::core
             QStringLiteral("preview_state"), QStringLiteral("stage_moved"),
             QStringLiteral("experiment_state"), QStringLiteral("time_point"), QStringLiteral("recording_saved"),
             QStringLiteral("skill_state"), QStringLiteral("measurement"), QStringLiteral("trigger_fired"), QStringLiteral("log"),
+            QStringLiteral("halted"),
             // Sent to the socket that set the hooks, whether or not it subscribed
             QStringLiteral("before_event"), QStringLiteral("after_event")
         };
@@ -96,6 +97,32 @@ namespace scopeone::core
             QStringLiteral("set_processing_bit_depth"), QStringLiteral("set_realtime_processing"),
             QStringLiteral("add_python_script"), QStringLiteral("remove_python_script")
         };
+        // The requests that change the configuration, or what Core runs on its own: the processing,
+        // which runs code, and the triggers
+        const QStringList kConfigureOperations = QStringList{
+            QStringLiteral("load_config"), QStringLiteral("unload_config"),
+            QStringLiteral("set_config_preset"), QStringLiteral("remove_config_preset"),
+            QStringLiteral("rename_config_preset"), QStringLiteral("add_config_group"),
+            QStringLiteral("remove_config_group"), QStringLiteral("rename_config_group"),
+            QStringLiteral("set_config_group_properties"), QStringLiteral("set_light_source"),
+            QStringLiteral("set_camera_pixel_size"), QStringLiteral("set_triggers")
+        } + kProcessingMutationOperations;
+
+        // The access a request needs: Configure for the configuration and the processing, Acquire for
+        // any other change of the hardware or the files, and of the sessions held, Observe for the rest
+        LocalApiServer::Access requiredAccess(const QString& type)
+        {
+            if (kConfigureOperations.contains(type))
+            {
+                return LocalApiServer::Access::Configure;
+            }
+            if (kHardwareMutationOperations.contains(type) || kFilesystemMutationOperations.contains(type)
+                || type == QStringLiteral("session_close") || type == QStringLiteral("load_experiment"))
+            {
+                return LocalApiServer::Access::Acquire;
+            }
+            return LocalApiServer::Access::Observe;
+        }
 
         // Encodes one JSON object with a little endian size prefix
         QByteArray encodeMessage(const QJsonObject& message)
@@ -819,6 +846,17 @@ namespace scopeone::core
                           QJsonArray::fromStringList(kHardwareMutationOperations));
             object.insert(QStringLiteral("filesystemMutationOperations"),
                           QJsonArray::fromStringList(kFilesystemMutationOperations));
+            QStringList acquireOperations;
+            for (const QString& type : kHardwareMutationOperations + kFilesystemMutationOperations
+                                           + QStringList{QStringLiteral("session_close"), QStringLiteral("load_experiment")})
+            {
+                if (requiredAccess(type) == LocalApiServer::Access::Acquire && !acquireOperations.contains(type))
+                {
+                    acquireOperations.append(type);
+                }
+            }
+            object.insert(QStringLiteral("acquireOperations"), QJsonArray::fromStringList(acquireOperations));
+            object.insert(QStringLiteral("configureOperations"), QJsonArray::fromStringList(kConfigureOperations));
             object.insert(QStringLiteral("destructiveOperations"), QJsonArray::fromStringList(QStringList{
                 QStringLiteral("unload_config"), QStringLiteral("remove_static_layer"),
                 QStringLiteral("clear_static_layers"), QStringLiteral("remove_markup"),
@@ -1268,6 +1306,7 @@ namespace scopeone::core
           , m_scopeonecore(core)
           , m_sceneModel(core->imageSceneModel())
           , m_server(new QLocalServer(this))
+          , m_watchdog(new QTimer(this))
     {
         m_taskPool.setMaxThreadCount(1);
         QLocalServer::removeServer(kServerName);
@@ -1360,6 +1399,13 @@ namespace scopeone::core
                 {
                     publishEvent(QStringLiteral("skill_state"), skillStatusToJson(status));
                 });
+        connect(core, &scopeone::core::ScopeOneCore::halted,
+                this, [this](const QString& reason)
+                {
+                    publishEvent(QStringLiteral("halted"), {{QStringLiteral("reason"), reason}});
+                });
+        m_watchdog->setSingleShot(true);
+        connect(m_watchdog, &QTimer::timeout, this, &LocalApiServer::checkWatchdog);
         connect(core, &scopeone::core::ScopeOneCore::recordingSessionSaveFinished,
                 this, [this](const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session)
                 {
@@ -1568,8 +1614,17 @@ namespace scopeone::core
 
             const QJsonValue requestId = request.value(QStringLiteral("requestId"));
             const QString requestType = request.value(QStringLiteral("type")).toString().trimmed();
+            const LocalApiServer::Access needed = requiredAccess(requestType);
+            if (needed != Access::Observe && needed <= m_access)
+            {
+                m_watchdogArmed = true;
+            }
+            ++m_requestsInFlight;
+            restartWatchdog();
             const ResponseCallback finish = [this, guardedSocket, request, requestId](QJsonObject response)
             {
+                --m_requestsInFlight;
+                restartWatchdog();
                 logRequest(QStringLiteral("api"), request, response);
                 if (guardedSocket)
                 {
@@ -1583,6 +1638,12 @@ namespace scopeone::core
             {
                 response = makeResponse(requestType, false);
                 response.insert(QStringLiteral("error"), QStringLiteral("requestId must be a string or number"));
+            }
+            else if (needed > m_access)
+            {
+                response = errorResponse(requestType,
+                                         QStringLiteral("%1 needs %2 access; the operator gave the Local API %3 access")
+                                             .arg(requestType, accessName(needed), accessName(m_access)));
             }
             else if (requestType == QStringLiteral("subscribe")
                      || requestType == QStringLiteral("unsubscribe"))
@@ -1631,6 +1692,64 @@ namespace scopeone::core
                 response = processRequest(request);
             }
             finish(response);
+        }
+    }
+
+    std::optional<LocalApiServer::Access> LocalApiServer::accessFromName(const QString& name)
+    {
+        if (name == QStringLiteral("observe")) return Access::Observe;
+        if (name == QStringLiteral("acquire")) return Access::Acquire;
+        if (name == QStringLiteral("configure")) return Access::Configure;
+        return std::nullopt;
+    }
+
+    QString LocalApiServer::accessName(Access access)
+    {
+        switch (access)
+        {
+        case Access::Observe: return QStringLiteral("observe");
+        case Access::Acquire: return QStringLiteral("acquire");
+        case Access::Configure: return QStringLiteral("configure");
+        }
+        return {};
+    }
+
+    void LocalApiServer::setAccess(Access access)
+    {
+        m_access = access;
+    }
+
+    // Started again by every request, while the cfg sets ScopeOneWatchdog
+    void LocalApiServer::restartWatchdog()
+    {
+        const std::optional<double> seconds = m_scopeonecore->watchdogS();
+        if (!seconds)
+        {
+            m_watchdog->stop();
+            return;
+        }
+        m_watchdog->start(static_cast<int>(*seconds * 1000.0));
+    }
+
+    // A request that waits for its answer, such as record, is a client still there. Without one,
+    // what a client started is stopped, as nobody watches it any more.
+    void LocalApiServer::checkWatchdog()
+    {
+        if (m_requestsInFlight > 0)
+        {
+            restartWatchdog();
+            return;
+        }
+        if (!m_watchdogArmed)
+        {
+            return;
+        }
+        m_watchdogArmed = false;
+        if (m_scopeonecore->isAcquiring())
+        {
+            m_scopeonecore->halt(QStringLiteral("No Local API request came for %1 s, the ScopeOneWatchdog of the "
+                                                "configuration")
+                                     .arg(m_watchdog->interval() / 1000.0));
         }
     }
 
@@ -2678,7 +2797,6 @@ namespace scopeone::core
         QJsonObject parameters = request;
         parameters.remove(QStringLiteral("type"));
         parameters.remove(QStringLiteral("requestId"));
-        parameters.remove(QStringLiteral("confirm"));
         m_scopeonecore->logAction(origin,
                                   type,
                                   parameters,
@@ -2809,6 +2927,16 @@ namespace scopeone::core
                             recordingProgressToJson(m_scopeonecore->recordingProgress()));
             response.insert(QStringLiteral("recordingWriter"),
                             recordingWriterStatusToJson(m_scopeonecore->recordingWriterStatus()));
+            response.insert(QStringLiteral("apiAccess"), accessName(m_access));
+            response.insert(QStringLiteral("lightExposureS"), m_scopeonecore->lightExposureS());
+            if (const std::optional<double> budget = m_scopeonecore->lightBudgetS())
+            {
+                response.insert(QStringLiteral("lightBudgetS"), *budget);
+            }
+            if (const std::optional<double> watchdog = m_scopeonecore->watchdogS())
+            {
+                response.insert(QStringLiteral("watchdogS"), *watchdog);
+            }
             return response;
         }
 

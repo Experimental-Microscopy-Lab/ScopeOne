@@ -1679,6 +1679,7 @@ namespace scopeone::core
         connect(frameDelivery, &internal::CameraFrameDelivery::framesAcquired,
                 this, [this](const QString& cameraId, quint64 frameCount)
                 {
+                    addLightExposure(cameraId, frameCount);
                     recordLayerFrame(rawLayerKey(cameraId), frameCount);
                     emit rawFramesAcquired(cameraId, frameCount);
                 });
@@ -2294,6 +2295,7 @@ namespace scopeone::core
                 {
                     startup->deleteLater();
                     m_configurationOperationRunning = false;
+                    m_lightExposureS = 0.0;
                     logConfigurationLoaded(result);
                     finishConfigurationAction(true, {});
                     emit hardwareConfigurationChanged();
@@ -3937,6 +3939,68 @@ namespace scopeone::core
     bool ScopeOneCore::isSkillRunning() const
     {
         return m_managers->skillManager->isRunning();
+    }
+
+    void ScopeOneCore::halt(const QString& reason)
+    {
+        qWarning().noquote() << reason;
+        logAction(QStringLiteral("core"), QStringLiteral("halt"), {{QStringLiteral("reason"), reason}}, true);
+        {
+            // The halt is the one entry of the action log, not each stop it makes
+            const ActionScope scope;
+            if (!activeExperimentId().isEmpty())
+            {
+                cancelExperiment(activeExperimentId());
+            }
+            cancelSkill();
+            cancelStageMosaic();
+            stopRecording();
+            stopPreview(QStringLiteral("All"));
+            for (const LightSource& source : lightSources())
+            {
+                if (!source.enableProperty.isEmpty())
+                {
+                    setLightSourceEnabled(source.name, false);
+                }
+            }
+        }
+        emit halted(reason);
+    }
+
+    bool ScopeOneCore::isAcquiring() const
+    {
+        return !runningPreviewCameraIds().isEmpty() || !activeExperimentId().isEmpty() || isRecording()
+               || isSkillRunning() || isStageMosaicRunning();
+    }
+
+    std::optional<double> ScopeOneCore::lightBudgetS() const
+    {
+        return m_managers->hardwareRuntime->lightBudgetS();
+    }
+
+    std::optional<double> ScopeOneCore::watchdogS() const
+    {
+        return m_managers->hardwareRuntime->watchdogS();
+    }
+
+    // The exposure of each frame is counted as the time the sample was lit, so the budget holds
+    // when the light is on only while the camera exposes, as with AutoShutter
+    void ScopeOneCore::addLightExposure(const QString& cameraId, quint64 frameCount)
+    {
+        const std::optional<double> budget = lightBudgetS();
+        double exposureMs = 0.0;
+        if (!budget || !readExposure(cameraId, exposureMs))
+        {
+            return;
+        }
+        m_lightExposureS += static_cast<double>(frameCount) * exposureMs / 1000.0;
+        // Frames of a stopped preview still come in after the halt, which halted again for each
+        if (m_lightExposureS >= *budget && isAcquiring())
+        {
+            halt(QStringLiteral("The sample got %1 s of exposure, the light budget of the configuration is %2 s")
+                     .arg(m_lightExposureS, 0, 'f', 1)
+                     .arg(*budget, 0, 'f', 1));
+        }
     }
 
     ScopeOneCore::SkillStatus ScopeOneCore::skillStatus() const

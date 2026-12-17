@@ -1987,6 +1987,7 @@ namespace scopeone::ui
                               widgetStyle,
                               colorScheme,
                               settings.value(QStringLiteral("Python/Interpreter")).toString(),
+                              scopeone::core::LocalApiServer::accessName(m_localApiServer->access()),
                               this);
         if (dialog.exec() != QDialog::Accepted)
         {
@@ -2010,6 +2011,8 @@ namespace scopeone::ui
         settings.setValue(QStringLiteral("Appearance/Style"), selectedWidgetStyle);
         settings.setValue(QStringLiteral("Appearance/ColorScheme"), selectedColorScheme);
         settings.setValue(QStringLiteral("Python/Interpreter"), dialog.pythonInterpreter());
+        settings.setValue(QStringLiteral("LocalApi/Access"), dialog.apiAccess());
+        m_localApiServer->setAccess(*scopeone::core::LocalApiServer::accessFromName(dialog.apiAccess()));
         m_scopeonecore->setRecordingMaxPendingWriteBytes(recordedMaxBytes);
         applyWidgetStyle(selectedWidgetStyle);
         applyColorScheme(selectedColorScheme);

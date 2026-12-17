@@ -222,7 +222,7 @@ scope.subscribe(["experiment_state", "measurement"])
 event = scope.wait_event(["experiment_state"], timeout=60)
 ```
 
-Event names: `config_loaded`, `config_unloaded`, `preview_state`, `stage_moved`, `experiment_state`, `time_point` (every event of one time point of the running experiment finished), `recording_saved`, `skill_state`, `measurement`, `trigger_fired`, `log` (only delivered when explicitly named), plus hook events `before_event` / `after_event`.
+Event names: `config_loaded`, `config_unloaded`, `preview_state`, `stage_moved`, `experiment_state`, `time_point` (every event of one time point of the running experiment finished), `recording_saved`, `skill_state`, `measurement`, `trigger_fired`, `halted` (Core stopped everything, with the reason), `log` (only delivered when explicitly named), plus hook events `before_event` / `after_event`.
 
 ### Triggers
 
@@ -469,7 +469,9 @@ Experiment documents (schema version 2) are parsed strictly: every schema field 
 <details>
 <summary><strong>Action Log, Application Log, and Agent Adapters</strong></summary>
 
-- **Action log (`action_log(since=None)`):** Records every hardware/filesystem mutation, pipeline edit, trigger action, equivalent GUI action and `comment(text)` (up to 10,000 entries) with `time`, `origin` (`api`, `console`, `trigger`, `gui`), `operation`, `parameters`, `success`, and `error`. Saved recordings include relevant entries as `actionLog` in `<baseName>_metadata.json`.
+- **Access:** The operator sets what clients of the Local API may do, with `--api-access` or under **Settings → Local API Access**: `observe` reads and shows, `acquire` (the default) also runs the devices of the loaded configuration within its limits and writes what it takes, `configure` also loads and edits configurations and changes the processing. A refused request names the access it needs; `capabilities()` lists `acquireOperations` and `configureOperations`, and `status()["apiAccess"]` the access given. The console of the window is not bound by it.
+- **Light budget and watchdog:** A cfg line `ScopeOneLightBudget,<seconds>` bounds the camera exposure the sample gets from the load of the configuration on; `ScopeOneWatchdog,<seconds>` stops what clients started once no request comes for that long. A client that waits for events, as `examples/agent_watch.py` does, sends a request now and then. On either, Core stops previews, recording, experiment, skill and mosaic, turns the light sources off, writes a `halt` entry to the action log and sends `halted`. `status()` reports `lightExposureS`, `lightBudgetS` and `watchdogS`. The exposure counts as the time the sample is lit, which holds when the light is on only while the camera exposes.
+- **Action log (`action_log(since=None)`):** Records every hardware/filesystem mutation, pipeline edit, trigger action, equivalent GUI action and `comment(text)` (up to 10,000 entries) with `time`, `origin` (`api`, `console`, `trigger`, `gui`, `core`), `operation`, `parameters`, `success`, and `error`. Saved recordings include relevant entries as `actionLog` in `<baseName>_metadata.json`.
 - **Application log (`log(since=None, after=None)`):** Human-readable messages from ScopeOne, driver hosts (`driverhost:<driver>`), and Python modules (`python:<module>`), also written to `ScopeOne.log` / `ScopeOne.previous.log` in the app data `logs` folder. Micro-Manager adapters write to `CoreLog.txt` / `CoreLog-<camera>.txt`.
 - **Agent adapters:** The desktop app ships with a standalone C++ `ScopeOneMcpServer` for MCP-compatible agents. Custom Python adapters using this package should inspect `capabilities()` (operation classifications) and `state_snapshot()` (inventory, limits, state) and serialize calls on a single `ScopeOne` connection since frame export shares one memory mapping.
 
