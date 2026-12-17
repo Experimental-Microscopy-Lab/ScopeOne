@@ -1,14 +1,15 @@
 # Keeps an experiment watched by a model after the conversation that started it has ended.
 #
 # The folder holds task.md, what the experiment is for, written by you. On each wake the script starts
-# a fresh agent in that folder with only the ScopeOne MCP tools and the files there. The agent reads
-# the task and its notes from earlier wakes, looks at the microscope, acts, adds to notes.md, and
-# answers with the time to the next wake, so the experiment lives in the folder, not in a chat.
+# a fresh agent in that folder with only the ScopeOne MCP tools and task.md. The agent reads the task
+# and ScopeOne's action log since the watch began, where its actions and comments of earlier wakes
+# are, looks at the microscope, acts, comments on what it saw and why, and answers when to wake it
+# again: after a time, or at a ScopeOne event such as the end of a time point, whichever comes first.
 #
 #   python agent_watch.py results/watch --mcp-server build/ScopeOneMcpServer
 #
 # Starting it approves the hardware operations the task needs. Each wake's answer, turns and cost go
-# to wakes.jsonl; what the agent saw and why it acted goes to notes.md and ScopeOne's action log.
+# to wakes.jsonl; the comments are saved with the experiments recorded after them.
 import argparse
 import datetime
 import json
@@ -17,23 +18,41 @@ import subprocess
 import time
 from pathlib import Path
 
+from scopeone import ScopeOne
+
 PROMPT = """You run a microscope experiment through the ScopeOne MCP tools. It is now {now}, wake {wake}.
-task.md says what the experiment is for. notes.md holds what you saw and did on earlier wakes; it does
-not exist on the first wake. Read both, look at the microscope, and act. Starting this watch approved
-the hardware operations the task needs, so set confirm=true for them. Then add to notes.md what you
-saw, with experiment ids and frame indices, what you did and why. End your answer with one line:
-NEXT <seconds> for when to look again, or DONE when the task is finished."""
+task.md says what the experiment is for. Read it, and read action_log since {since}: it holds what was
+done and commented on earlier wakes. Look at the microscope and act. Starting this watch approved the
+hardware operations the task needs, so set confirm=true for them. Before you finish, add a comment with
+what you saw, with experiment ids and frame indices, what you did and why. End your answer with one line:
+NEXT <seconds> [<event> ...] to look again after that many seconds, or at the first of the named events
+(such as time_point or experiment_state) if one comes sooner, or DONE when the task is finished."""
 
 
-def run_agent(folder, mcp_config, wake, model):
-    command = ["claude", "-p", PROMPT.format(now=datetime.datetime.now().isoformat(timespec="seconds"), wake=wake),
+def run_agent(folder, mcp_config, wake, since, model, disallowed_tools):
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    command = ["claude", "-p", PROMPT.format(now=now, wake=wake, since=since),
                "--mcp-config", mcp_config, "--strict-mcp-config",
-               "--allowedTools", "mcp__scopeone", "Read", "Write", "Edit",
+               "--allowedTools", "mcp__scopeone", "Read",
                "--output-format", "json"]
     if model:
         command += ["--model", model]
+    if disallowed_tools:
+        command += ["--disallowedTools", *disallowed_tools]
     result = subprocess.run(command, cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    return json.loads(result.stdout)
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return {"result": result.stdout + result.stderr}
+
+
+def wait_for(scope, events, seconds, after):
+    """Waits for the first of the events sent after the given time, or for the seconds to pass."""
+    deadline = time.monotonic() + seconds
+    while (remaining := deadline - time.monotonic()) > 0:
+        event = scope.wait_event(events, timeout=remaining)
+        if event is None or datetime.datetime.fromisoformat(event["time"]) >= after:
+            return
 
 
 def main():
@@ -41,25 +60,39 @@ def main():
     parser.add_argument("folder", type=Path, help="folder with task.md")
     parser.add_argument("--mcp-server", type=Path, required=True, help="path of ScopeOneMcpServer")
     parser.add_argument("--model", help="model of the agent, the default of claude otherwise")
+    parser.add_argument("--disallowed-tools", nargs="*", default=[],
+                        help="tools the agent may not use, such as mcp__scopeone__log when the log holds the answer")
     args = parser.parse_args()
 
     folder = args.folder.resolve()
     mcp_config = json.dumps({"mcpServers": {"scopeone": {"command": str(args.mcp_server.resolve())}}})
+    since = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    scope = ScopeOne()
+    # Subscribed for the whole watch: an event that came while the agent was still at work, after it had
+    # looked, was missed when the subscription began only once the agent had answered
+    scope.subscribe([name for name in scope.capabilities()["events"] if name not in ("log", "measurement")])
     wake = 1
     while True:
-        started = time.monotonic()
-        reply = run_agent(folder, mcp_config, wake, args.model)
+        started = datetime.datetime.now(datetime.timezone.utc)
+        reply = run_agent(folder, mcp_config, wake, since, args.model, args.disallowed_tools)
         text = reply.get("result", "")
         with open(folder / "wakes.jsonl", "a") as log:
             log.write(json.dumps({"wake": wake, "time": datetime.datetime.now().isoformat(timespec="seconds"),
                                   "turns": reply.get("num_turns"), "costUsd": reply.get("total_cost_usd"),
                                   "answer": text}) + "\n")
-        last = text.strip().splitlines()[-1] if text.strip() else ""
-        print(f"wake {wake}: {last}", flush=True)
-        match = re.fullmatch(r"NEXT (\d+(?:\.\d+)?)", last.strip())
-        if not match:
+        answers = [line.strip() for line in text.splitlines()
+                   if re.fullmatch(r"DONE|NEXT \d+(?:\.\d+)?(?: \w+)*", line.strip())]
+        answer = answers[-1] if answers else ""
+        print(f"wake {wake}: {answer or 'no answer'}", flush=True)
+        if answer == "DONE":
             break
-        time.sleep(max(0.0, float(match.group(1)) - (time.monotonic() - started)))
+        # A wake that failed or did not answer is tried again in a minute, as the experiment it watches
+        # runs on
+        seconds, *events = answer.split()[1:] if answer else ("60",)
+        if events:
+            wait_for(scope, events, float(seconds), started)
+        else:
+            time.sleep(float(seconds))
         wake += 1
 
 
