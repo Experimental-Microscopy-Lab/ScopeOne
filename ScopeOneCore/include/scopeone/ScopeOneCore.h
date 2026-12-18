@@ -5,6 +5,7 @@
 #include <QByteArray>
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QHash>
 #include <QFuture>
 #include <QJsonArray>
@@ -635,12 +636,15 @@ namespace scopeone::core
         int hookTimeoutMs() const;
         // Thread safe. Answers request hookId, and is false when no event waits on it.
         bool replyHook(quint64 hookId, const HookReply& reply);
-        // Appends to the action log, which keeps the last 10000 entries. Thread safe.
+        // Appends to the action log, which keeps the last 10000 entries, and writes the entry to
+        // actions.jsonl in the log folder, which keeps all of them. An entry with fileOnly goes to the
+        // file alone. Thread safe.
         void logAction(const QString& origin,
                        const QString& operation,
                        const QJsonObject& parameters,
                        bool success,
-                       const QString& error = QString());
+                       const QString& error = QString(),
+                       bool fileOnly = false);
         // The entries at or after since, all of them for an invalid since. Thread safe.
         QList<ActionLogEntry> actionLog(const QDateTime& since = QDateTime()) const;
 
@@ -844,6 +848,7 @@ namespace scopeone::core
                           Coalesce coalesce = Coalesce::None,
                           const QString& target = QString());
         void appendActionLocked(ActionLogEntry entry);
+        void writeActionFileLocked(const ActionLogEntry& entry);
         // The recording of a started experiment
         bool startRecording(const ExperimentPlan& plan, QString* errorMessage);
         // Stores the layers and markups of the image scene with session
@@ -1062,6 +1067,8 @@ namespace scopeone::core
         // A property write runs on the hardware pool and logs from there
         mutable QMutex m_actionLogMutex;
         QList<ActionLogEntry> m_actionLog;
+        // actions.jsonl, one entry a line, each written as it comes so that a crash loses none
+        std::unique_ptr<QFile> m_actionFile;
         // Entries ever appended, and their count when the last configuration finished loading,
         // where the log of a recording starts
         quint64 m_actionLogCount{0};

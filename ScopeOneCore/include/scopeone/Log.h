@@ -39,10 +39,11 @@ namespace scopeone::core
     public:
         static Log* instance();
 
-        // Takes over the Qt messages of the process and starts ScopeOne.log in directory. The log
-        // of the session before is kept as ScopeOne.previous.log, as it tells why that one ended.
+        // Takes over the Qt messages of the process and starts ScopeOne.log in a folder of its own
+        // in directory, named by the start time, beside which Core writes actions.jsonl and
+        // Micro-Manager its CoreLog files. Folders older than a year are deleted.
         static void install(const QString& directory);
-        // The directory of the log files, empty before install
+        // The folder of the log files of this session, empty before install
         static QString directory();
 
         static void write(const QString& level, const QString& source, const QString& message);

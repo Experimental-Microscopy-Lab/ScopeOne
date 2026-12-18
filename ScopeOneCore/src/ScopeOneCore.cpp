@@ -1,5 +1,6 @@
 #include "scopeone/ScopeOneCore.h"
 #include "scopeone/Clock.h"
+#include "scopeone/Log.h"
 #include "scopeone/ImageSceneModel.h"
 #include "scopeone/ImageWorkspace.h"
 #include "internal/ScanImageAssembler.h"
@@ -25,6 +26,7 @@
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
+#include <QJsonDocument>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QJsonArray>
@@ -1508,6 +1510,17 @@ namespace scopeone::core
         : QObject(parent)
           , m_managers(std::make_unique<Managers>())
     {
+        if (!Log::directory().isEmpty())
+        {
+            m_actionFile = std::make_unique<QFile>(QDir(Log::directory()).filePath(QStringLiteral("actions.jsonl")));
+            if (!m_actionFile->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
+            {
+                qWarning().noquote() << QStringLiteral("Cannot write the action log %1: %2")
+                                            .arg(QDir::toNativeSeparators(m_actionFile->fileName()),
+                                                 m_actionFile->errorString());
+                m_actionFile.reset();
+            }
+        }
         qRegisterMetaType<std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>>(
             "std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>");
         qRegisterMetaType<scopeone::core::ScopeOneCore::RecordingWriterStatus>(
@@ -6317,11 +6330,18 @@ namespace scopeone::core
                                  const QString& operation,
                                  const QJsonObject& parameters,
                                  bool success,
-                                 const QString& error)
+                                 const QString& error,
+                                 bool fileOnly)
     {
         const quint64 now = timestampNs();
+        const ActionLogEntry entry{actionTime(now), origin, operation, parameters, success, error, now};
         const QMutexLocker locker(&m_actionLogMutex);
-        appendActionLocked(ActionLogEntry{actionTime(now), origin, operation, parameters, success, error, now});
+        if (fileOnly)
+        {
+            writeActionFileLocked(entry);
+            return;
+        }
+        appendActionLocked(entry);
     }
 
     void ScopeOneCore::recordAction(const QString& operation,
@@ -6337,6 +6357,8 @@ namespace scopeone::core
                                 ? QString()
                                 : operation + QLatin1Char('\n') + target;
         const QMutexLocker locker(&m_actionLogMutex);
+        // The file keeps each step of a drag or a jog, which the list joins into one entry
+        const ActionLogEntry entry{now, QStringLiteral("gui"), operation, parameters, success, error, nowNs};
         if (!key.isEmpty() && key == m_coalesceKey && m_coalesceCount == m_actionLogCount
             && !m_actionLog.isEmpty() && m_actionLog.last().time.msecsTo(now) < 1000)
         {
@@ -6358,15 +6380,26 @@ namespace scopeone::core
             }
             last.time = now;
             last.timestampNs = nowNs;
+            writeActionFileLocked(entry);
             return;
         }
-        appendActionLocked(ActionLogEntry{now, QStringLiteral("gui"), operation, parameters, success, error, nowNs});
+        appendActionLocked(entry);
         m_coalesceKey = key;
         m_coalesceCount = m_actionLogCount;
     }
 
+    void ScopeOneCore::writeActionFileLocked(const ActionLogEntry& entry)
+    {
+        if (m_actionFile)
+        {
+            m_actionFile->write(QJsonDocument(actionLogEntryToJson(entry)).toJson(QJsonDocument::Compact) + '\n');
+            m_actionFile->flush();
+        }
+    }
+
     void ScopeOneCore::appendActionLocked(ActionLogEntry entry)
     {
+        writeActionFileLocked(entry);
         m_actionLog.append(std::move(entry));
         ++m_actionLogCount;
         if (m_actionLog.size() > kActionLogSize)

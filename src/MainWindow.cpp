@@ -799,8 +799,9 @@ namespace scopeone::ui
                 {
                     const QString message = QStringLiteral("Property changed: %1.%2 = %3")
                                             .arg(device, property, value);
+                    // The action log records the change; written here too, the log held some operations and
+                    // not others, which read as if the others had not been recorded
                     showStatusMessage(message, 3000);
-                    qInfo().noquote() << message;
                 });
         connect(m_propertyBrowser, &DevicePropertyWidget::errorOccurred,
                 this, [this](const QString& message)
@@ -1493,13 +1494,19 @@ namespace scopeone::ui
         mainToolBar->addAction(togglePreviewAction);
         mainToolBar->addAction(snapAction);
         mainToolBar->addAction(m_recordAction);
-        mainToolBar->addAction(haltAction);
         mainToolBar->addSeparator();
         mainToolBar->addAction(autoContrastAction);
 
         // The selection tools and the controls of the view share this row, so the viewer needs none of its own
         mainToolBar->addSeparator();
         m_imageWorkspace->moveViewerControlsTo(mainToolBar);
+        // Halt sits apart at the right end, where it is found at once and not hit for Record
+        auto* haltSpacer = new QWidget(mainToolBar);
+        haltSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        mainToolBar->addWidget(haltSpacer);
+        mainToolBar->addAction(haltAction);
+        qobject_cast<QToolButton*>(mainToolBar->widgetForAction(haltAction))
+            ->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 
 
         // Saving or copying what the viewer shows

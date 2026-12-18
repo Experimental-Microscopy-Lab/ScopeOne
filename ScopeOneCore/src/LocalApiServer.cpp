@@ -2793,11 +2793,11 @@ namespace scopeone::core
                                     const QJsonObject& response)
     {
         const QString type = request.value(QStringLiteral("type")).toString().trimmed();
-        // Hook replies are left out, as the session records the events they changed and a long
-        // hooked run filled the log with them and pushed out the settings before it
-        if ((!kHardwareMutationOperations.contains(type) && !kFilesystemMutationOperations.contains(type)
-             && !kProcessingMutationOperations.contains(type) && type != QStringLiteral("comment"))
-            || type == QStringLiteral("hook_reply"))
+        // Hook replies go to the file alone, as a long hooked run filled the list with them and
+        // pushed out the settings before it
+        const bool hookReply = type == QStringLiteral("hook_reply");
+        if (!kHardwareMutationOperations.contains(type) && !kFilesystemMutationOperations.contains(type)
+            && !kProcessingMutationOperations.contains(type) && type != QStringLiteral("comment") && !hookReply)
         {
             return;
         }
@@ -2808,7 +2808,8 @@ namespace scopeone::core
                                   type,
                                   parameters,
                                   response.value(QStringLiteral("ok")).toBool(),
-                                  response.value(QStringLiteral("error")).toString());
+                                  response.value(QStringLiteral("error")).toString(),
+                                  hookReply);
     }
 
     // Dispatches one local API request object
