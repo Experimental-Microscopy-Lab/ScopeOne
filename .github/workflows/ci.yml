@@ -421,7 +421,7 @@ jobs:
 
           def test_live_processing_smooths_the_camera_frames(scope, camera):
               scope.set_property(camera, *SHARP_SCENE[camera])
-              index = scope.add_processing_module("gaussian_blur", {"kernel_size": 9, "sigma": 2.0})
+              index = scope.add_processing_module("opencv.gaussian_blur", {"kernel_size": 9, "sigma": 2.0})
               scope.start_processing(camera)
               scope.start_preview(camera)
               try:
@@ -470,7 +470,7 @@ jobs:
 
 
           def test_processing_module_edit(scope):
-              index = scope.add_processing_module("gaussian_blur", {"kernel_size": 5, "sigma": 1.0})
+              index = scope.add_processing_module("opencv.gaussian_blur", {"kernel_size": 5, "sigma": 1.0})
               try:
                   scope.set_processing_module_parameters(index, {"kernel_size": 7})
                   assert scope.processing_modules()[index]["parameters"]["kernel_size"] == 7
@@ -482,7 +482,7 @@ jobs:
           def test_process_image_runs_the_pipeline(scope):
               image = np.zeros((64, 64), np.uint16)
               image[32, 32] = 4000
-              index = scope.add_processing_module("gaussian_blur", {"kernel_size": 5, "sigma": 1.0})
+              index = scope.add_processing_module("opencv.gaussian_blur", {"kernel_size": 5, "sigma": 1.0})
               try:
                   result = scope.process_image(image, bits_per_sample=12)
               finally:

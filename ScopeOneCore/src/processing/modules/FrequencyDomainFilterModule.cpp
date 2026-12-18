@@ -48,7 +48,7 @@ namespace scopeone::core::internal
             Half
         };
 
-        QString id() const override { return QStringLiteral("frequency_domain_filter"); }
+        QString id() const override { return QStringLiteral("scopeone.frequency_filter"); }
         QString name() const override { return QStringLiteral("Frequency Domain Filter"); }
         QVariantMap parameters() const override;
         void setParameters(const QVariantMap& parameters) override;
@@ -396,7 +396,8 @@ namespace scopeone::core::internal
 {
     SCOPEONE_REGISTER_PROCESSING_MODULE(
         FrequencyDomainFilterModule,
-        QStringLiteral("frequency_domain_filter"),
+        "scopeone",
+        QStringLiteral("scopeone.frequency_filter"),
         QStringLiteral("Frequency Domain Filter"),
         1,
         {choiceParameter("output_mode", "Output", 2,

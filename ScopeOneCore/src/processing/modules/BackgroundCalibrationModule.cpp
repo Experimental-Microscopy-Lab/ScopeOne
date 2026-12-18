@@ -35,7 +35,7 @@ namespace scopeone::core::internal
     class BackgroundCalibrationModule : public ProcessingModule
     {
     public:
-        QString id() const override { return QStringLiteral("background_calibration"); }
+        QString id() const override { return QStringLiteral("scopeone.background_calibration"); }
         QString name() const override { return "Background Calibration"; }
         QVariantMap parameters() const override;
         void setParameters(const QVariantMap& params) override;
@@ -537,7 +537,8 @@ namespace scopeone::core::internal
 {
     SCOPEONE_REGISTER_PROCESSING_MODULE(
         BackgroundCalibrationModule,
-        QStringLiteral("background_calibration"),
+        "scopeone",
+        QStringLiteral("scopeone.background_calibration"),
         QStringLiteral("Background Calibration"),
         1,
         {integerParameter("calibration_frames", "Frames", 101, 3, 1001, 2),

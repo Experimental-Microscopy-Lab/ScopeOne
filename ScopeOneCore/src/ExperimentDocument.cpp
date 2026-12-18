@@ -688,26 +688,6 @@ namespace scopeone::core
 
         QString processingModuleIdFromDocument(const QString& name)
         {
-            if (name == QStringLiteral("FFT"))
-            {
-                return QStringLiteral("fft");
-            }
-            if (name == QStringLiteral("BackgroundCalibration"))
-            {
-                return QStringLiteral("background_calibration");
-            }
-            if (name == QStringLiteral("SpatiotemporalBinning"))
-            {
-                return QStringLiteral("spatiotemporal_binning");
-            }
-            if (name == QStringLiteral("GaussianBlur"))
-            {
-                return QStringLiteral("gaussian_blur");
-            }
-            if (name == QStringLiteral("DifferentialRolling"))
-            {
-                return QStringLiteral("differential_rolling");
-            }
             return name == QStringLiteral("Unknown") ? QString{} : name.trimmed();
         }
 

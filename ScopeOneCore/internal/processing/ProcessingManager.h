@@ -20,15 +20,8 @@ namespace scopeone::core::internal
 
         ProcessingResult process(const ImageFrame& input, int processingBitDepth);
         ProcessingResult processValue(const ProcessingValue& input, int processingBitDepth);
-        ProcessingResult processFrom(int startModuleIndex, const ImageFrame& input, int processingBitDepth);
-        ProcessingResult processThrough(int endModuleIndex, const ImageFrame& input, int processingBitDepth);
 
     private:
-        ProcessingResult processRange(const ProcessingValue& input,
-                                      int processingBitDepth,
-                                      int startModuleIndex,
-                                      int endModuleIndexExclusive);
-
         std::vector<std::unique_ptr<ProcessingModule>> m_modules;
     };
 
@@ -78,9 +71,7 @@ namespace scopeone::core::internal
         void processFrameAsync(const ImageFrame& frame,
                                quint64 processingToken = 0,
                                const std::function<bool()>& tokenIsCurrent = {});
-        ImageFrame processFrame(const ImageFrame& frame);
-        ImageFrame processFrameFrom(int startModuleIndex, const ImageFrame& frame);
-        ImageFrame processFrameThrough(int endModuleIndex, const ImageFrame& frame);
+        ProcessingResult processFrame(const ImageFrame& frame);
 
     signals:
         void imageProcessed(const ImageFrame& frame);
@@ -109,7 +100,6 @@ namespace scopeone::core::internal
             QHash<QString, std::shared_ptr<ProcessingPipelineRuntime>>& pipelines,
             const QString& cameraKey);
         void processCameraQueue(const QString& cameraKey);
-        ImageFrame frameFromResult(ProcessingResult result);
         void publishMeasurements(const ImageFrame& frame, const QVariantList& measurements);
 
         ProcessingPipelineDefinition m_definition;

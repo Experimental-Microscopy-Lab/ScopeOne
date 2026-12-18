@@ -92,7 +92,7 @@ namespace scopeone::core::internal
 
     QString IscatModule::id() const
     {
-        return QStringLiteral("iscat.processing");
+        return QStringLiteral("scopeone.iscat");
     }
 
     QString IscatModule::name() const
@@ -315,7 +315,8 @@ namespace scopeone::core::internal
 {
     SCOPEONE_REGISTER_PROCESSING_MODULE(
         IscatModule,
-        QStringLiteral("iscat.processing"),
+        "scopeone",
+        QStringLiteral("scopeone.iscat"),
         QStringLiteral("iSCAT Processing"),
         1,
         {choiceParameter("mode", "Mode", 0, {"Flat Field", "Reference", "DRA"}),

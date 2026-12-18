@@ -1,3 +1,6 @@
 [submodule "ScopeOneCore/external/ScopeWriter"]
 	path = ScopeOneCore/external/ScopeWriter
 	url = https://github.com/Experimental-Microscopy-Lab/ScopeWriter.git
+[submodule "ScopeOneCore/external/CLIc"]
+	path = ScopeOneCore/external/CLIc
+	url = https://github.com/clEsperanto/CLIc.git

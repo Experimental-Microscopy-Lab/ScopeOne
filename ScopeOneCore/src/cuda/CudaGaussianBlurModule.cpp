@@ -2,6 +2,7 @@
 
 #include "internal/cuda/CudaGaussianBlurKernels.h"
 #include "internal/processing/ProcessingModuleRegistry.h"
+#include "internal/cuda/CudaDevice.h"
 #include "internal/processing/ProcessingParameters.h"
 
 namespace scopeone::core::internal::cuda
@@ -13,12 +14,12 @@ namespace scopeone::core::internal::cuda
 
     QString CudaGaussianBlurModule::id() const
     {
-        return QStringLiteral("cuda.gaussian_blur");
+        return QStringLiteral("scopeone.gaussian_blur");
     }
 
     QString CudaGaussianBlurModule::name() const
     {
-        return QStringLiteral("Gaussian Blur (CUDA)");
+        return QStringLiteral("Gaussian Blur");
     }
 
     QVariantMap CudaGaussianBlurModule::parameters() const
@@ -67,10 +68,13 @@ namespace scopeone::core::internal::cuda
     }
 }
 
-SCOPEONE_REGISTER_PROCESSING_MODULE(
+SCOPEONE_REGISTER_PROCESSING_MODULE_ON(
     scopeone::core::internal::cuda::CudaGaussianBlurModule,
-    QStringLiteral("cuda.gaussian_blur"),
-    QStringLiteral("Gaussian Blur (CUDA)"),
+    "scopeone",
+    GPU,
+    scopeone::core::internal::cuda::isCudaDeviceAvailable,
+    QStringLiteral("scopeone.gaussian_blur"),
+    QStringLiteral("Gaussian Blur"),
     1,
     {scopeone::core::internal::integerParameter("kernel_size", "Kernel size", 3, 1, 99, 2),
      scopeone::core::internal::realParameter("sigma", "Sigma", 0.0, 0.0, 100.0, 0.1, 2)})

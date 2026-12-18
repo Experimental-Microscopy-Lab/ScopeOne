@@ -3,10 +3,11 @@
   "builtin-baseline": "434307da09bc05b2c86996dccc8b2351fc0d5d37",
   "dependencies": [
     "crc32c",
+    "eigen3",
     {
       "name": "opencv4",
       "default-features": false,
-      "features": ["fs", "intrinsics", "jpeg", "png", "thread", "tiff", "webp"]
+      "features": ["fs", "intrinsics", "jpeg", "opencl", "png", "thread", "tiff", "webp"]
     },
     "pocketfft",
     {

@@ -292,6 +292,7 @@ namespace scopeone::core
             QJsonObject object;
             object.insert(QStringLiteral("id"), descriptor.id);
             object.insert(QStringLiteral("name"), descriptor.name);
+            object.insert(QStringLiteral("provider"), descriptor.providerId);
             object.insert(QStringLiteral("schemaVersion"), descriptor.schemaVersion);
             QJsonArray parameters;
             for (const auto& parameter : descriptor.parameters)
@@ -743,7 +744,7 @@ namespace scopeone::core
             groups.insert(QStringLiteral("recording"), QJsonArray::fromStringList(QStringList{
                 QStringLiteral("record"), QStringLiteral("session_info"),
                 QStringLiteral("session_close"), QStringLiteral("session_frame"),
-                QStringLiteral("latest_raw_frame"), QStringLiteral("session_process_frame"),
+                QStringLiteral("latest_raw_frame"),
                 QStringLiteral("session_save")
             }));
             groups.insert(QStringLiteral("frame"), QJsonArray::fromStringList(QStringList{
@@ -1044,78 +1045,11 @@ namespace scopeone::core
             response.insert(QStringLiteral("sourceRoiValid"), frame.hasSourceRoi());
         }
 
-        struct ProcessFrameRequestResult
-        {
-            scopeone::core::ImageFrame frame;
-            int moduleIndex{-1};
-            int nextModuleIndex{-1};
-            int startModuleIndex{-1};
-        };
-
         struct AsyncProcessResult
         {
-            ProcessFrameRequestResult processed;
+            scopeone::core::ProcessingResult processed;
             QString errorMessage;
         };
-
-        // Process one frame according to optional local API stage fields
-        ProcessFrameRequestResult processFrameFromRequest(scopeone::core::ScopeOneCore* core,
-                                                          const scopeone::core::ImageFrame& frame,
-                                                          const QJsonObject& request,
-                                                          QString& errorMessage)
-        {
-            const bool hasStart = request.contains(QStringLiteral("startModuleIndex"));
-            const bool hasEnd = request.contains(QStringLiteral("endModuleIndex"));
-            if (hasStart && hasEnd)
-            {
-                errorMessage = QStringLiteral("Use either startModuleIndex or endModuleIndex");
-                return {};
-            }
-
-            const int moduleCount = static_cast<int>(core->processingModules().size());
-            ProcessFrameRequestResult result;
-            if (hasEnd)
-            {
-                const int endModuleIndex = request.value(QStringLiteral("endModuleIndex")).toInt(-1);
-                if (endModuleIndex < 0 || endModuleIndex >= moduleCount)
-                {
-                    errorMessage = QStringLiteral("endModuleIndex is outside the processing pipeline");
-                    return {};
-                }
-                result.frame = core->processFrameThrough(endModuleIndex, frame);
-                result.moduleIndex = endModuleIndex;
-                result.nextModuleIndex = endModuleIndex + 1;
-                return result;
-            }
-            if (hasStart)
-            {
-                const int startModuleIndex = request.value(QStringLiteral("startModuleIndex")).toInt(-1);
-                if (startModuleIndex < 0 || startModuleIndex > moduleCount)
-                {
-                    errorMessage = QStringLiteral("startModuleIndex is outside the processing pipeline");
-                    return {};
-                }
-                result.frame = core->processFrameFrom(startModuleIndex, frame);
-                result.startModuleIndex = startModuleIndex;
-                return result;
-            }
-            result.frame = core->processFrame(frame);
-            return result;
-        }
-
-        // Add actual processing stage fields to a local API response
-        void addProcessingMetadata(QJsonObject& response, const ProcessFrameRequestResult& result)
-        {
-            if (result.moduleIndex >= 0)
-            {
-                response.insert(QStringLiteral("moduleIndex"), result.moduleIndex);
-                response.insert(QStringLiteral("nextModuleIndex"), result.nextModuleIndex);
-            }
-            if (result.startModuleIndex >= 0)
-            {
-                response.insert(QStringLiteral("startModuleIndex"), result.startModuleIndex);
-            }
-        }
 
         QJsonArray savedFramePaths(
             const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session)
@@ -1950,79 +1884,69 @@ namespace scopeone::core
             return true;
         }
 
-        if (type == QStringLiteral("session_process_frame")
-            || type == QStringLiteral("process_frame_mapping"))
+        if (type == QStringLiteral("process_frame_mapping"))
         {
-            const auto startProcessing = [this, finish, type, request](
-                const scopeone::core::ImageFrame& inputFrame)
+            scopeone::core::ImageFrame inputFrame;
+            QString importError;
+            const QString cameraId = request.value(QStringLiteral("camera")).toString().trimmed();
+            if (!importFrameFromSharedMemory(cameraId, inputFrame, importError))
             {
-                auto* watcher = new QFutureWatcher<AsyncProcessResult>(this);
-                connect(watcher, &QFutureWatcher<AsyncProcessResult>::finished,
-                        this, [this, watcher, finish, type]()
-                {
-                    AsyncProcessResult task = watcher->result();
-                    QJsonObject response = makeResponse(type, false);
-                    if (task.processed.frame.isValid())
-                    {
-                        task.processed.frame = publishExternalApiFrame(
-                            m_scopeonecore, task.processed.frame, task.errorMessage);
-                    }
-                    scopeone::core::ImageFrame exportedFrame;
-                    if (!task.processed.frame.isValid()
-                        || !exportFrameToSharedMemory(
-                            task.processed.frame, exportedFrame, task.errorMessage))
-                    {
-                        response.insert(QStringLiteral("error"),
-                                        task.errorMessage.isEmpty()
-                                            ? QStringLiteral("Failed to process frame")
-                                            : task.errorMessage);
-                    }
-                    else
-                    {
-                        response = makeResponse(type, true);
-                        response.insert(QStringLiteral("mappingName"), kFrameMappingName);
-                        response.insert(QStringLiteral("mappingSize"),
-                                        static_cast<int>(scopeone::core::kSharedFrameHeaderSize
-                                            + scopeone::core::kSharedFrameMaxBytes));
-                        addFrameMetadata(response, exportedFrame);
-                        addProcessingMetadata(response, task.processed);
-                    }
-                    finish(std::move(response));
-                    watcher->deleteLater();
-                });
-                watcher->setFuture(QtConcurrent::run(
-                    &m_taskPool,
-                    [this, inputFrame, request]()
-                    {
-                        AsyncProcessResult task;
-                        task.processed = processFrameFromRequest(
-                            m_scopeonecore, inputFrame, request, task.errorMessage);
-                        return task;
-                    }));
-            };
-
-            if (type == QStringLiteral("process_frame_mapping"))
+                finish(errorResponse(type, importError.isEmpty() ? QStringLiteral("Failed to import frame")
+                                                                 : importError));
+                return true;
+            }
+            inputFrame = publishExternalApiFrame(m_scopeonecore, inputFrame, importError);
+            if (!inputFrame.isValid())
             {
-                scopeone::core::ImageFrame frame;
-                QString errorMessage;
-                const QString cameraId = request.value(QStringLiteral("camera")).toString().trimmed();
-                if (!importFrameFromSharedMemory(cameraId, frame, errorMessage))
-                {
-                    finish(errorResponse(type, errorMessage.isEmpty() ? QStringLiteral("Failed to import frame")
-                                                                      : errorMessage));
-                    return true;
-                }
-                frame = publishExternalApiFrame(m_scopeonecore, frame, errorMessage);
-                if (!frame.isValid())
-                {
-                    finish(errorResponse(type, errorMessage));
-                    return true;
-                }
-                startProcessing(frame);
+                finish(errorResponse(type, importError));
                 return true;
             }
 
-            requestSessionFrame(startProcessing);
+            auto* watcher = new QFutureWatcher<AsyncProcessResult>(this);
+            connect(watcher, &QFutureWatcher<AsyncProcessResult>::finished,
+                    this, [this, watcher, finish, type]()
+            {
+                AsyncProcessResult task = watcher->result();
+                QJsonObject response = makeResponse(type, false);
+                task.errorMessage = task.processed.error;
+                if (task.processed.frame.isValid())
+                {
+                    task.processed.frame = publishExternalApiFrame(
+                        m_scopeonecore, task.processed.frame, task.errorMessage);
+                }
+                scopeone::core::ImageFrame exportedFrame;
+                if (!task.processed.frame.isValid()
+                    || !exportFrameToSharedMemory(
+                        task.processed.frame, exportedFrame, task.errorMessage))
+                {
+                    response.insert(QStringLiteral("error"),
+                                    task.errorMessage.isEmpty()
+                                        ? QStringLiteral("Failed to process frame")
+                                        : task.errorMessage);
+                }
+                else
+                {
+                    response = makeResponse(type, true);
+                    response.insert(QStringLiteral("mappingName"), kFrameMappingName);
+                    response.insert(QStringLiteral("mappingSize"),
+                                    static_cast<int>(scopeone::core::kSharedFrameHeaderSize
+                                        + scopeone::core::kSharedFrameMaxBytes));
+                    addFrameMetadata(response, exportedFrame);
+                    // Each with the id of its module as module, as the measurement events of live processing
+                    response.insert(QStringLiteral("measurements"),
+                                    QJsonArray::fromVariantList(task.processed.measurements));
+                }
+                finish(std::move(response));
+                watcher->deleteLater();
+            });
+            watcher->setFuture(QtConcurrent::run(
+                &m_taskPool,
+                [this, inputFrame]()
+                {
+                    AsyncProcessResult task;
+                    task.processed = m_scopeonecore->processFrame(inputFrame);
+                    return task;
+                }));
             return true;
         }
 
@@ -4019,6 +3943,19 @@ namespace scopeone::core
                 availableModules.append(module);
             }
             response.insert(QStringLiteral("availableModules"), availableModules);
+            QJsonArray providers;
+            for (const auto& provider : m_scopeonecore->processingProviders())
+            {
+                QJsonObject item{{QStringLiteral("id"), provider.id},
+                                 {QStringLiteral("name"), provider.name},
+                                 {QStringLiteral("available"), provider.available()}};
+                if (!provider.available())
+                {
+                    item.insert(QStringLiteral("unavailableReason"), provider.unavailableReason);
+                }
+                providers.append(item);
+            }
+            response.insert(QStringLiteral("providers"), providers);
             return response;
         }
 

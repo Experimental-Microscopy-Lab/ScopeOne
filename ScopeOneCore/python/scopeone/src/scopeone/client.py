@@ -235,33 +235,10 @@ class Frame:
             int(self.metadata["sourceRoiHeight"]),
         )
 
+    # What the modules measured on the frame, each with the id of its module as module
     @property
-    def module_index(self) -> int | None:
-        value = self.metadata.get("moduleIndex")
-        return None if value is None else int(value)
-
-    @property
-    def next_module_index(self) -> int | None:
-        value = self.metadata.get("nextModuleIndex")
-        return None if value is None else int(value)
-
-    @property
-    def start_module_index(self) -> int | None:
-        value = self.metadata.get("startModuleIndex")
-        return None if value is None else int(value)
-
-
-def _add_stage_fields(
-    request: dict,
-    start_module_index: int | None = None,
-    end_module_index: int | None = None,
-) -> None:
-    if start_module_index is not None and end_module_index is not None:
-        raise ValueError("Use either start_module_index or end_module_index")
-    if start_module_index is not None:
-        request["startModuleIndex"] = int(start_module_index)
-    if end_module_index is not None:
-        request["endModuleIndex"] = int(end_module_index)
+    def measurements(self) -> list[dict]:
+        return list(self.metadata.get("measurements", []))
 
 
 class ScopeOne:
@@ -1391,33 +1368,20 @@ class ScopeOne:
         )
         return Frame(image=written, metadata=metadata)
 
-    def _process_frame_mapping(
-        self,
-        camera: str | None = None,
-        start_module_index: int | None = None,
-        end_module_index: int | None = None,
-    ) -> Frame:
-        request = {"type": "process_frame_mapping"}
-        if camera:
-            request["camera"] = camera
-        _add_stage_fields(request, start_module_index, end_module_index)
-        response = self._request(request)
-        return self._frame_result_from_mapping_response(response)
-
+    # Runs the image through the processing pipeline as the live processing would; the frame
+    # returned carries the output and what the modules measured
     def process_image(
         self,
         image: object,
         camera: str = "python",
         bits_per_sample: int | None = None,
-        start_module_index: int | None = None,
-        end_module_index: int | None = None,
     ) -> Frame:
         frame = self._write_frame_mapping(image, camera, bits_per_sample)
-        return self._process_frame_mapping(
-            frame.camera,
-            start_module_index,
-            end_module_index,
-        )
+        request = {"type": "process_frame_mapping"}
+        if frame.camera:
+            request["camera"] = frame.camera
+        response = self._request(request)
+        return self._frame_result_from_mapping_response(response)
 
     def latest_raw_frame(self, camera: str) -> Frame:
         response = self._request(
@@ -1505,15 +1469,6 @@ class ScopeOne:
             compression,
             compression_level,
             frame.camera,
-        )
-
-    def continue_pipeline(self, frame: Frame, image: object | None = None) -> Frame:
-        if frame.next_module_index is None:
-            raise ValueError("The frame has no next_module_index")
-        self._write_frame(frame, image)
-        return self._process_frame_mapping(
-            frame.camera or None,
-            start_module_index=frame.next_module_index,
         )
 
     def show_frame(
@@ -1693,23 +1648,6 @@ class RecordingSession:
                 "index": index,
             }
         )
-        return self._client._frame_result_from_mapping_response(response)
-
-    def process_frame(
-        self,
-        camera: str,
-        index: int,
-        start_module_index: int | None = None,
-        end_module_index: int | None = None,
-    ) -> Frame:
-        request = {
-            "type": "session_process_frame",
-            "sessionId": self._session_id,
-            "camera": camera,
-            "index": index,
-        }
-        _add_stage_fields(request, start_module_index, end_module_index)
-        response = self._client._request(request)
         return self._client._frame_result_from_mapping_response(response)
 
     def frames(self, camera: str) -> list[Frame]:
