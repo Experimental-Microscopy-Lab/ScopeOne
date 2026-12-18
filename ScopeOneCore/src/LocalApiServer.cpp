@@ -736,7 +736,7 @@ namespace scopeone::core
         {
             QJsonObject groups;
             groups.insert(QStringLiteral("system"), QJsonArray::fromStringList(QStringList{
-                QStringLiteral("ping"), QStringLiteral("version"), QStringLiteral("status"),
+                QStringLiteral("ping"), QStringLiteral("identify"), QStringLiteral("version"), QStringLiteral("status"),
                 QStringLiteral("capabilities"), QStringLiteral("state_snapshot"),
                 QStringLiteral("frame_mapping_info"), QStringLiteral("subscribe"),
                 QStringLiteral("unsubscribe"), QStringLiteral("action_log"), QStringLiteral("comment"),
@@ -1622,11 +1622,14 @@ namespace scopeone::core
             }
             ++m_requestsInFlight;
             restartWatchdog();
-            const ResponseCallback finish = [this, guardedSocket, request, requestId](QJsonObject response)
+            // Every client logged as api, so with two agents connected the log did not tell which one acted
+            const QString clientName = m_clientNames.value(socket);
+            const QString origin = clientName.isEmpty() ? QStringLiteral("api") : QStringLiteral("api:") + clientName;
+            const ResponseCallback finish = [this, guardedSocket, request, requestId, origin](QJsonObject response)
             {
                 --m_requestsInFlight;
                 restartWatchdog();
-                logRequest(QStringLiteral("api"), request, response);
+                logRequest(origin, request, response);
                 if (guardedSocket)
                 {
                     sendRequestResponse(guardedSocket, std::move(response), requestId);
@@ -1660,6 +1663,11 @@ namespace scopeone::core
             else if (requestType == QStringLiteral("hook_reply"))
             {
                 response = replyHook(socket, request);
+            }
+            else if (requestType == QStringLiteral("identify"))
+            {
+                m_clientNames.insert(socket, request.value(QStringLiteral("client")).toString().trimmed());
+                response = makeResponse(requestType, true);
             }
             // Before the configuration guard, as the owner turning the hooks off during a load was
             // refused and every event of a waiting experiment ran into the hook timeout
@@ -1764,6 +1772,7 @@ namespace scopeone::core
     void LocalApiServer::handleSocketDisconnected(QLocalSocket* socket)
     {
         m_subscriptions.remove(socket);
+        m_clientNames.remove(socket);
         // Nobody is left to answer, so the experiment runs on without hooks
         if (socket == m_hookOwner)
         {

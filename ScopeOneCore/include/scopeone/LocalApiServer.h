@@ -95,6 +95,8 @@ namespace scopeone::core
         QHash<QLocalSocket*, QByteArray> m_readBuffers;
         // The events each subscribed socket receives
         QHash<QLocalSocket*, QSet<QString>> m_subscriptions;
+        // The name each connection gave with identify, which the action log keeps as api:<name>
+        QHash<QLocalSocket*, QString> m_clientNames;
         // The socket that set the hooks and receives their requests
         QLocalSocket* m_hookOwner{nullptr};
         QString m_configPath;

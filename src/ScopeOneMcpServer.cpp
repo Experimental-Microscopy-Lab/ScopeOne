@@ -1480,6 +1480,12 @@ namespace
     class LocalApiClient
     {
     public:
+        // The name of the MCP client, which ScopeOne's action log records with each of its operations
+        void setClientName(const QString& name)
+        {
+            m_clientName = name;
+        }
+
         bool request(QJsonObject request, QJsonObject& response, QString& error)
         {
             if (!ensureConnected(error))
@@ -1683,6 +1689,14 @@ namespace
                             .arg(m_socket.errorString());
                 return false;
             }
+            // Each connection is named again, as ScopeOne forgets the name when the connection closes
+            if (!m_clientName.isEmpty())
+            {
+                QJsonObject response;
+                return request({{QStringLiteral("type"), QStringLiteral("identify")},
+                                {QStringLiteral("client"), m_clientName}},
+                               response, error);
+            }
             return true;
         }
 
@@ -1752,6 +1766,7 @@ namespace
         }
 
         QLocalSocket m_socket;
+        QString m_clientName;
         qint64 m_nextRequestId{1};
         int m_responseTimeoutMs{kRequestTimeoutMs};
         // The newest hook event that no wait_event has returned yet
@@ -1945,6 +1960,9 @@ namespace
 
         if (method == QStringLiteral("initialize"))
         {
+            client.setClientName(message.value(QStringLiteral("params")).toObject()
+                                     .value(QStringLiteral("clientInfo")).toObject()
+                                     .value(QStringLiteral("name")).toString());
             QJsonObject toolsCapability;
             toolsCapability.insert(QStringLiteral("listChanged"), false);
             QJsonObject capabilities;

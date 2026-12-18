@@ -265,7 +265,7 @@ def _add_stage_fields(
 
 
 class ScopeOne:
-    def __init__(self, endpoint: str = "local") -> None:
+    def __init__(self, endpoint: str = "local", client: str | None = None) -> None:
         self._transport = _make_transport(LOCAL_SERVER_NAME if endpoint == "local" else endpoint)
         self._next_request_id = 1
         # Event messages read while a response was awaited. Bounded, as a subscription that nobody
@@ -290,6 +290,9 @@ class ScopeOne:
             series = ".".join(app_version.split(".")[:2])
             raise RuntimeError(f"scopeone {__version__} does not match ScopeOne {app_version}, "
                                f"install it with: pip install \"scopeone=={series}.*\"")
+        # The action log records the operations of this connection as api:<client>
+        if client:
+            self._request({"type": "identify", "client": client})
 
     def __enter__(self):
         return self
