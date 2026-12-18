@@ -46,6 +46,8 @@ namespace scopeone::core::internal
         // Without a hook the events run without hook points
         bool start(const QList<AcquisitionEvent>& events, MDAHook hook = {});
         void requestCancel();
+        // Cancels and leaves the stages and the channel where the sequence stopped them, for a halt
+        void requestHalt();
         void cancelAndWait();
 
     signals:
@@ -154,6 +156,7 @@ namespace scopeone::core::internal
         QThreadPool m_threadPool;
         std::atomic<bool> m_running{false};
         std::atomic<bool> m_cancelRequested{false};
+        std::atomic<bool> m_halted{false};
     };
 }
 

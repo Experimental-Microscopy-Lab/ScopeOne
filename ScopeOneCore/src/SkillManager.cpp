@@ -1,6 +1,5 @@
 #include "internal/SkillManager.h"
 
-#include "internal/DefocusModel.h"
 #include "internal/FrameBufferUtils.h"
 #include "scopeone/Clock.h"
 
@@ -26,12 +25,6 @@
 
 namespace scopeone::core::internal
 {
-    DefocusModelLoader& defocusModelLoader()
-    {
-        static DefocusModelLoader loader;
-        return loader;
-    }
-
     // Filled by direct connections on Core's thread and read by the skill thread. Core's calls
     // post their results here too, so one condition variable wakes every wait.
     struct SkillManager::Shared
@@ -342,100 +335,6 @@ namespace scopeone::core::internal
             return stdDev[0] * stdDev[0] / mean[0];
         }
 
-        double median(cv::Mat values)
-        {
-            std::vector<float> list(values.begin<float>(), values.end<float>());
-            const auto middle = list.begin() + static_cast<std::ptrdiff_t>(list.size() / 2);
-            std::nth_element(list.begin(), middle, list.end());
-            return *middle;
-        }
-
-        // Bright spots in one frame, as local maxima of the frame smoothed by a Gaussian of one pixel
-        // that rise snr times the noise above the background, placed to a fraction of a pixel by the
-        // centroid of the 3 x 3 pixels around each maximum. The background is the median and the
-        // noise 1.4826 times the median absolute deviation, which estimate the level and the standard
-        // deviation of the background without the spots. With the camera to stage transform and an XY
-        // stage, each spot also gets the stage position that brings it to the image centre.
-        QJsonObject findTargets(Context& context, const QJsonObject& parameters)
-        {
-            const QString camera = parameters.value(QStringLiteral("cameraId")).toString();
-            const QString stage = parameters.value(QStringLiteral("xyStageId")).toString();
-            const double snr = parameters.value(QStringLiteral("snr")).toDouble(5.0);
-            const int separationPx = parameters.value(QStringLiteral("separationPx")).toInt(5);
-            const int maxTargets = parameters.value(QStringLiteral("maxTargets")).toInt(20);
-
-            context.useCamera(camera);
-            const ImageFrame frame = context.frameAfterSettle(camera, 0);
-            cv::Mat image;
-            pixels(frame).convertTo(image, CV_32F);
-            cv::GaussianBlur(image, image, cv::Size(), 1.0);
-            const double background = median(image);
-            const double noise = 1.4826 * median(cv::abs(image - background));
-            cv::Mat dilated;
-            cv::dilate(image, dilated, cv::getStructuringElement(cv::MORPH_RECT,
-                                                                 cv::Size(2 * separationPx + 1, 2 * separationPx + 1)));
-            struct Spot
-            {
-                double x;
-                double y;
-                double height;
-            };
-            std::vector<Spot> spots;
-            for (int y = 0; y < image.rows; ++y)
-            {
-                for (int x = 0; x < image.cols; ++x)
-                {
-                    const float value = image.at<float>(y, x);
-                    if (value == dilated.at<float>(y, x) && value - background > snr * noise
-                        && x > 0 && y > 0 && x < image.cols - 1 && y < image.rows - 1)
-                    {
-                        double sum = 0.0;
-                        double sumX = 0.0;
-                        double sumY = 0.0;
-                        for (int dy = -1; dy <= 1; ++dy)
-                        {
-                            for (int dx = -1; dx <= 1; ++dx)
-                            {
-                                const double weight = std::max(0.0, image.at<float>(y + dy, x + dx) - background);
-                                sum += weight;
-                                sumX += weight * dx;
-                                sumY += weight * dy;
-                            }
-                        }
-                        spots.push_back({x + sumX / sum, y + sumY / sum, value - background});
-                    }
-                }
-            }
-            std::sort(spots.begin(), spots.end(), [](const Spot& a, const Spot& b) { return a.height > b.height; });
-
-            std::optional<std::array<double, 4>> affine;
-            QPointF position;
-            if (!stage.isEmpty())
-            {
-                affine = context.onCore([camera](ScopeOneCore* core) { return core->cameraStageAffine(camera); });
-                position = context.readXY(stage);
-            }
-            QJsonArray targets;
-            for (std::size_t i = 0; i < spots.size() && static_cast<int>(i) < maxTargets; ++i)
-            {
-                QJsonObject target{{QStringLiteral("x"), spots[i].x},
-                                   {QStringLiteral("y"), spots[i].y},
-                                   {QStringLiteral("height"), spots[i].height}};
-                if (affine)
-                {
-                    const double px = spots[i].x - (frame.width - 1) / 2.0;
-                    const double py = spots[i].y - (frame.height - 1) / 2.0;
-                    target.insert(QStringLiteral("stageX"), position.x() + (*affine)[0] * px + (*affine)[1] * py);
-                    target.insert(QStringLiteral("stageY"), position.y() + (*affine)[2] * px + (*affine)[3] * py);
-                }
-                targets.append(target);
-            }
-            return {{QStringLiteral("targets"), targets},
-                    {QStringLiteral("found"), static_cast<int>(spots.size())},
-                    {QStringLiteral("background"), background},
-                    {QStringLiteral("noise"), noise}};
-        }
-
         // Sweeps start z +- rangeUm/2 in stepUm steps, then the best z +- stepUm in stepUm/5 steps,
         // and ends at the z of the highest metric. No z leaves the requested range, as the objective
         // could hit the sample.
@@ -488,45 +387,6 @@ namespace scopeone::core::internal
             return {{QStringLiteral("z"), bestZ},
                     {QStringLiteral("metric"), bestMetric},
                     {QStringLiteral("atEdge"), atEdge},
-                    {QStringLiteral("samples"), samples}};
-        }
-
-        // Takes a frame at z and one stepUm higher, asks the model for the defocus of the first and
-        // moves to z - defocus, as many times as iterations. No z leaves the range around the start,
-        // as the objective could hit the sample.
-        QJsonObject autofocusLearned(Context& context, const QJsonObject& parameters)
-        {
-            const QString camera = parameters.value(QStringLiteral("cameraId")).toString();
-            const QString stage = parameters.value(QStringLiteral("zStageId")).toString();
-            const DefocusModel model = defocusModelLoader()(parameters.value(QStringLiteral("modelPath")).toString());
-            const double stepUm = parameters.value(QStringLiteral("stepUm")).toDouble();
-            const double rangeUm = parameters.value(QStringLiteral("rangeUm")).toDouble();
-            const int iterations = parameters.value(QStringLiteral("iterations")).toInt(2);
-            const int settleMs = parameters.value(QStringLiteral("settleMs")).toInt(150);
-
-            context.useCamera(camera);
-            const double startZ = context.readZ(stage);
-            const double lowZ = startZ - rangeUm / 2.0;
-            const double highZ = startZ + rangeUm / 2.0;
-            context.onAbort([stage, startZ](ScopeOneCore* core) { core->moveZTo(stage, startZ); });
-            double z = startZ;
-            bool atLimit = false;
-            QJsonArray samples;
-            for (int i = 0; i < iterations; ++i)
-            {
-                const ImageFrame frame = context.frameAfterSettle(camera, settleMs);
-                context.moveZTo(stage, z + stepUm);
-                const ImageFrame higherFrame = context.frameAfterSettle(camera, settleMs);
-                const double defocus = model(frame, higherFrame);
-                samples.append(QJsonObject{{QStringLiteral("z"), z}, {QStringLiteral("defocus"), defocus}});
-                const double target = std::clamp(z - defocus, lowZ, highZ);
-                atLimit = target != z - defocus;
-                z = target;
-                context.moveZTo(stage, z);
-            }
-            return {{QStringLiteral("z"), z},
-                    {QStringLiteral("atLimit"), atLimit},
-                    {QStringLiteral("frames"), 2 * iterations},
                     {QStringLiteral("samples"), samples}};
         }
 
@@ -659,8 +519,6 @@ namespace scopeone::core::internal
             QString description;
             QList<SkillParameter> parameters;
             QJsonObject (*run)(Context&, const QJsonObject&);
-            // Offered only when Core has ONNX inference
-            bool needsDefocusModel{false};
         };
 
         const QList<SkillDefinition>& definitions()
@@ -683,27 +541,6 @@ namespace scopeone::core::internal
                    QStringLiteral("Side of a square at the image centre the metric is taken in, the whole "
                                   "frame by default, so that a target brought to the centre is focused")}},
                  autofocus},
-                {QStringLiteral("autofocus_learned"),
-                 QStringLiteral("Focuses with a learned model in a few frames: takes a frame at z and one stepUm "
-                                "higher, moves to z minus the defocus the model tells, and repeats. The model is "
-                                "an ONNX file with one input [1, 2, height, width] of float32, the two frames each "
-                                "divided by its mean, and one output, the defocus z - z_focus of the first frame "
-                                "in um. Returns to the start z on failure."),
-                 {{QStringLiteral("cameraId"), QStringLiteral("string"), false, false,
-                   QStringLiteral("Camera to focus with, the first camera by default")},
-                  {QStringLiteral("zStageId"), QStringLiteral("string"), false, false,
-                   QStringLiteral("Z stage, the device of the Focus role by default")},
-                  {QStringLiteral("modelPath"), QStringLiteral("string"), true, false, QStringLiteral("ONNX model file")},
-                  {QStringLiteral("stepUm"), QStringLiteral("number"), true, true,
-                   QStringLiteral("Z step between the two frames, in um, the one the model was trained with")},
-                  {QStringLiteral("rangeUm"), QStringLiteral("number"), true, true,
-                   QStringLiteral("Width of the range around the start z that no move leaves, in um")},
-                  {QStringLiteral("iterations"), QStringLiteral("integer"), false, true,
-                   QStringLiteral("Predictions and moves, 2 by default")},
-                  {QStringLiteral("settleMs"), QStringLiteral("integer"), false, false,
-                   QStringLiteral("Wait after each move before a frame is taken, 150 by default")}},
-                 autofocusLearned,
-                 true},
                 {QStringLiteral("calibrate_stage"),
                  QStringLiteral("Moves the XY stage in x and in y, from 1 um up to a step that shifts the image "
                                 "a quarter of the frame, measures the image shift and stores the camera to stage "
@@ -715,21 +552,6 @@ namespace scopeone::core::internal
                   {QStringLiteral("settleMs"), QStringLiteral("integer"), false, false,
                    QStringLiteral("Wait after each move before a frame is taken, 150 by default")}},
                  calibrateStage},
-                {QStringLiteral("find_targets"),
-                 QStringLiteral("Finds bright spots in one frame, brightest first, as local maxima that rise snr "
-                                "times the noise above the background. After calibrate_stage, "
-                                "each target also gets stageX and stageY, the stage position that centres it."),
-                 {{QStringLiteral("cameraId"), QStringLiteral("string"), false, false,
-                   QStringLiteral("Camera to look with, the first camera by default")},
-                  {QStringLiteral("xyStageId"), QStringLiteral("string"), false, false,
-                   QStringLiteral("XY stage for the stage positions of the targets, the device of the XYStage role by default")},
-                  {QStringLiteral("snr"), QStringLiteral("number"), false, true,
-                   QStringLiteral("Height above the background in noise standard deviations, 5 by default")},
-                  {QStringLiteral("separationPx"), QStringLiteral("integer"), false, true,
-                   QStringLiteral("Smallest distance between two targets in pixels, 5 by default")},
-                  {QStringLiteral("maxTargets"), QStringLiteral("integer"), false, true,
-                   QStringLiteral("Most targets returned, 20 by default")}},
-                 findTargets},
                 {QStringLiteral("center"),
                  QStringLiteral("Moves the XY stage so that a pixel of the camera frame comes to the centre. "
                                 "Needs calibrate_stage first."),
@@ -817,10 +639,6 @@ namespace scopeone::core::internal
         QJsonArray skills;
         for (const SkillDefinition& skill : definitions())
         {
-            if (skill.needsDefocusModel && !defocusModelLoader())
-            {
-                continue;
-            }
             QJsonArray parameters;
             for (const SkillParameter& parameter : skill.parameters)
             {
@@ -841,7 +659,7 @@ namespace scopeone::core::internal
         const QList<SkillDefinition>& skills = definitions();
         const auto skill = std::find_if(skills.begin(), skills.end(), [&name](const SkillDefinition& definition)
         {
-            return definition.name == name && (!definition.needsDefocusModel || defocusModelLoader());
+            return definition.name == name;
         });
         if (skill == skills.end())
         {

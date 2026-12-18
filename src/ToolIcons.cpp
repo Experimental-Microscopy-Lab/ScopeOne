@@ -86,6 +86,15 @@ namespace scopeone::ui
                 painter.drawEllipse(QPointF(10.0, 11.0), 3.0, 3.0);
                 break;
             }
+            case ToolIconKind::Halt:
+                // A red square, the stop of the bench instruments, whatever the theme. An octagon at
+                // this size looked round, the same as the record disc.
+                painter.save();
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(QColor(0xd0, 0x40, 0x3a));
+                painter.drawRoundedRect(QRectF(3.5, 3.5, 13.0, 13.0), 1.5, 1.5);
+                painter.restore();
+                break;
             case ToolIconKind::Record:
                 // A red disc, whatever the theme
                 painter.save();

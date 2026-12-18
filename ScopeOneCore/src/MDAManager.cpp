@@ -48,6 +48,7 @@ namespace scopeone::core::internal
         }
 
         m_cancelRequested.store(false);
+        m_halted.store(false);
         m_threadPool.start([this, events, hook = std::move(hook)]()
         {
             // Given back in restoreInitialState, before the sequence reports its end. The preview
@@ -66,6 +67,12 @@ namespace scopeone::core::internal
     // Requests cancellation for the active MDA run
     void MDAManager::requestCancel()
     {
+        m_cancelRequested.store(true);
+    }
+
+    void MDAManager::requestHalt()
+    {
+        m_halted.store(true);
         m_cancelRequested.store(true);
     }
 
@@ -202,6 +209,11 @@ namespace scopeone::core::internal
                 {
                     consumed = length;
                 }
+                else if (m_cancelRequested.load())
+                {
+                    end(&MDAManager::sequenceCanceled);
+                    return;
+                }
                 else
                 {
                     // Fall back to taking the images one by one
@@ -216,7 +228,14 @@ namespace scopeone::core::internal
                 MDAOutput output;
                 output.event = event;
                 output.startedTimestampNs = timestampNs();
-                output.succeeded = setupEvent(event, state, &errorMessage)
+                const bool ready = setupEvent(event, state, &errorMessage);
+                // A cancel during the stage move of the event still opened the shutter and exposed
+                if (m_cancelRequested.load())
+                {
+                    end(&MDAManager::sequenceCanceled);
+                    return;
+                }
+                output.succeeded = ready
                     && openShutter(event, state, &errorMessage)
                     && captureCameras(event, output, &errorMessage);
                 closeShutter(event, state);
@@ -384,6 +403,13 @@ namespace scopeone::core::internal
         {
             m_hardwareRuntime->setDefaultShutterOpen(false);
             m_hardwareRuntime->setAutoShutter(true);
+        }
+        // A halted sequence moved the stages back and applied the first channel preset again after the
+        // halt, which could switch a laser on that the halt had switched off
+        if (m_halted.load())
+        {
+            m_hardwareRuntime->setShutterHeldByAcquisition(false);
+            return;
         }
         if (state.hasInitialXY)
         {
@@ -800,6 +826,11 @@ namespace scopeone::core::internal
         const QString cameraId = head.cameraIds.first();
         const quint64 startedNs = timestampNs();
 
+        // A cancel during the stage move of the block still opened the shutter and took the block
+        if (m_cancelRequested.load())
+        {
+            return false;
+        }
         if (!openShutter(head, state, errorMessage))
         {
             return false;

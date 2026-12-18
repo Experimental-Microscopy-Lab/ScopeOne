@@ -54,6 +54,9 @@ namespace scopeone::core::internal
                    const QHash<QString, double>& cameraPixelSizesUm,
                    const QHash<QString, CameraSettings>& cameraSettings);
         void stop();
+        // A running sequence stops and leaves the stages and the channel where they are; the recording
+        // stops with stop
+        void haltSequence();
         void shutdown();
         void setRecordedMaxBytes(qint64 bytes);
         qint64 recordedMaxBytes() const;
@@ -85,6 +88,9 @@ namespace scopeone::core::internal
 
     signals:
         void mdaRawFrameReady(const scopeone::core::ImageFrame& frame);
+        // A frame a sequence took, also one it does not record; exposureMs is the exposure the event
+        // set, 0 when it left the camera's own
+        void mdaFrameExposed(const QString& cameraId, double exposureMs);
         void progressChanged(int phase,
                              qint64 frameCurrent,
                              qint64 frameTarget,

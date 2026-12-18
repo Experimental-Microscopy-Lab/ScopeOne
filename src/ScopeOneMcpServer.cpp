@@ -917,9 +917,7 @@ namespace
                 QStringLiteral("run_skill"),
                 QStringLiteral(
                     "Run a skill and return its status with the result when it ends. autofocus sweeps a Z stage coarse then fine and "
-                    "moves to the sharpest z. autofocus_learned focuses in a few frames with an ONNX model "
-                    "that tells the defocus from two frames. find_targets lists bright spots and, after "
-                    "calibrate_stage, the stage position that centres each. calibrate_stage moves the XY stage in x and y, with a step it finds itself, and "
+                    "moves to the sharpest z. calibrate_stage moves the XY stage in x and y, with a step it finds itself, and "
                     "stores the camera to stage transform and the pixel size from the image shift. center "
                     "moves the XY stage so that a pixel of the frame comes to the image centre, after "
                     "calibrate_stage. The parameters of each skill come from skills"),
@@ -1966,8 +1964,9 @@ namespace
                     "ScopeOne must be running. Observe state before acting. The operator sets what this "
                     "connection may do (observe, acquire or configure, in status as apiAccess); a refused "
                     "request names the access it needs. Core halts everything when the light budget of the "
-                    "configuration is used up or no request comes for its watchdog time; the halted event "
-                    "says why."));
+                    "configuration is used up, no request comes for its watchdog time or the operator halts it; "
+                    "the halted event says why. A halt holds until the operator resets it in ScopeOne: until "
+                    "then every request that acquires is refused, and status gives the reason as haltReason."));
             return jsonRpcResponse(id, result);
         }
 

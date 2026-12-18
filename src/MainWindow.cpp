@@ -1131,6 +1131,11 @@ namespace scopeone::ui
             showDock(m_recordingDockWidget);
             return true;
         }
+        else if (watched == m_statusHaltLabel && event->type() == QEvent::MouseButtonRelease)
+        {
+            m_scopeonecore->resetHalt();
+            return true;
+        }
         return QMainWindow::eventFilter(watched, event);
     }
 
@@ -1221,6 +1226,22 @@ namespace scopeone::ui
         setStatusIndicator(m_statusRecordingLabel, tr("Recording: Idle"),
                            tr("Recording is idle (click to open Recording panel)"), QColor::fromRgb(kStatusIdleColor));
 
+        // Shown while ScopeOne is halted, and clicked by the operator to reset the halt
+        m_statusHaltLabel = new QLabel(this);
+        configureStatusLabel(m_statusHaltLabel, 110, 200, QString());
+        m_statusHaltLabel->setTextFormat(Qt::RichText);
+        m_statusHaltLabel->setCursor(Qt::PointingHandCursor);
+        m_statusHaltLabel->installEventFilter(this);
+        m_statusHaltLabel->hide();
+        connect(m_scopeonecore, &scopeone::core::ScopeOneCore::halted, this, [this](const QString& reason)
+        {
+            setStatusIndicator(m_statusHaltLabel, tr("Halted"),
+                               tr("%1\nClick to reset the halt; nothing starts again").arg(reason),
+                               QColor::fromRgb(kStatusRecordingColor));
+            m_statusHaltLabel->show();
+        });
+        connect(m_scopeonecore, &scopeone::core::ScopeOneCore::haltReset, m_statusHaltLabel, &QLabel::hide);
+
         m_imageOpenProgress = new QProgressBar(this);
         m_imageOpenProgress->setRange(0, 100);
         m_imageOpenProgress->setValue(0);
@@ -1243,6 +1264,7 @@ namespace scopeone::ui
         bar->addPermanentWidget(m_statusPreviewLabel);
         bar->addPermanentWidget(m_statusProcessingLabel);
         bar->addPermanentWidget(m_statusRecordingLabel);
+        bar->addPermanentWidget(m_statusHaltLabel);
 
         m_statusMessageTimer = new QTimer(this);
         m_statusMessageTimer->setSingleShot(true);
@@ -1452,6 +1474,14 @@ namespace scopeone::ui
         giveIcon(m_recordAction, ToolIconKind::Record, tr("Start or stop recording"));
         connect(m_recordAction, &QAction::triggered, this, [this]() { m_recordingWidget->toggleRecording(); });
         giveIcon(autoContrastAction, ToolIconKind::Contrast, tr("Auto contrast"));
+        auto* haltAction = new QAction(tr("Halt"), this);
+        haltAction->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_Escape));
+        haltAction->setShortcutContext(Qt::ApplicationShortcut);
+        giveIcon(haltAction, ToolIconKind::Halt,
+                 tr("Halt: stop acquisition and turn the light off; API clients may acquire again after the reset"));
+        connect(haltAction, &QAction::triggered, this,
+                [this]() { m_scopeonecore->halt(tr("The operator halted ScopeOne")); });
+        addAction(haltAction);
         auto* mainToolBar = addToolBar(tr("Main"));
         mainToolBar->setObjectName(QStringLiteral("MainToolBar"));
         mainToolBar->setMovable(false);
@@ -1463,6 +1493,7 @@ namespace scopeone::ui
         mainToolBar->addAction(togglePreviewAction);
         mainToolBar->addAction(snapAction);
         mainToolBar->addAction(m_recordAction);
+        mainToolBar->addAction(haltAction);
         mainToolBar->addSeparator();
         mainToolBar->addAction(autoContrastAction);
 

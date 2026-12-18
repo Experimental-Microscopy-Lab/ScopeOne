@@ -337,6 +337,7 @@ class ScopeOne:
             "recordingProgress": dict(response.get("recordingProgress", {})),
             "recordingWriter": dict(response.get("recordingWriter", {})),
             "apiAccess": str(response.get("apiAccess", "")),
+            "haltReason": str(response.get("haltReason", "")),
             "lightExposureS": float(response.get("lightExposureS", 0.0)),
             "lightBudgetS": response.get("lightBudgetS"),
             "watchdogS": response.get("watchdogS"),

@@ -1615,7 +1615,8 @@ namespace scopeone::core
             const QJsonValue requestId = request.value(QStringLiteral("requestId"));
             const QString requestType = request.value(QStringLiteral("type")).toString().trimmed();
             const LocalApiServer::Access needed = requiredAccess(requestType);
-            if (needed != Access::Observe && needed <= m_access)
+            // A request refused by the halt armed the watchdog, which then halted what the operator started
+            if (needed != Access::Observe && needed <= m_access && m_scopeonecore->haltReason().isEmpty())
             {
                 m_watchdogArmed = true;
             }
@@ -1644,6 +1645,12 @@ namespace scopeone::core
                 response = errorResponse(requestType,
                                          QStringLiteral("%1 needs %2 access; the operator gave the Local API %3 access")
                                              .arg(requestType, accessName(needed), accessName(m_access)));
+            }
+            else if (needed != Access::Observe && !m_scopeonecore->haltReason().isEmpty())
+            {
+                response = errorResponse(requestType,
+                                         QStringLiteral("ScopeOne halted (%1); the operator resets the halt in ScopeOne")
+                                             .arg(m_scopeonecore->haltReason()));
             }
             else if (requestType == QStringLiteral("subscribe")
                      || requestType == QStringLiteral("unsubscribe"))
@@ -2928,6 +2935,7 @@ namespace scopeone::core
             response.insert(QStringLiteral("recordingWriter"),
                             recordingWriterStatusToJson(m_scopeonecore->recordingWriterStatus()));
             response.insert(QStringLiteral("apiAccess"), accessName(m_access));
+            response.insert(QStringLiteral("haltReason"), m_scopeonecore->haltReason());
             response.insert(QStringLiteral("lightExposureS"), m_scopeonecore->lightExposureS());
             if (const std::optional<double> budget = m_scopeonecore->lightBudgetS())
             {

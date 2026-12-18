@@ -1527,6 +1527,14 @@ namespace scopeone::core::internal
         finishRecording(ExperimentRunState::Canceled);
     }
 
+    void RecordingManager::haltSequence()
+    {
+        if (m_mdaState.manager && m_mdaState.manager->isRunning())
+        {
+            m_mdaState.manager->requestHalt();
+        }
+    }
+
     // Finalizes one active recording with an explicit terminal state
     void RecordingManager::finishRecording(ExperimentRunState state, const QString& errorMessage)
     {
@@ -2164,6 +2172,15 @@ namespace scopeone::core::internal
         connect(m_mdaState.manager, &MDAManager::eventFinished, this,
                 [this, generation](const MDAOutput& output)
         {
+            // Frames of a failed event or of one that ended after the stop lit the sample too, and
+            // went past the light budget as they were not recorded
+            for (auto it = output.frames.constBegin(); it != output.frames.constEnd(); ++it)
+            {
+                if (it.value().isValid())
+                {
+                    emit mdaFrameExposed(it.key().isEmpty() ? m_mdaState.cameraId : it.key(), output.event.exposureMs);
+                }
+            }
             if (generation != m_captureState.generation
                 || !m_mdaState.usingMda
                 || !m_captureState.isRecording)

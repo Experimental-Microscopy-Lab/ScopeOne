@@ -201,6 +201,7 @@ namespace scopeone::ui
         QLabel* m_statusPreviewLabel{nullptr};
         QLabel* m_statusProcessingLabel{nullptr};
         QLabel* m_statusRecordingLabel{nullptr};
+        QLabel* m_statusHaltLabel{nullptr};
         QProgressBar* m_imageOpenProgress{nullptr};
         QTimer* m_statusMessageTimer{nullptr};
         QTimer* m_cursorRefreshTimer{nullptr};

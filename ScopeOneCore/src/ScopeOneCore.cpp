@@ -1688,6 +1688,11 @@ namespace scopeone::core
         connect(frameDelivery, &internal::CameraFrameDelivery::deliveryFailed,
                 m_managers->recordingManager, &RecordingManager::onFrameDeliveryFailed);
 
+        // The frames of an experiment come past framesAcquired, and a multi-position experiment lit the
+        // sample without counting against the light budget. The camera had often moved on to the
+        // exposure of the next channel when the frame came, so the exposure is that of the event.
+        connect(m_managers->recordingManager, &RecordingManager::mdaFrameExposed,
+                this, [this](const QString& cameraId, double exposureMs) { addLightExposure(cameraId, 1, exposureMs); });
         connect(m_managers->recordingManager, &RecordingManager::mdaRawFrameReady,
                 this, [this](const ImageFrame& frame)
                 {
@@ -3945,9 +3950,12 @@ namespace scopeone::core
     {
         qWarning().noquote() << reason;
         logAction(QStringLiteral("core"), QStringLiteral("halt"), {{QStringLiteral("reason"), reason}}, true);
+        m_haltReason = reason;
+        ++m_haltCount;
         {
             // The halt is the one entry of the action log, not each stop it makes
             const ActionScope scope;
+            m_managers->recordingManager->haltSequence();
             if (!activeExperimentId().isEmpty())
             {
                 cancelExperiment(activeExperimentId());
@@ -3965,6 +3973,13 @@ namespace scopeone::core
             }
         }
         emit halted(reason);
+    }
+
+    void ScopeOneCore::resetHalt()
+    {
+        logAction(QStringLiteral("core"), QStringLiteral("reset_halt"), {{QStringLiteral("reason"), m_haltReason}}, true);
+        m_haltReason.clear();
+        emit haltReset();
     }
 
     bool ScopeOneCore::isAcquiring() const
@@ -3985,17 +4000,17 @@ namespace scopeone::core
 
     // The exposure of each frame is counted as the time the sample was lit, so the budget holds
     // when the light is on only while the camera exposes, as with AutoShutter
-    void ScopeOneCore::addLightExposure(const QString& cameraId, quint64 frameCount)
+    void ScopeOneCore::addLightExposure(const QString& cameraId, quint64 frameCount, double exposureMs)
     {
         const std::optional<double> budget = lightBudgetS();
-        double exposureMs = 0.0;
-        if (!budget || !readExposure(cameraId, exposureMs))
+        if (!budget || (exposureMs <= 0.0 && !readExposure(cameraId, exposureMs)))
         {
             return;
         }
         m_lightExposureS += static_cast<double>(frameCount) * exposureMs / 1000.0;
-        // Frames of a stopped preview still come in after the halt, which halted again for each
-        if (m_lightExposureS >= *budget && isAcquiring())
+        // Frames of a stopped preview still come in after the halt, which halted again for each.
+        // A snap is no acquisition that runs, and snaps lit the sample past the budget without a halt.
+        if (m_lightExposureS >= *budget && m_haltReason.isEmpty())
         {
             halt(QStringLiteral("The sample got %1 s of exposure, the light budget of the configuration is %2 s")
                      .arg(m_lightExposureS, 0, 'f', 1)
@@ -6146,7 +6161,8 @@ namespace scopeone::core
         emit measurementsReady(cameraId, moduleId, frameIndex, measurements);
         // The event loop of a running action delivered the next measurements here, and a trigger
         // without cooldown started its action again inside itself
-        if (m_triggers.isEmpty() || m_runningTrigger)
+        // A halt holds the triggers too, which otherwise recorded or switched the light on again
+        if (m_triggers.isEmpty() || m_runningTrigger || !m_haltReason.isEmpty())
         {
             return;
         }
@@ -6238,7 +6254,8 @@ namespace scopeone::core
                                   success, error);
                 // A device call of the action spins an event loop that can run set_triggers, after
                 // which the copy and its indexes no longer match m_triggerFiredMs
-                if (m_triggerGeneration != generation)
+                // A halt in the action fired the triggers after it all the same
+                if (m_triggerGeneration != generation || !m_haltReason.isEmpty())
                 {
                     return;
                 }
@@ -6466,10 +6483,16 @@ namespace scopeone::core
                 m_managers->recordingManager,
                 &RecordingManager::recordingStopped,
                 this,
-                [this, suspendedPreviewIds](const std::shared_ptr<RecordingSessionData>&)
+                [this, suspendedPreviewIds, haltCount = m_haltCount](const std::shared_ptr<RecordingSessionData>&)
                 {
                     // Part of the recording, not an operation of its own
                     const ActionScope scope;
+                    // The end of an experiment halted during it started the previews again, also when
+                    // the operator had reset the halt before the recording was written
+                    if (m_haltCount != haltCount)
+                    {
+                        return;
+                    }
                     for (const QString& cameraId : suspendedPreviewIds)
                     {
                         startPreview(cameraId);
@@ -6907,12 +6930,20 @@ namespace scopeone::core
         // A camera that is not running takes one frame off the GUI thread, as an MDA event does
         for (const QString& cameraId : stoppedCameraIds)
         {
-            QThreadPool::globalInstance()->start([this, snapId = pending.id, cameraId]()
+            double exposureMs = 0.0;
+            m_managers->hardwareRuntime->getExposure(cameraId, exposureMs);
+            QThreadPool::globalInstance()->start([this, snapId = pending.id, cameraId, exposureMs]()
             {
                 ImageFrame frame;
                 const bool ok = m_managers->hardwareRuntime->snap(cameraId, frame, 10000);
-                QMetaObject::invokeMethod(this, [this, snapId, cameraId, ok, frame]()
+                QMetaObject::invokeMethod(this, [this, snapId, cameraId, ok, frame, exposureMs]()
                 {
+                    // The frame of a camera that is not running comes past framesAcquired, and
+                    // snaps lit the sample without counting against the light budget
+                    if (ok)
+                    {
+                        addLightExposure(cameraId, 1, exposureMs);
+                    }
                     addSnapFrame(snapId, frame, ok ? QString() : QStringLiteral("Failed to snap %1").arg(cameraId));
                 }, Qt::QueuedConnection);
             });
