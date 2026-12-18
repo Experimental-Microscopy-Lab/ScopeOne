@@ -81,10 +81,12 @@ jobs:
 
       - name: Rebuild ScopeOne for CodeQL
         shell: bash
+        # A bare --parallel gives make an unlimited -j: with CLIc it started about a hundred traced
+        # compiles at once and the runner ran out of memory
         run: |
-          cmake --build ScopeOneCore/build --clean-first --parallel
-          cmake --build drivers/build --clean-first --parallel
-          cmake --build build --clean-first --parallel
+          cmake --build ScopeOneCore/build --clean-first --parallel "$(nproc)"
+          cmake --build drivers/build --clean-first --parallel "$(nproc)"
+          cmake --build build --clean-first --parallel "$(nproc)"
 
       - name: Analyze
         uses: github/codeql-action/analyze@v4
