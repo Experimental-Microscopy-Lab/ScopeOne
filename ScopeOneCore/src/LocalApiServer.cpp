@@ -77,8 +77,8 @@ namespace scopeone::core
             QStringLiteral("clear_roi"), QStringLiteral("move_xy_relative"),
             QStringLiteral("move_z_relative"), QStringLiteral("move_xy_to"),
             QStringLiteral("move_z_to"), QStringLiteral("start_experiment"),
-            QStringLiteral("cancel_experiment"), QStringLiteral("record"), QStringLiteral("snap"),
-            QStringLiteral("start_stage_mosaic"), QStringLiteral("cancel_stage_mosaic"),
+            QStringLiteral("cancel_experiment"), QStringLiteral("pause_experiment"), QStringLiteral("record"),
+            QStringLiteral("snap"), QStringLiteral("start_stage_mosaic"), QStringLiteral("cancel_stage_mosaic"),
             QStringLiteral("run_skill"), QStringLiteral("cancel_skill"),
             QStringLiteral("set_triggers"), QStringLiteral("set_hooks"), QStringLiteral("hook_reply")
         };
@@ -89,7 +89,8 @@ namespace scopeone::core
             QStringLiteral("remove_config_preset"), QStringLiteral("rename_config_preset"),
             QStringLiteral("add_config_group"), QStringLiteral("remove_config_group"),
             QStringLiteral("rename_config_group"), QStringLiteral("set_config_group_properties"),
-            QStringLiteral("set_light_source"), QStringLiteral("set_episode_directory")
+            QStringLiteral("set_light_source"), QStringLiteral("set_episode_directory"),
+            QStringLiteral("set_camera_pixel_size")
         };
         const QStringList kProcessingMutationOperations{
             QStringLiteral("add_processing_module"), QStringLiteral("remove_processing_module"),
@@ -808,8 +809,8 @@ namespace scopeone::core
                 QStringLiteral("experiment_document"), QStringLiteral("validate_experiment"),
                 QStringLiteral("save_experiment"), QStringLiteral("load_experiment"),
                 QStringLiteral("start_experiment"), QStringLiteral("experiment_status"),
-                QStringLiteral("cancel_experiment"), QStringLiteral("set_hooks"),
-                QStringLiteral("hook_reply")
+                QStringLiteral("cancel_experiment"), QStringLiteral("pause_experiment"),
+                QStringLiteral("set_hooks"), QStringLiteral("hook_reply")
             }));
             groups.insert(QStringLiteral("recording"), QJsonArray::fromStringList(QStringList{
                 QStringLiteral("snap"), QStringLiteral("record"), QStringLiteral("session_info"),
@@ -2188,16 +2189,31 @@ namespace scopeone::core
             auto* context = new QObject(this);
             connect(m_scopeonecore, &scopeone::core::ScopeOneCore::stageMoveFinished,
                     context,
-                    [context, finish, type, commandId](quint64 completedId,
-                                                       const QString&,
-                                                       bool success,
-                                                       const QString& errorMessage)
+                    [this, context, finish, type, commandId, device, relative = xyRelative || zRelative,
+                     xy = xyRelative || xyAbsolute](quint64 completedId,
+                                                    const QString&,
+                                                    bool success,
+                                                    const QString& errorMessage)
                     {
                         if (completedId != commandId)
                         {
                             return;
                         }
                         QJsonObject response = makeResponse(type, success);
+                        // A relative move told only the step, so neither the client nor the action
+                        // log knew where the stage ended
+                        double x = 0.0;
+                        double y = 0.0;
+                        double z = 0.0;
+                        if (success && relative && xy && m_scopeonecore->readXYPosition(device, x, y))
+                        {
+                            response.insert(QStringLiteral("position"),
+                                            QJsonObject{{QStringLiteral("x"), x}, {QStringLiteral("y"), y}});
+                        }
+                        else if (success && relative && !xy && m_scopeonecore->readZPosition(device, z))
+                        {
+                            response.insert(QStringLiteral("position"), QJsonObject{{QStringLiteral("z"), z}});
+                        }
                         if (!success)
                         {
                             response.insert(QStringLiteral("error"),
@@ -2813,6 +2829,10 @@ namespace scopeone::core
         QJsonObject parameters = request;
         parameters.remove(QStringLiteral("type"));
         parameters.remove(QStringLiteral("requestId"));
+        if (response.contains(QStringLiteral("position")))
+        {
+            parameters.insert(QStringLiteral("position"), response.value(QStringLiteral("position")));
+        }
         m_scopeonecore->logAction(origin,
                                   type,
                                   parameters,
@@ -4097,28 +4117,28 @@ namespace scopeone::core
             const QString camera = request.value(QStringLiteral("camera")).toString().trimmed();
             if (!m_scopeonecore->cameraIds().contains(camera))
                 return errorResponse(type, QStringLiteral("Missing or unknown camera"));
-            if (type == QStringLiteral("set_camera_pixel_size")
-                && !m_scopeonecore->setCameraPixelSizeUm(camera, request.value(QStringLiteral("pixelSizeUm")).toDouble(-1.0)))
+            if (type == QStringLiteral("set_camera_pixel_size"))
             {
-                return errorResponse(type, QStringLiteral("pixelSizeUm must be zero or positive"));
-            }
-            if (type == QStringLiteral("set_camera_pixel_size") && request.contains(QStringLiteral("affine")))
-            {
-                const QJsonArray values = request.value(QStringLiteral("affine")).toArray();
-                std::array<double, 4> affine{};
-                bool valid = values.size() == 4;
-                for (int i = 0; valid && i < 4; ++i)
+                std::optional<std::array<double, 4>> affine;
+                if (request.contains(QStringLiteral("affine")))
                 {
-                    valid = values.at(i).isDouble();
-                    affine[i] = values.at(i).toDouble();
+                    const QJsonArray values = request.value(QStringLiteral("affine")).toArray();
+                    if (values.size() != 4)
+                        return errorResponse(type, QStringLiteral("affine must be 4 numbers"));
+                    affine = std::array<double, 4>{values.at(0).toDouble(), values.at(1).toDouble(),
+                                                   values.at(2).toDouble(), values.at(3).toDouble()};
                 }
-                if (!valid || !m_scopeonecore->setCameraStageAffine(camera, affine))
+                QString error;
+                if (!m_scopeonecore->setCameraPixelSize(camera, request.value(QStringLiteral("pixelSizeUm")).toDouble(-1.0),
+                                                        affine, request.value(QStringLiteral("group")).toString(),
+                                                        request.value(QStringLiteral("preset")).toString(), &error))
                 {
-                    return errorResponse(type, QStringLiteral("affine must be 4 finite numbers"));
+                    return errorResponse(type, error);
                 }
             }
             QJsonObject response = makeResponse(type, true);
             response.insert(QStringLiteral("pixelSizeUm"), m_scopeonecore->cameraPixelSizeUm(camera));
+            response.insert(QStringLiteral("preset"), m_scopeonecore->cameraPixelSizePreset(camera));
             if (const auto affine = m_scopeonecore->cameraStageAffine(camera))
             {
                 response.insert(QStringLiteral("affine"),
@@ -4746,6 +4766,18 @@ namespace scopeone::core
                 request.value(QStringLiteral("experimentId")).toString().trimmed());
         }
 
+        if (type == QStringLiteral("pause_experiment"))
+        {
+            const QString experimentId = request.value(QStringLiteral("experimentId")).toString().trimmed();
+            QString errorMessage;
+            if (!m_scopeonecore->pauseExperiment(experimentId, request.value(QStringLiteral("paused")).toBool(true),
+                                                 &errorMessage))
+            {
+                return errorResponse(type, errorMessage);
+            }
+            return experimentStatusResponse(type, experimentId);
+        }
+
         if (type == QStringLiteral("cancel_experiment"))
         {
             const QString experimentId =
@@ -4974,6 +5006,8 @@ namespace scopeone::core
         response.insert(QStringLiteral("cancelRequested"),
                         m_scopeonecore->activeExperimentId() == experimentId
                             && m_scopeonecore->experimentCancelRequested());
+        response.insert(QStringLiteral("paused"),
+                        m_scopeonecore->activeExperimentId() == experimentId && m_scopeonecore->experimentPaused());
         response.insert(QStringLiteral("document"),
                         scopeone::core::experimentDocumentToJson(experiment));
 

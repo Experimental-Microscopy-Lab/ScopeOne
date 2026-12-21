@@ -114,8 +114,6 @@ namespace scopeone::ui
         QSpinBox* m_mdaZCountSpin{nullptr};
         QCheckBox* m_mdaEnableXYCheck{nullptr};
         QCheckBox* m_mdaZRelativeCheck{nullptr};
-        QCheckBox* m_mdaAutofocusCheck{nullptr};
-        QSpinBox* m_mdaAutofocusEverySpin{nullptr};
         QCheckBox* m_keepShutterSlicesCheck{nullptr};
         QCheckBox* m_keepShutterChannelsCheck{nullptr};
         QTableWidget* m_positionTable{nullptr};
@@ -149,6 +147,8 @@ namespace scopeone::ui
         QJsonArray m_savedChannels;
 
         QPushButton* m_startStopButton{nullptr};
+        // Holds a running sequence before its next event, shown while one runs
+        QPushButton* m_pauseButton{nullptr};
         QLabel* m_statusLabel{nullptr};
         QLabel* m_mdaStatusLabel{nullptr};
         QLabel* m_writerStatusLabel{nullptr};

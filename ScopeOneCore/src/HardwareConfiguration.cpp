@@ -58,13 +58,18 @@ namespace scopeone::core
             {
                 return tokens == 4 || tokens == 3 ? tokens : 0;
             }
-            if (command == QStringLiteral("Parent") || command == QStringLiteral("PixelSize_um"))
+            if (command == QStringLiteral("Parent") || command == QStringLiteral("PixelSize_um")
+                || command == QStringLiteral("FocusDirection"))
             {
                 return tokens == 3 ? 3 : 0;
             }
             if (command == QStringLiteral("ConfigPixelSize"))
             {
                 return tokens == 5 ? 5 : 0;
+            }
+            if (command == QStringLiteral("PixelSizeAffine"))
+            {
+                return tokens == 8 ? 8 : 0;
             }
             if (command == QStringLiteral("ConfigGroup"))
             {
@@ -220,6 +225,8 @@ namespace scopeone::core
             {QStringLiteral("ConfigGroup"), Kind::ConfigGroup},
             {QStringLiteral("ConfigPixelSize"), Kind::ConfigPixelSize},
             {QStringLiteral("PixelSize_um"), Kind::PixelSizeUm},
+            {QStringLiteral("PixelSizeAffine"), Kind::PixelSizeAffine},
+            {QStringLiteral("FocusDirection"), Kind::FocusDirection},
             {QStringLiteral("ScopeOneDevice"), Kind::ScopeOneDevice},
             {QStringLiteral("ScopeOneProperty"), Kind::ScopeOneProperty},
             {QStringLiteral("ScopeOneConfigGroup"), Kind::ScopeOneConfigGroup},
@@ -330,6 +337,20 @@ namespace scopeone::core
         return properties;
     }
 
+    QHash<QString, int> HardwareConfiguration::focusDirections() const
+    {
+        QHash<QString, int> directions;
+        for (const Line& line : m_lines)
+        {
+            if (line.kind == Kind::FocusDirection)
+            {
+                const int sign = line.fields[2].toInt();
+                directions.insert(line.fields[1], sign > 0 ? 1 : (sign < 0 ? -1 : 0));
+            }
+        }
+        return directions;
+    }
+
     QString HardwareConfiguration::role(const QString& role) const
     {
         // System/Startup is applied after Property lines, even when it appears earlier in the file.
@@ -375,6 +396,11 @@ namespace scopeone::core
                      && line.fields[3] == coreDevice() && isDeviceRole(line.fields[4]))
             {
                 value = line.fields[5];
+            }
+            // MMCore refuses the FocusDirection of a device it does not know
+            if (line.kind == Kind::FocusDirection)
+            {
+                value = line.fields[1];
             }
             const bool match = !value.isEmpty() && namesScopeOneDevice(value);
             removed = removed || match;
@@ -832,6 +858,99 @@ namespace scopeone::core
             return (line.kind == Kind::ScopeOneLightSource && line.fields[1] == name)
                    || (line.kind == Kind::MalformedLightSource && line.fields[0] == name);
         });
+    }
+
+    QList<HardwareConfiguration::PixelSize> HardwareConfiguration::pixelSizes() const
+    {
+        QList<PixelSize> presets;
+        for (const Line& line : m_lines)
+        {
+            if (line.kind != Kind::ConfigPixelSize && line.kind != Kind::PixelSizeUm
+                && line.kind != Kind::PixelSizeAffine)
+            {
+                continue;
+            }
+            auto preset = std::find_if(presets.begin(), presets.end(),
+                                       [&](const PixelSize& p) { return p.name == line.fields[1]; });
+            if (preset == presets.end())
+            {
+                presets.append({line.fields[1], {}, 0.0, std::nullopt});
+                preset = presets.end() - 1;
+            }
+            if (line.kind == Kind::ConfigPixelSize)
+            {
+                preset->settings.append({line.fields[2], line.fields[3], line.fields[4]});
+            }
+            else if (line.kind == Kind::PixelSizeUm)
+            {
+                preset->pixelSizeUm = line.fields[2].toDouble();
+            }
+            else
+            {
+                std::array<double, 6> affine{};
+                for (int i = 0; i < 6; ++i)
+                {
+                    affine[i] = line.fields[2 + i].toDouble();
+                }
+                preset->affine = affine;
+            }
+        }
+        return presets;
+    }
+
+    // The lines of a preset in the order Micro-Manager writes them, at the place of its first line
+    void HardwareConfiguration::setPixelSize(const PixelSize& pixelSize)
+    {
+        qsizetype at = removeLines([&](const Line& line)
+        {
+            return (line.kind == Kind::ConfigPixelSize || line.kind == Kind::PixelSizeUm
+                    || line.kind == Kind::PixelSizeAffine) && line.fields[1] == pixelSize.name;
+        });
+        if (at < 0)
+        {
+            const qsizetype last = lastLine([](const Line& line)
+            {
+                return line.kind == Kind::ConfigPixelSize || line.kind == Kind::PixelSizeUm
+                       || line.kind == Kind::PixelSizeAffine;
+            });
+            at = last < 0 ? m_lines.size() : last + 1;
+        }
+        const auto number = [](double value) { return QString::number(value, 'g', QLocale::FloatingPointShortest); };
+        for (const ConfigSetting& setting : pixelSize.settings)
+        {
+            insertLine(at++, {QStringLiteral("ConfigPixelSize"), pixelSize.name, setting.device, setting.property,
+                              setting.value});
+        }
+        insertLine(at++, {QStringLiteral("PixelSize_um"), pixelSize.name, number(pixelSize.pixelSizeUm)});
+        if (pixelSize.affine)
+        {
+            QStringList fields{QStringLiteral("PixelSizeAffine"), pixelSize.name};
+            for (const double value : *pixelSize.affine)
+            {
+                fields.append(number(value));
+            }
+            insertLine(at, fields);
+        }
+    }
+
+    void HardwareConfiguration::removePixelSize(const QString& name)
+    {
+        removeLines([&](const Line& line)
+        {
+            return (line.kind == Kind::ConfigPixelSize || line.kind == Kind::PixelSizeUm
+                    || line.kind == Kind::PixelSizeAffine) && line.fields[1] == name;
+        });
+    }
+
+    bool HardwareConfiguration::removePixelSizes()
+    {
+        // The other PixelSize lines of Micro-Manager 2 name a preset too, and MMCore rejects them
+        // without their ConfigPixelSize lines
+        return removeLines([](const Line& line)
+        {
+            return line.kind == Kind::ConfigPixelSize || line.kind == Kind::PixelSizeUm
+                   || line.kind == Kind::PixelSizeAffine || line.text.trimmed().startsWith("PixelSize");
+        }) >= 0;
     }
 
     void HardwareConfiguration::setLimit(const Limit& limit)

@@ -1,11 +1,13 @@
 #include "internal/SkillManager.h"
 
 #include "internal/FrameBufferUtils.h"
+#include "internal/HardwareRuntime.h"
 #include "scopeone/Clock.h"
 
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QJsonDocument>
 #include <QMetaObject>
@@ -35,6 +37,11 @@ namespace scopeone::core::internal
         bool canceled{false};
         QString frameCameraId;
         int framesSeen{0};
+        // The frames counted before one is kept: 2 drops the frame that may have been exposed
+        // during a change
+        int framesWanted{2};
+        // The reference frame of correct_drift per camera, kept between runs
+        QHash<QString, cv::Mat> driftReferences;
         ImageFrame frame;
         QSet<quint64> finishedMoves;
         QHash<quint64, QString> failedMoves;
@@ -131,10 +138,12 @@ namespace scopeone::core::internal
         class Context
         {
         public:
-            Context(ScopeOneCore* core, std::shared_ptr<SkillManager::Shared> shared, Episode* episode)
+            Context(ScopeOneCore* core, std::shared_ptr<SkillManager::Shared> shared, Episode* episode,
+                    const QString& skill)
                 : m_core(core),
                   m_shared(std::move(shared)),
-                  m_episode(episode)
+                  m_episode(episode),
+                  m_run(QStringLiteral("skill %1").arg(skill))
             {
             }
 
@@ -157,8 +166,10 @@ namespace scopeone::core::internal
             {
                 using Result = std::invoke_result_t<F, ScopeOneCore*>;
                 const auto result = std::make_shared<std::optional<Result>>();
-                QMetaObject::invokeMethod(m_core, [core = m_core, shared = m_shared, result, f]()
+                QMetaObject::invokeMethod(m_core, [core = m_core, shared = m_shared, result, f, run = m_run]()
                 {
+                    // The moves of a skill are logged by the device layer under the name of the skill
+                    const HardwareRuntime::RunContext runContext(run);
                     Result value = f(core);
                     const std::lock_guard lock(shared->mutex);
                     *result = std::move(value);
@@ -175,17 +186,33 @@ namespace scopeone::core::internal
             {
                 std::unique_lock lock(m_shared->mutex);
                 waitUntil(lock, settleMs, []() { return false; });
-                m_shared->frameCameraId = cameraId;
-                m_shared->framesSeen = 0;
-                if (!waitUntil(lock, m_frameTimeoutMs, [this]() { return m_shared->framesSeen >= 2; }))
-                {
-                    throw SkillStop{false, QStringLiteral("Timed out waiting for camera frame")};
-                }
-                ImageFrame frame = std::exchange(m_shared->frame, ImageFrame{});
-                lock.unlock();
-                if (m_episode) m_episode->frame(frame);
-                return frame;
+                return waitFrame(lock, cameraId, 2);
             }
+
+            // The next frame of the camera, for frames in a row at one setting
+            ImageFrame nextFrame(const QString& cameraId)
+            {
+                std::unique_lock lock(m_shared->mutex);
+                return waitFrame(lock, cameraId, 1);
+            }
+
+            void setExposure(const QString& cameraId, double exposureMs)
+            {
+                const QString error = onCore([cameraId, exposureMs](ScopeOneCore* core)
+                {
+                    const ScopeOneCore::ActionScope scope;
+                    QString message;
+                    return core->setExposure(cameraId, exposureMs, &message)
+                        ? QString{} : (message.isEmpty() ? QStringLiteral("Failed to set the exposure") : message);
+                });
+                if (!error.isEmpty())
+                {
+                    throw SkillStop{false, error};
+                }
+                useCamera(cameraId);
+            }
+
+            std::shared_ptr<SkillManager::Shared> shared() const { return m_shared; }
 
             // Each move and read is stamped on Core's thread, where it is sent to the device
             void moveZTo(const QString& stage, double z)
@@ -260,8 +287,26 @@ namespace scopeone::core::internal
             // Runs on Core's thread when the skill fails or is canceled
             void onAbort(std::function<void(ScopeOneCore*)> action) { m_abortActions.append(std::move(action)); }
             QList<std::function<void(ScopeOneCore*)>> abortActions() const { return m_abortActions; }
+            // Runs on Core's thread when the skill completes
+            void onFinish(std::function<void(ScopeOneCore*)> action) { m_finishActions.append(std::move(action)); }
+            QList<std::function<void(ScopeOneCore*)>> finishActions() const { return m_finishActions; }
 
         private:
+            ImageFrame waitFrame(std::unique_lock<std::mutex>& lock, const QString& cameraId, int wanted)
+            {
+                m_shared->frameCameraId = cameraId;
+                m_shared->framesSeen = 0;
+                m_shared->framesWanted = wanted;
+                if (!waitUntil(lock, m_frameTimeoutMs, [this, wanted]() { return m_shared->framesSeen >= wanted; }))
+                {
+                    throw SkillStop{false, QStringLiteral("Timed out waiting for camera frame")};
+                }
+                ImageFrame frame = std::exchange(m_shared->frame, ImageFrame{});
+                lock.unlock();
+                if (m_episode) m_episode->frame(frame);
+                return frame;
+            }
+
             // A cancel wakes every wait and ends the skill. A negative timeout waits until done.
             template <typename Predicate>
             bool waitUntil(std::unique_lock<std::mutex>& lock, int timeoutMs, Predicate done)
@@ -304,7 +349,9 @@ namespace scopeone::core::internal
             ScopeOneCore* m_core;
             std::shared_ptr<SkillManager::Shared> m_shared;
             Episode* m_episode;
+            QString m_run;
             QList<std::function<void(ScopeOneCore*)>> m_abortActions;
+            QList<std::function<void(ScopeOneCore*)>> m_finishActions;
             int m_frameTimeoutMs{kFrameMarginMs};
         };
 
@@ -463,15 +510,18 @@ namespace scopeone::core::internal
             const cv::Matx22d affine = pixelsPerUm.inv() * -1.0;
             const std::array<double, 4> values{affine(0, 0), affine(0, 1), affine(1, 0), affine(1, 1)};
             const double pixelSizeUm = std::sqrt(std::abs(cv::determinant(affine)));
-            const bool stored = context.onCore([camera, values, pixelSizeUm](ScopeOneCore* core)
+            const QString group = parameters.value(QStringLiteral("group")).toString();
+            const QString preset = parameters.value(QStringLiteral("preset")).toString();
+            const QString error = context.onCore([camera, values, pixelSizeUm, group, preset](ScopeOneCore* core)
             {
                 const ScopeOneCore::ActionScope scope;
-                return core->setCameraStageAffine(camera, values)
-                    && core->setCameraPixelSizeUm(camera, pixelSizeUm);
+                QString message;
+                core->setCameraPixelSize(camera, pixelSizeUm, values, group, preset, &message);
+                return message;
             });
-            if (!stored)
+            if (!error.isEmpty())
             {
-                throw SkillStop{false, QStringLiteral("The measured transform could not be stored")};
+                throw SkillStop{false, QStringLiteral("The measured transform could not be stored: %1").arg(error)};
             }
             return {{QStringLiteral("affine"), QJsonArray{values[0], values[1], values[2], values[3]}},
                     {QStringLiteral("pixelSizeUm"), pixelSizeUm},
@@ -502,6 +552,228 @@ namespace scopeone::core::internal
             const double dyUm = (*affine)[2] * px + (*affine)[3] * py;
             context.moveXYRelative(stage, dxUm, dyUm);
             return {{QStringLiteral("dxUm"), dxUm}, {QStringLiteral("dyUm"), dyUm}};
+        }
+
+        // The value below which the given fraction of the pixels lies
+        double quantile(const ImageFrame& frame, double fraction)
+        {
+            cv::Mat values;
+            pixels(frame).reshape(1, 1).convertTo(values, CV_32F);
+            float* const begin = values.ptr<float>();
+            float* const end = begin + values.total();
+            float* const nth = begin + static_cast<qsizetype>(fraction * (values.total() - 1));
+            std::nth_element(begin, nth, end);
+            return *nth;
+        }
+
+        // Sets the exposure so that the 99.9th percentile of the frame, the brightest structure
+        // without a few hot pixels, comes to a fraction of the full scale of the camera. The signal
+        // is taken as linear in the exposure with an offset, so after the first step each step is
+        // a secant through the last two frames, and a saturated frame quarters the exposure.
+        QJsonObject autoExposure(Context& context, const QJsonObject& parameters)
+        {
+            const QString camera = parameters.value(QStringLiteral("cameraId")).toString();
+            const double target = parameters.value(QStringLiteral("target")).toDouble(0.7);
+            const double maxExposureMs = parameters.value(QStringLiteral("maxExposureMs")).toDouble(1000.0);
+            if (target >= 1.0)
+            {
+                throw SkillStop{false, QStringLiteral("target is a fraction of the full scale, below 1")};
+            }
+            context.useCamera(camera);
+            const double startMs = context.onCore([camera](ScopeOneCore* core)
+            {
+                double value = 0.0;
+                return core->readExposure(camera, value) ? value : 0.0;
+            });
+            if (startMs <= 0.0)
+            {
+                throw SkillStop{false, QStringLiteral("Failed to read the exposure")};
+            }
+            context.onAbort([camera, startMs](ScopeOneCore* core) { core->setExposure(camera, startMs); });
+            double exposureMs = startMs;
+            std::optional<std::pair<double, double>> previous;
+            double fullScale = 0.0;
+            double value = 0.0;
+            bool saturated = false;
+            for (int step = 0; step < 12; ++step)
+            {
+                const ImageFrame frame = context.frameAfterSettle(camera, 0);
+                fullScale = std::ldexp(1.0, frame.bitsPerSample) - 1.0;
+                value = quantile(frame, 0.999);
+                const double goal = target * fullScale;
+                saturated = value >= fullScale;
+                // Within 5 % of the goal, the spread of the percentile between two frames of a bright sample
+                if (!saturated && std::abs(value - goal) <= 0.05 * goal)
+                {
+                    break;
+                }
+                double nextMs = exposureMs / 4.0;
+                if (!saturated)
+                {
+                    const bool secant = previous && previous->first != exposureMs && value > previous->second;
+                    nextMs = secant
+                        ? exposureMs + (goal - value) * (exposureMs - previous->first) / (value - previous->second)
+                        : exposureMs * goal / std::max(value, 1.0);
+                    previous = std::pair{exposureMs, value};
+                }
+                nextMs = std::clamp(nextMs, 0.01, maxExposureMs);
+                if (nextMs == exposureMs)
+                {
+                    break;
+                }
+                exposureMs = nextMs;
+                context.setExposure(camera, exposureMs);
+            }
+            return {{QStringLiteral("exposureMs"), exposureMs},
+                    {QStringLiteral("percentile999"), value},
+                    {QStringLiteral("fractionOfFullScale"), value / fullScale},
+                    {QStringLiteral("saturated"), saturated},
+                    {QStringLiteral("atMaxExposure"), exposureMs == maxExposureMs}};
+        }
+
+        // Measures how far the image moved from the reference frame of the camera by phase
+        // correlation and moves the stage back with the transform of calibrate_stage. The first run
+        // on a camera, or one asked for a new reference, keeps the frame as the reference.
+        QJsonObject correctDrift(Context& context, const QJsonObject& parameters)
+        {
+            const QString camera = parameters.value(QStringLiteral("cameraId")).toString();
+            const QString stage = parameters.value(QStringLiteral("xyStageId")).toString();
+            const int settleMs = parameters.value(QStringLiteral("settleMs")).toInt(150);
+            const std::optional<std::array<double, 4>> affine = context.onCore([camera](ScopeOneCore* core)
+            {
+                return core->cameraStageAffine(camera);
+            });
+            if (!affine)
+            {
+                throw SkillStop{false, QStringLiteral("Calibrate the stage first")};
+            }
+            context.useCamera(camera);
+            const auto frame = [&]()
+            {
+                cv::Mat f;
+                pixels(context.frameAfterSettle(camera, settleMs)).convertTo(f, CV_32F);
+                return f;
+            };
+            const auto shared = context.shared();
+            const cv::Mat current = frame();
+            cv::Mat reference;
+            {
+                const std::lock_guard lock(shared->mutex);
+                reference = shared->driftReferences.value(camera);
+                if (reference.empty() || parameters.value(QStringLiteral("newReference")).toBool()
+                    || reference.size() != current.size())
+                {
+                    shared->driftReferences.insert(camera, current);
+                    reference = cv::Mat();
+                }
+            }
+            if (reference.empty())
+            {
+                return {{QStringLiteral("reference"), true}};
+            }
+            cv::Mat window;
+            cv::createHanningWindow(window, current.size(), CV_32F);
+            double response = 0.0;
+            const cv::Point2d shift = cv::phaseCorrelate(reference, current, window, &response);
+            const double dxUm = (*affine)[0] * shift.x + (*affine)[1] * shift.y;
+            const double dyUm = (*affine)[2] * shift.x + (*affine)[3] * shift.y;
+            const QPointF start = context.readXY(stage);
+            context.onAbort([stage, start](ScopeOneCore* core) { core->moveXYTo(stage, start.x(), start.y()); });
+            context.moveXYRelative(stage, dxUm, dyUm);
+            const cv::Point2d residual = cv::phaseCorrelate(reference, frame(), window);
+            return {{QStringLiteral("reference"), false},
+                    {QStringLiteral("shiftPx"), QJsonArray{shift.x, shift.y}},
+                    {QStringLiteral("response"), response},
+                    {QStringLiteral("dxUm"), dxUm},
+                    {QStringLiteral("dyUm"), dyUm},
+                    {QStringLiteral("residualPx"), QJsonArray{residual.x, residual.y}}};
+        }
+
+        // Averages frames of the camera into a 32 bit float TIFF, a dark frame with every light
+        // source off, which are switched back on after, or a flat field with the light as it is
+        QJsonObject acquireBackground(Context& context, const QJsonObject& parameters)
+        {
+            const QString camera = parameters.value(QStringLiteral("cameraId")).toString();
+            const QString file = parameters.value(QStringLiteral("file")).toString();
+            const int frames = parameters.value(QStringLiteral("frames")).toInt(20);
+            const bool dark = parameters.value(QStringLiteral("dark")).toBool();
+            context.useCamera(camera);
+            if (dark)
+            {
+                // The hardware thread answers the light sources, so the skill thread waits for it,
+                // not Core's thread
+                const QList<ScopeOneCore::LightSource> sources = context.onCore([](ScopeOneCore* core)
+                {
+                    return core->lightSources();
+                });
+                const QList<ScopeOneCore::LightSourceState> states = context.onCore([sources](ScopeOneCore* core)
+                {
+                    return core->readLightSources(sources, true);
+                }).result();
+                // Filled as the lights go off, so a failure halfway switches back the ones already off
+                const auto switchedOff = std::make_shared<QStringList>();
+                const auto restore = [switchedOff](ScopeOneCore* core)
+                {
+                    for (const QString& name : *switchedOff)
+                    {
+                        core->setLightSourceEnabled(name, true);
+                    }
+                };
+                context.onAbort(restore);
+                context.onFinish(restore);
+                for (qsizetype i = 0; i < sources.size() && i < states.size(); ++i)
+                {
+                    if (sources[i].enableProperty.isEmpty() || states[i].enable == sources[i].offValue)
+                    {
+                        continue;
+                    }
+                    const QString name = sources[i].name;
+                    const QString error = context.onCore([name](ScopeOneCore* core)
+                    {
+                        const ScopeOneCore::ActionScope scope;
+                        return core->setLightSourceEnabled(name, false);
+                    }).result();
+                    if (!error.isNull())
+                    {
+                        throw SkillStop{false, error};
+                    }
+                    switchedOff->append(name);
+                }
+            }
+            cv::Mat sum;
+            context.frameAfterSettle(camera, 0);
+            for (int i = 0; i < frames; ++i)
+            {
+                cv::Mat f;
+                pixels(context.nextFrame(camera)).convertTo(f, CV_64F);
+                if (sum.empty())
+                {
+                    sum = f;
+                }
+                else if (f.size() != sum.size())
+                {
+                    throw SkillStop{false, QStringLiteral("The frame size changed")};
+                }
+                else
+                {
+                    sum += f;
+                }
+            }
+            cv::Mat mean;
+            sum.convertTo(mean, CV_32F, 1.0 / frames);
+            QDir().mkpath(QFileInfo(file).absolutePath());
+            if (!cv::imwrite(file.toStdString(), mean, {cv::IMWRITE_TIFF_COMPRESSION, 1}))
+            {
+                throw SkillStop{false, QStringLiteral("Failed to write %1").arg(file)};
+            }
+            cv::Scalar average;
+            cv::Scalar spread;
+            cv::meanStdDev(mean, average, spread);
+            return {{QStringLiteral("file"), QFileInfo(file).absoluteFilePath()},
+                    {QStringLiteral("frames"), frames},
+                    {QStringLiteral("dark"), dark},
+                    {QStringLiteral("mean"), average[0]},
+                    {QStringLiteral("std"), spread[0]}};
         }
 
         struct SkillParameter
@@ -543,14 +815,21 @@ namespace scopeone::core::internal
                  autofocus},
                 {QStringLiteral("calibrate_stage"),
                  QStringLiteral("Moves the XY stage in x and in y, from 1 um up to a step that shifts the image "
-                                "a quarter of the frame, measures the image shift and stores the camera to stage "
-                                "transform and the pixel size of the camera"),
+                                "a quarter of the frame, measures the image shift and writes the pixel size and "
+                                "the camera to stage transform into the pixel size preset of the cfg that holds "
+                                "for the camera"),
                  {{QStringLiteral("cameraId"), QStringLiteral("string"), false, false,
                    QStringLiteral("Camera to calibrate, the first camera by default")},
                   {QStringLiteral("xyStageId"), QStringLiteral("string"), false, false,
                    QStringLiteral("XY stage, the device of the XYStage role by default")},
                   {QStringLiteral("settleMs"), QStringLiteral("integer"), false, false,
-                   QStringLiteral("Wait after each move before a frame is taken, 150 by default")}},
+                   QStringLiteral("Wait after each move before a frame is taken, 150 by default")},
+                  {QStringLiteral("group"), QStringLiteral("string"), false, false,
+                   QStringLiteral("Config group, such as the objective, whose current preset a new pixel size "
+                                  "preset holds for. Without one it holds for the camera alone")},
+                  {QStringLiteral("preset"), QStringLiteral("string"), false, false,
+                   QStringLiteral("Name of the pixel size preset, such as Res20x. It renames the preset that "
+                                  "holds, and names a new one after the group preset or the camera by default")}},
                  calibrateStage},
                 {QStringLiteral("center"),
                  QStringLiteral("Moves the XY stage so that a pixel of the camera frame comes to the centre. "
@@ -562,6 +841,42 @@ namespace scopeone::core::internal
                   {QStringLiteral("x"), QStringLiteral("number"), true, false, QStringLiteral("Pixel column")},
                   {QStringLiteral("y"), QStringLiteral("number"), true, false, QStringLiteral("Pixel row")}},
                  center},
+                {QStringLiteral("auto_exposure"),
+                 QStringLiteral("Sets the exposure so that the 99.9th percentile of the frame comes to a fraction "
+                                "of the full scale of the camera, without saturation. Returns to the start "
+                                "exposure on failure."),
+                 {{QStringLiteral("cameraId"), QStringLiteral("string"), false, false,
+                   QStringLiteral("Camera to expose, the first camera by default")},
+                  {QStringLiteral("target"), QStringLiteral("number"), false, true,
+                   QStringLiteral("Fraction of the full scale for the 99.9th percentile, 0.7 by default")},
+                  {QStringLiteral("maxExposureMs"), QStringLiteral("number"), false, true,
+                   QStringLiteral("Longest exposure to use, 1000 ms by default")}},
+                 autoExposure},
+                {QStringLiteral("correct_drift"),
+                 QStringLiteral("Measures the shift of the image from the reference frame of the camera and moves "
+                                "the XY stage back. The first run on a camera keeps its frame as the reference. "
+                                "Needs calibrate_stage first."),
+                 {{QStringLiteral("cameraId"), QStringLiteral("string"), false, false,
+                   QStringLiteral("Camera, the first camera by default")},
+                  {QStringLiteral("xyStageId"), QStringLiteral("string"), false, false,
+                   QStringLiteral("XY stage, the device of the XYStage role by default")},
+                  {QStringLiteral("newReference"), QStringLiteral("boolean"), false, false,
+                   QStringLiteral("Keep the current frame as the new reference and do not move")},
+                  {QStringLiteral("settleMs"), QStringLiteral("integer"), false, false,
+                   QStringLiteral("Wait before each frame, 150 by default")}},
+                 correctDrift},
+                {QStringLiteral("acquire_background"),
+                 QStringLiteral("Averages frames of the camera into a 32 bit float TIFF: a dark frame with the "
+                                "light sources off, or a flat field with the light as it is"),
+                 {{QStringLiteral("cameraId"), QStringLiteral("string"), false, false,
+                   QStringLiteral("Camera, the first camera by default")},
+                  {QStringLiteral("file"), QStringLiteral("string"), true, false,
+                   QStringLiteral("TIFF file to write")},
+                  {QStringLiteral("frames"), QStringLiteral("integer"), false, true,
+                   QStringLiteral("Frames to average, 20 by default")},
+                  {QStringLiteral("dark"), QStringLiteral("boolean"), false, false,
+                   QStringLiteral("Switch the light sources off for the frames and back on after")}},
+                 acquireBackground},
             };
             return list;
         }
@@ -580,7 +895,8 @@ namespace scopeone::core::internal
                     continue;
                 }
                 const double number = value.toDouble();
-                const bool valid = parameter.type == QStringLiteral("string")
+                const bool valid = parameter.type == QStringLiteral("boolean") ? value.isBool()
+                    : parameter.type == QStringLiteral("string")
                     ? !value.toString().trimmed().isEmpty()
                     : value.isDouble() && std::isfinite(number)
                         // The integers are waits, and a negative wait would never end
@@ -608,7 +924,7 @@ namespace scopeone::core::internal
             {
                 return;
             }
-            if (++shared->framesSeen >= 2)
+            if (++shared->framesSeen >= shared->framesWanted)
             {
                 shared->frame = frame;
                 shared->frameCameraId.clear();
@@ -727,7 +1043,7 @@ namespace scopeone::core::internal
         m_thread = std::thread([this, shared = m_shared, run = skill->run, name, parameters, episode]()
         {
             const quint64 startNs = timestampNs();
-            Context context(m_core, shared, episode.get());
+            Context context(m_core, shared, episode.get(), name);
             ScopeOneCore::SkillStatus status;
             status.skill = name;
             status.episode = episode ? episode->folder() : QString();
@@ -766,17 +1082,18 @@ namespace scopeone::core::internal
                                  {QStringLiteral("endNs"), QString::number(timestampNs())},
                                  {QStringLiteral("clock"), QStringLiteral("nanoseconds since the Unix epoch, system clock")}});
             }
-            QMetaObject::invokeMethod(this, [this, status, abortActions = context.abortActions()]()
+            QMetaObject::invokeMethod(this, [this, status, abortActions = context.abortActions(),
+                                             finishActions = context.finishActions(), name]()
             {
                 m_thread.join();
                 {
+                    // What a skill puts back is logged under its run, as its own moves are
+                    const HardwareRuntime::RunContext runContext(QStringLiteral("skill %1").arg(name));
                     const ScopeOneCore::ActionScope scope;
-                    if (status.state != ScopeOneCore::SkillState::Completed)
+                    for (const auto& action : status.state == ScopeOneCore::SkillState::Completed
+                                                  ? finishActions : abortActions)
                     {
-                        for (const auto& action : abortActions)
-                        {
-                            action(m_core);
-                        }
+                        action(m_core);
                     }
                     if (m_startedPreview)
                     {

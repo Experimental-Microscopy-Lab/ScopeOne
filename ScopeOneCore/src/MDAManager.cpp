@@ -4,19 +4,28 @@
 #include "internal/HardwareRuntime.h"
 #include "scopeone/ConfigSetting.h"
 
-#include <QDateTime>
 #include <QDebug>
-#include <QElapsedTimer>
 #include <QThread>
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <future>
-#include <limits>
 #include <utility>
 #include <vector>
 
 namespace scopeone::core::internal
 {
+    namespace
+    {
+        // Tries of the autofocus before an event goes on without it, as max_retries of useq-schema
+        constexpr int kAutofocusTries = 3;
+
+        // The wait for each image of a camera sequence, as pymmcore-plus bounds it
+        int frameTimeoutMs(double exposureMs)
+        {
+            return static_cast<int>((std::max)(5000.0, exposureMs * 5.0));
+        }
+    }
 
     // Creates the MDA manager and registers queued signal types
     MDAManager::MDAManager(QObject* parent)
@@ -39,7 +48,8 @@ namespace scopeone::core::internal
     }
 
     // Starts one immutable acquisition event sequence
-    bool MDAManager::start(const QList<AcquisitionEvent>& events, MDAHook hook)
+    bool MDAManager::start(const QList<AcquisitionEvent>& events, MDAHook hook, const QString& run,
+                           Clock::time_point origin, bool moreBursts)
     {
         if (m_running.exchange(true))
         {
@@ -49,8 +59,11 @@ namespace scopeone::core::internal
 
         m_cancelRequested.store(false);
         m_halted.store(false);
-        m_threadPool.start([this, events, hook = std::move(hook)]()
+        m_origin = origin;
+        m_moreBursts = moreBursts;
+        m_threadPool.start([this, events, hook = std::move(hook), run]()
         {
+            const HardwareRuntime::RunContext runContext(run);
             // Given back in restoreInitialState, before the sequence reports its end. The preview
             // that ran before may have left the shutter open, and its stop no longer closes it
             // once the sequence holds the shutter, so the sequence starts with it closed.
@@ -83,41 +96,98 @@ namespace scopeone::core::internal
         m_threadPool.waitForDone();
     }
 
+    void MDAManager::setPaused(bool paused)
+    {
+        m_paused.store(paused);
+    }
+
+    void MDAManager::restoreKeptState()
+    {
+        if (m_stateKept && !m_running.load())
+        {
+            restoreInitialState(m_state);
+            m_stateKept = false;
+        }
+    }
+
+    MDAManager::Clock::duration MDAManager::takePausedTime()
+    {
+        return std::exchange(m_pausedTime, Clock::duration{});
+    }
+
+    bool MDAManager::waitForEvent(const AcquisitionEvent& event)
+    {
+        // The time series of each position starts its clock at its first event
+        if (event.resetClock)
+        {
+            m_origin = Clock::now() - std::chrono::milliseconds(event.minimumStartTimeMs);
+        }
+        for (;;)
+        {
+            if (m_cancelRequested.load())
+            {
+                return false;
+            }
+            if (m_paused.load())
+            {
+                const Clock::time_point pausedAt = Clock::now();
+                QThread::msleep(10);
+                m_origin += Clock::now() - pausedAt;
+                m_pausedTime += Clock::now() - pausedAt;
+                continue;
+            }
+            const auto remaining = m_origin + std::chrono::milliseconds(event.minimumStartTimeMs) - Clock::now();
+            if (remaining <= Clock::duration::zero())
+            {
+                return true;
+            }
+            QThread::msleep(static_cast<unsigned long>(std::clamp<long long>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(remaining).count(), 1, 5)));
+        }
+    }
+
     // Executes a precomputed event sequence in order
     void MDAManager::runSequence(QList<AcquisitionEvent> events, const MDAHook& hook)
     {
-        QElapsedTimer timer;
-        timer.start();
-        const qint64 sequenceOriginMs = events.first().minimumStartTimeMs;
-        // With hooks every event is taken on its own, without hardware Z or channel sequences,
-        // so that each one passes both hook points
+        // With hooks every event is taken on its own, without hardware sequences, so that each one
+        // passes both hook points
         const bool hooked = static_cast<bool>(hook);
         const std::function<bool()> canceled = [this]() { return m_cancelRequested.load(); };
-        SequenceState state;
-        captureInitialState(events, hooked, state);
+        SequenceState& state = m_state;
         const auto end = [this, &state](void (MDAManager::*signal)())
         {
-            restoreInitialState(state);
+            m_stateKept = signal == &MDAManager::sequenceFinished && m_moreBursts;
+            if (!m_stateKept)
+            {
+                restoreInitialState(state);
+            }
             m_running.store(false);
             emit (this->*signal)();
         };
-        // The channel offsets move from the focus at the start, which is read here, so they are
-        // checked against the limits here, before any event moves
-        if (state.hasInitialZ)
+        const auto fail = [this, &state](const QString& message)
         {
-            const QString focus = m_hardwareRuntime->defaultZStage();
-            for (const AcquisitionEvent& event : events)
+            restoreInitialState(state);
+            m_stateKept = false;
+            m_running.store(false);
+            emit sequenceError(message);
+        };
+        if (m_stateKept)
+        {
+            // The stages, channel and exposure may have been changed between the bursts
+            state.channelGroup.clear();
+            state.channelPreset.clear();
+            state.exposureKnown = false;
+            state.xyKnown = false;
+            state.zKnown = false;
+        }
+        else
+        {
+            state = SequenceState{};
+            QString startError;
+            if (!captureInitialState(events, hooked, state, &startError))
             {
-                QString error;
-                if (!event.hasZ && event.zOffsetUm != 0.0
-                    && !m_hardwareRuntime->checkLimit(focus, QStringLiteral("Z"),
-                                                      state.zReference + event.zOffsetUm, &error))
-                {
-                    restoreInitialState(state);
-                    m_running.store(false);
-                    emit sequenceError(error);
-                    return;
-                }
+                fail(startError);
+                return;
             }
         }
         // With hooks the shutter closes after every event, so it is closed while a client answers,
@@ -131,19 +201,7 @@ namespace scopeone::core::internal
         for (int index = 0; index < events.size();)
         {
             AcquisitionEvent event = events.at(index);
-            const qint64 targetMs = event.minimumStartTimeMs - sequenceOriginMs;
-            while (timer.elapsed() < targetMs)
-            {
-                if (m_cancelRequested.load())
-                {
-                    end(&MDAManager::sequenceCanceled);
-                    return;
-                }
-                const qint64 remaining = targetMs - timer.elapsed();
-                QThread::msleep(static_cast<unsigned long>((std::min<qint64>)(5, remaining)));
-            }
-
-            if (m_cancelRequested.load())
+            if (!waitForEvent(event))
             {
                 end(&MDAManager::sequenceCanceled);
                 return;
@@ -172,9 +230,10 @@ namespace scopeone::core::internal
                 if (reply.action == HookReply::Action::Skip)
                 {
                     // A skipped event takes no frames and leaves no record, as the events a
-                    // canceled run did not reach
+                    // canceled run did not reach, but it counts as reached
                     carryAutofocus = event.autofocusBefore;
                     carryPosition = event.positionIndex;
+                    emit eventSkipped(request);
                     ++index;
                     continue;
                 }
@@ -182,32 +241,36 @@ namespace scopeone::core::internal
                 QString hookError;
                 if (!applyHookChanges(event, reply, state, &hookError))
                 {
-                    restoreInitialState(state);
-                    m_running.store(false);
-                    emit sequenceError(hookError);
+                    fail(hookError);
                     return;
                 }
             }
 
-            // Z slices that the hardware can time are taken in one sequence
             QList<MDAOutput> outputs;
             QString errorMessage;
             int consumed = 1;
-            const int sequenceLength = hooked ? 1 : hardwareSequenceLength(events, index);
-            std::vector<PropertySequence> channelSequences;
-            const int channelLength = hooked || sequenceLength > 1
-                ? 1
-                : channelSequenceLength(events, index, channelSequences);
+            std::vector<double> focusPositions;
+            std::vector<PropertySequence> properties;
+            const int length = hooked ? 1 : sequenceLength(events, index, state, focusPositions, properties);
             bool handled = false;
-            if (sequenceLength > 1 || channelLength > 1)
+            if (length > 1)
             {
-                const int length = sequenceLength > 1 ? sequenceLength : channelLength;
-                handled = sequenceLength > 1
-                    ? execHardwareSequence(events, index, length, state, outputs, &errorMessage)
-                    : execChannelSequence(events, index, length, channelSequences, state, outputs, &errorMessage);
+                handled = execSequence(events, index, length, focusPositions, properties, state, outputs,
+                                       &errorMessage);
                 if (handled)
                 {
                     consumed = length;
+                }
+                else if (!outputs.isEmpty())
+                {
+                    // The camera had started, so the sample was lit for the images of the block. Taking
+                    // them again one by one exposed it twice, so the run ends with what was taken.
+                    for (const MDAOutput& output : outputs)
+                    {
+                        emit eventFinished(output);
+                    }
+                    fail(errorMessage);
+                    return;
                 }
                 else if (m_cancelRequested.load())
                 {
@@ -216,11 +279,9 @@ namespace scopeone::core::internal
                 }
                 else
                 {
-                    // Fall back to taking the images one by one
-                    qWarning().noquote()
-                        << "Hardware sequence not used:" << errorMessage;
+                    // Nothing was exposed yet, so the events are taken one by one
+                    qWarning().noquote() << "Hardware sequence not used:" << errorMessage;
                     errorMessage.clear();
-                    outputs.clear();
                 }
             }
             if (!handled)
@@ -229,6 +290,10 @@ namespace scopeone::core::internal
                 output.event = event;
                 output.startedTimestampNs = timestampNs();
                 const bool ready = setupEvent(event, state, &errorMessage);
+                if (needsFocus(event, state))
+                {
+                    output.event.focusZUm = focusTarget(event, state);
+                }
                 // A cancel during the stage move of the event still opened the shutter and exposed
                 if (m_cancelRequested.load())
                 {
@@ -238,7 +303,8 @@ namespace scopeone::core::internal
                 output.succeeded = ready
                     && openShutter(event, state, &errorMessage)
                     && captureCameras(event, output, &errorMessage);
-                closeShutter(event, state);
+                output.succeeded = closeShutter(event, state, output.succeeded ? &errorMessage : nullptr)
+                    && output.succeeded;
                 output.completedTimestampNs = timestampNs();
                 output.errorMessage = output.succeeded
                                           ? QString()
@@ -253,9 +319,7 @@ namespace scopeone::core::internal
                 emit eventFinished(output);
                 if (!output.succeeded)
                 {
-                    restoreInitialState(state);
-                    m_running.store(false);
-                    emit sequenceError(output.errorMessage);
+                    fail(output.errorMessage);
                     return;
                 }
             }
@@ -281,7 +345,7 @@ namespace scopeone::core::internal
 
     // Takes the changes of a hook reply into the event. A position the event did not have starts
     // from where the stage is. The z of a reply is where the focus goes, so the autofocus shift of
-    // the position, which setupEvent adds to the Z of an event, is taken off it here.
+    // the position, which the focus of an event adds to its Z, is taken off it here.
     bool MDAManager::applyHookChanges(AcquisitionEvent& event,
                                       const HookReply& reply,
                                       const SequenceState& state,
@@ -311,21 +375,41 @@ namespace scopeone::core::internal
         return true;
     }
 
-    // Remembers what the hardware is set to before the sequence, so it can be put back
-    void MDAManager::captureInitialState(const QList<AcquisitionEvent>& events, bool hooked, SequenceState& state)
+    // Remembers what the hardware is set to before the sequence, so it can be put back, and
+    // checks what the events need before anything moves
+    bool MDAManager::captureInitialState(const QList<AcquisitionEvent>& events, bool hooked,
+                                         SequenceState& state, QString* errorMessage)
     {
         // A hook reply can move the stages of any event
         bool usesXY = hooked;
         bool usesZ = hooked;
-        QString channelGroup;
+        bool autofocus = false;
+        QStringList cameras;
+        QHash<QString, QStringList> presets;
+        // An event without Z among events with Z is taken at the focus at the start also with no
+        // offset. Testing only for an offset left it at the Z of the position before.
+        const bool anyZ = std::any_of(events.begin(), events.end(),
+                                      [](const AcquisitionEvent& event) { return event.hasZ; });
         for (const AcquisitionEvent& event : events)
         {
             usesXY = usesXY || event.hasXY;
             usesZ = usesZ || event.hasZ || event.zOffsetUm != 0.0 || event.autofocusBefore;
-            if (channelGroup.isEmpty() && !event.channelPreset.isEmpty())
+            state.usesOffsets = state.usesOffsets
+                || (!event.hasZ && (anyZ || event.zOffsetUm != 0.0 || event.autofocusBefore));
+            autofocus = autofocus || event.autofocusBefore;
+            for (const QString& camera : event.cameraIds)
             {
-                channelGroup = event.channelGroup;
+                if (!cameras.contains(camera)) cameras.append(camera);
             }
+            if (!event.channelPreset.isEmpty() && !presets[event.channelGroup].contains(event.channelPreset))
+            {
+                presets[event.channelGroup].append(event.channelPreset);
+            }
+        }
+        if (autofocus && !m_hardwareRuntime->hasAutofocus())
+        {
+            if (errorMessage) *errorMessage = QStringLiteral("No autofocus device is available");
+            return false;
         }
         if (usesXY)
         {
@@ -333,26 +417,109 @@ namespace scopeone::core::internal
             state.hasInitialXY = !stage.isEmpty()
                 && m_hardwareRuntime->getXYPosition(stage, state.initialX, state.initialY);
         }
+        const QString focus = m_hardwareRuntime->defaultZStage();
         if (usesZ)
         {
-            const QString focus = m_hardwareRuntime->defaultZStage();
-            state.hasInitialZ = !focus.isEmpty()
-                && m_hardwareRuntime->getZPosition(focus, state.initialZ);
-            state.zReference = state.initialZ;
+            state.hasInitialZ = !focus.isEmpty() && m_hardwareRuntime->getZPosition(focus, state.initialZ);
+            state.zKnown = state.hasInitialZ;
+            state.z = state.initialZ;
         }
-        if (!channelGroup.isEmpty())
+        if (state.usesOffsets && !state.hasInitialZ)
         {
-            state.initialChannelGroup = channelGroup;
-            state.initialChannelPreset = m_hardwareRuntime->currentConfig(channelGroup);
+            if (errorMessage) *errorMessage = QStringLiteral("Focus position is not available");
+            return false;
         }
-        // Like Micro-Manager, only take over the shutter when the core controls it
-        const bool wantsShutter = std::any_of(events.begin(), events.end(),
-                                              [](const AcquisitionEvent& event)
-                                              {
-                                                  return event.openShutterBefore;
-                                              });
-        state.holdShutter = wantsShutter && m_hardwareRuntime->autoShutter()
-            && !m_hardwareRuntime->defaultShutter().isEmpty();
+        // The offsets move from the focus at the start, which is read here, so they are checked
+        // against the limits here, before any event moves
+        if (state.usesOffsets)
+        {
+            for (const AcquisitionEvent& event : events)
+            {
+                if (!event.hasZ
+                    && !m_hardwareRuntime->checkLimit(focus, QStringLiteral("Z"), state.initialZ + event.zOffsetUm,
+                                                      errorMessage))
+                {
+                    return false;
+                }
+            }
+        }
+        for (const QString& camera : cameras)
+        {
+            double exposureMs = 0.0;
+            if (m_hardwareRuntime->getExposure(camera, exposureMs))
+            {
+                state.initialExposures.insert(camera, exposureMs);
+            }
+        }
+        // The properties of the presets are read before any is applied. Core settings are roles,
+        // which the preset of the group puts back.
+        for (auto it = presets.cbegin(); it != presets.cend(); ++it)
+        {
+            state.initialPresets.insert(it.key(), m_hardwareRuntime->currentConfig(it.key()));
+            for (const QString& preset : it.value())
+            {
+                for (const ConfigSetting& setting : presetSettings(state, it.key(), preset))
+                {
+                    const bool known = std::any_of(state.initialProperties.begin(), state.initialProperties.end(),
+                        [&setting](const ConfigSetting& entry)
+                        {
+                            return entry.device == setting.device && entry.property == setting.property;
+                        });
+                    if (!known && setting.device != QStringLiteral("Core"))
+                    {
+                        state.initialProperties.push_back(
+                            {setting.device, setting.property,
+                             m_hardwareRuntime->getProperty(setting.device, setting.property, true)});
+                    }
+                }
+            }
+        }
+        if (autofocus)
+        {
+            state.continuousFocusEnabled = m_hardwareRuntime->isContinuousFocusEnabled();
+            state.continuousFocusLocked = m_hardwareRuntime->isContinuousFocusLocked();
+        }
+        // As Micro-Manager, the sequence opens and closes the shutter itself around the images
+        // when the core did, with the automatic shutter off, so that one exposure of several
+        // cameras opens it once and a block of events keeps it open
+        state.initialAutoShutter = m_hardwareRuntime->autoShutter();
+        state.holdShutter = state.initialAutoShutter && !m_hardwareRuntime->defaultShutter().isEmpty();
+        if (state.holdShutter)
+        {
+            m_hardwareRuntime->setAutoShutter(false);
+        }
+        return true;
+    }
+
+    const std::vector<ConfigSetting>& MDAManager::presetSettings(SequenceState& state,
+                                                                 const QString& group,
+                                                                 const QString& preset) const
+    {
+        const QString key = group + QLatin1Char('\n') + preset;
+        auto it = state.presetSettings.find(key);
+        if (it == state.presetSettings.end())
+        {
+            it = state.presetSettings.insert(key, m_hardwareRuntime->configSettings(group, preset));
+        }
+        return it.value();
+    }
+
+    bool MDAManager::needsFocus(const AcquisitionEvent& event, const SequenceState& state) const
+    {
+        return event.hasZ || state.usesOffsets;
+    }
+
+    // The Z of an event, or the focus at the start with the offset of an event without Z, both
+    // shifted by what the autofocus found at the position
+    double MDAManager::focusTarget(const AcquisitionEvent& event, const SequenceState& state) const
+    {
+        const double shift = state.focusShift.value(event.positionIndex, 0.0);
+        return event.hasZ ? event.z + shift : state.initialZ + shift + event.zOffsetUm;
+    }
+
+    double MDAManager::focusReference(const AcquisitionEvent& event, const SequenceState& state) const
+    {
+        return event.hasZ ? focusTarget(event, state) - event.zSliceUm : focusTarget(event, state) - event.zOffsetUm;
     }
 
     // Opens the shutter at the start of a block of events and keeps it open until the block ends
@@ -360,49 +527,55 @@ namespace scopeone::core::internal
                                  SequenceState& state,
                                  QString* errorMessage)
     {
-        if (!state.holdShutter || !event.openShutterBefore || state.shutterOpen)
+        // Opened whenever it is closed, not only at the start of a block: a hardware sequence that
+        // was split closes it at its end, and the rest of the block was taken dark
+        if (!state.holdShutter || state.shutterOpen)
         {
             return true;
         }
         QString error;
-        m_hardwareRuntime->setAutoShutter(false);
         if (!m_hardwareRuntime->setDefaultShutterOpen(true, &error))
         {
             if (errorMessage)
             {
                 *errorMessage = QStringLiteral("Failed to open the shutter: %1").arg(error);
             }
-            m_hardwareRuntime->setAutoShutter(true);
             return false;
         }
         state.shutterOpen = true;
         return true;
     }
 
-    // Closes the shutter after the last event of a block and gives it back to the core
-    void MDAManager::closeShutter(const AcquisitionEvent& event, SequenceState& state)
+    // Closes the shutter after the last event of a block. A shutter that does not close leaves the
+    // sample lit, so the sequence ends.
+    bool MDAManager::closeShutter(const AcquisitionEvent& event, SequenceState& state, QString* errorMessage)
     {
         if (!state.holdShutter || !state.shutterOpen || !event.closeShutterAfter)
         {
-            return;
+            return true;
         }
         QString error;
         if (!m_hardwareRuntime->setDefaultShutterOpen(false, &error))
         {
-            qWarning().noquote() << "Failed to close the shutter:" << error;
+            if (errorMessage) *errorMessage = QStringLiteral("Failed to close the shutter: %1").arg(error);
+            return false;
         }
-        m_hardwareRuntime->setAutoShutter(true);
         state.shutterOpen = false;
+        return true;
     }
 
-    // Puts the stages and the channel back where they were before the sequence
-    void MDAManager::restoreInitialState(const SequenceState& state)
+    // Puts the hardware back as it was before the sequence: the shutter, the channel properties,
+    // the exposures, the stages and the continuous focus
+    void MDAManager::restoreInitialState(SequenceState& state)
     {
         QString error;
-        if (state.holdShutter && state.shutterOpen)
+        if (state.holdShutter)
         {
-            m_hardwareRuntime->setDefaultShutterOpen(false);
-            m_hardwareRuntime->setAutoShutter(true);
+            if (state.shutterOpen && !m_hardwareRuntime->setDefaultShutterOpen(false, &error))
+            {
+                qWarning().noquote() << "Failed to close the shutter:" << error;
+            }
+            m_hardwareRuntime->setAutoShutter(state.initialAutoShutter);
         }
         // A halted sequence moved the stages back and applied the first channel preset again after the
         // halt, which could switch a laser on that the halt had switched off
@@ -411,33 +584,87 @@ namespace scopeone::core::internal
             m_hardwareRuntime->setShutterHeldByAcquisition(false);
             return;
         }
-        if (state.hasInitialXY)
+        for (auto it = state.initialPresets.cbegin(); it != state.initialPresets.cend(); ++it)
         {
-            const QString stage = m_hardwareRuntime->defaultXYStage();
-            if (!stage.isEmpty()
-                && !m_hardwareRuntime->setXYPosition(stage, state.initialX, state.initialY, &error))
+            if (!it.value().isEmpty() && m_hardwareRuntime->currentConfig(it.key()) != it.value()
+                && !m_hardwareRuntime->setConfig(it.key(), it.value(), &error))
             {
-                qWarning().noquote() << "Failed to restore the XY position:" << error;
+                qWarning().noquote() << "Failed to restore the channel:" << error;
             }
         }
-        if (state.hasInitialZ)
+        // A channel group that was in no preset at the start had no preset to go back to, and
+        // the properties a preset left half set stayed as they were
+        for (const ConfigSetting& setting : state.initialProperties)
         {
-            const QString focus = m_hardwareRuntime->defaultZStage();
-            if (!focus.isEmpty()
-                && !m_hardwareRuntime->setZPosition(focus, state.initialZ, &error))
+            if (m_hardwareRuntime->getProperty(setting.device, setting.property, true) != setting.value
+                && !m_hardwareRuntime->setProperty(setting.device, setting.property, setting.value, &error))
+            {
+                qWarning().noquote() << "Failed to restore" << setting.device << setting.property << ":" << error;
+            }
+        }
+        // The exposure was left at that of the last channel
+        for (auto it = state.initialExposures.cbegin(); it != state.initialExposures.cend(); ++it)
+        {
+            double exposureMs = 0.0;
+            if (m_hardwareRuntime->getExposure(it.key(), exposureMs) && exposureMs != it.value()
+                && !m_hardwareRuntime->setExposure(it.key(), it.value(), &error))
+            {
+                qWarning().noquote() << "Failed to restore the exposure:" << error;
+            }
+        }
+        restoreStages(state);
+        if (state.continuousFocusEnabled && !m_hardwareRuntime->isContinuousFocusEnabled()
+            && !m_hardwareRuntime->enableContinuousFocus(true, &error))
+        {
+            qWarning().noquote() << "Failed to enable the continuous focus again:" << error;
+        }
+        m_hardwareRuntime->setShutterHeldByAcquisition(false);
+    }
+
+    // As pymmcore-plus, the stages go back in the order that keeps the objective off the sample:
+    // the focus first when it moves away from the sample, the XY stage first otherwise. Without
+    // the FocusDirection of the focus device in the cfg neither order is known to be safe, so the
+    // stages stay where they are. XY then Z could drag the sample along the objective.
+    void MDAManager::restoreStages(const SequenceState& state)
+    {
+        if (!state.hasInitialXY && !state.hasInitialZ)
+        {
+            return;
+        }
+        const QString focus = m_hardwareRuntime->defaultZStage();
+        const int direction = focus.isEmpty() ? 0 : m_hardwareRuntime->focusDirection(focus);
+        if (direction == 0)
+        {
+            qWarning().noquote() << QStringLiteral(
+                "The stages are left where the acquisition ended, as the cfg gives no FocusDirection for %1")
+                                        .arg(focus.isEmpty() ? QStringLiteral("the focus device") : focus);
+            return;
+        }
+        QString error;
+        double currentZ = state.initialZ;
+        const bool moveZFirst = state.hasInitialZ && m_hardwareRuntime->getZPosition(focus, currentZ)
+            && ((currentZ > state.initialZ && direction > 0) || (currentZ < state.initialZ && direction < 0));
+        const auto restoreZ = [&]()
+        {
+            if (state.hasInitialZ && !m_hardwareRuntime->setZPosition(focus, state.initialZ, &error))
             {
                 qWarning().noquote() << "Failed to restore the Z position:" << error;
             }
-        }
-        if (!state.initialChannelPreset.isEmpty()
-            && state.initialChannelPreset != state.channelPreset
-            && !m_hardwareRuntime->setConfig(state.initialChannelGroup,
-                                                   state.initialChannelPreset,
-                                                   &error))
+        };
+        if (moveZFirst)
         {
-            qWarning().noquote() << "Failed to restore the channel:" << error;
+            restoreZ();
         }
-        m_hardwareRuntime->setShutterHeldByAcquisition(false);
+        const QString stage = m_hardwareRuntime->defaultXYStage();
+        if (state.hasInitialXY && !stage.isEmpty()
+            && !m_hardwareRuntime->setXYPosition(stage, state.initialX, state.initialY, &error))
+        {
+            qWarning().noquote() << "Failed to restore the XY position:" << error;
+        }
+        if (!moveZFirst)
+        {
+            restoreZ();
+        }
     }
 
     // Moves hardware into place before capture. Settings that did not change since the
@@ -447,29 +674,24 @@ namespace scopeone::core::internal
                                 QString* errorMessage)
     {
         state.channelChanged = false;
-        // The exposure goes first because a channel preset may change it again
-        const bool exposureChanged = !state.exposureKnown
-            || state.exposureMs != event.exposureMs
-            || state.exposureCameras != event.cameraIds;
-        if (event.exposureMs > 0.0 && exposureChanged
-            && !setExposure(event.cameraIds, event.exposureMs, errorMessage))
-        {
-            return false;
-        }
-        if (event.exposureMs > 0.0)
-        {
-            state.exposureKnown = true;
-            state.exposureMs = event.exposureMs;
-            state.exposureCameras = event.cameraIds;
-        }
+        // As Micro-Manager and pymmcore-plus, the channel goes first and the exposure after it, as a
+        // preset may set the exposure too
         if (!applyChannel(event, state, errorMessage))
         {
             return false;
         }
-        if (state.channelChanged && event.exposureMs > 0.0
-            && !setExposure(event.cameraIds, event.exposureMs, errorMessage))
+        const bool exposureChanged = !state.exposureKnown || state.channelChanged
+            || state.exposureMs != event.exposureMs
+            || state.exposureCameras != event.cameraIds;
+        if (event.exposureMs > 0.0 && exposureChanged)
         {
-            return false;
+            if (!setExposure(event.cameraIds, event.exposureMs, errorMessage))
+            {
+                return false;
+            }
+            state.exposureKnown = true;
+            state.exposureMs = event.exposureMs;
+            state.exposureCameras = event.cameraIds;
         }
         if (event.hasXY && (!state.xyKnown || state.x != event.x || state.y != event.y))
         {
@@ -481,29 +703,23 @@ namespace scopeone::core::internal
             state.x = event.x;
             state.y = event.y;
         }
-        if (event.autofocusBefore && !runAutofocus(event, state, errorMessage))
+        if (event.autofocusBefore)
         {
-            return false;
+            runAutofocus(event, state);
         }
-        // Z positions follow the autofocus result of their position
-        const double targetZ = event.z + state.focusShift.value(event.positionIndex, 0.0);
-        if (event.hasZ && (!state.zKnown || state.z != targetZ))
+        if (needsFocus(event, state))
         {
-            if (!moveZ(targetZ, errorMessage))
+            const double target = focusTarget(event, state);
+            if (!state.zKnown || state.z != target)
             {
-                return false;
+                if (!moveZ(target, errorMessage))
+                {
+                    return false;
+                }
+                state.zKnown = true;
+                state.z = target;
             }
-            state.zKnown = true;
-            state.z = targetZ;
-            // The focus left the channel offset, so the next event without Z moves back to it; a
-            // Z from a hook reply in a plan without Z positions stayed for the later events
-            state.zOffset = std::numeric_limits<double>::quiet_NaN();
         }
-        if (!event.hasZ && !applyZOffset(event, state, errorMessage))
-        {
-            return false;
-        }
-
         return true;
     }
 
@@ -533,360 +749,330 @@ namespace scopeone::core::internal
         return true;
     }
 
-    // Moves focus by the channel offset from the focus position the sequence began at. This
-    // is only used without Z positions, which carry the offset in their own coordinates.
-    bool MDAManager::applyZOffset(const AcquisitionEvent& event,
-                                  SequenceState& state,
-                                  QString* errorMessage)
+    // Focuses with the autofocus device at the focus position the Z of the event is measured from,
+    // as Micro-Manager recalls its reference Z and useq-schema takes the slice off before it
+    // focuses. Focusing at the first slice of a stack moved the whole stack by that slice. The
+    // distance it moved the focus shifts every later Z of the position. The continuous focus is off
+    // while it runs and locks again afterwards, as in pymmcore-plus. When it fails the event goes on
+    // from where the focus was, as in Micro-Manager and pymmcore-plus, which only warn.
+    void MDAManager::runAutofocus(const AcquisitionEvent& event, SequenceState& state)
     {
-        if (event.zOffsetUm == state.zOffset)
-        {
-            return true;
-        }
-        if (!state.hasInitialZ)
-        {
-            if (errorMessage) *errorMessage = QStringLiteral("Focus position is not available");
-            return false;
-        }
-        if (!moveZ(state.zReference + event.zOffsetUm, errorMessage))
-        {
-            return false;
-        }
-        state.zOffset = event.zOffsetUm;
-        state.zKnown = true;
-        state.z = state.zReference + event.zOffsetUm;
-        return true;
-    }
-
-    // Focuses with the autofocus device at the position of the event. An event with Z first moves
-    // the focus to where it would image, and the distance the autofocus moved shifts the Z
-    // positions of that position. An event without Z focuses from where the focus is.
-    bool MDAManager::runAutofocus(const AcquisitionEvent& event,
-                                  SequenceState& state,
-                                  QString* errorMessage)
-    {
-        if (!m_hardwareRuntime->hasAutofocus())
-        {
-            if (errorMessage) *errorMessage = QStringLiteral("No autofocus device is available");
-            return false;
-        }
         const QString focus = m_hardwareRuntime->defaultZStage();
-        if (focus.isEmpty())
-        {
-            if (errorMessage) *errorMessage = QStringLiteral("No focus device configured");
-            return false;
-        }
-
-        double before = 0.0;
-        if (event.hasZ)
-        {
-            before = event.z + state.focusShift.value(event.positionIndex, 0.0);
-            if (!moveZ(before, errorMessage))
-            {
-                return false;
-            }
-        }
-
+        const bool tracked = needsFocus(event, state) && state.hasInitialZ;
+        const double reference = tracked ? focusReference(event, state) : 0.0;
         QString error;
-        if (!m_hardwareRuntime->runAutofocus(&error))
+        if (tracked && (!state.zKnown || state.z != reference))
         {
-            if (errorMessage) *errorMessage = QStringLiteral("Autofocus failed: %1").arg(error);
-            return false;
+            if (!moveZ(reference, &error))
+            {
+                qWarning().noquote() << "Autofocus skipped:" << error;
+                state.zKnown = false;
+                return;
+            }
+            state.zKnown = true;
+            state.z = reference;
         }
-        double after = 0.0;
-        if (!m_hardwareRuntime->getZPosition(focus, after, errorMessage))
+        if (state.continuousFocusEnabled)
         {
-            return false;
+            m_hardwareRuntime->enableContinuousFocus(false, &error);
         }
-
-        if (event.hasZ)
+        bool focused = false;
+        for (int attempt = 0; attempt < kAutofocusTries && !focused; ++attempt)
         {
-            state.focusShift[event.positionIndex] += after - before;
+            focused = m_hardwareRuntime->runAutofocus(&error);
         }
-        else
+        double after = reference;
+        if (!focused || !m_hardwareRuntime->getZPosition(focus, after, &error))
         {
-            // The event images where the autofocus ended, wherever the focus started from, and
-            // the channel offsets of the later events are measured from there
-            state.zReference = after - event.zOffsetUm;
-            state.zOffset = event.zOffsetUm;
+            qWarning().noquote() << "Autofocus failed:" << error;
+            // The focus goes back to where it was before the autofocus moved it
+            state.zKnown = false;
+            return;
+        }
+        if (tracked)
+        {
+            state.focusShift[event.positionIndex] += after - reference;
         }
         state.zKnown = true;
         state.z = after;
-        return true;
+        if (state.continuousFocusLocked && !m_hardwareRuntime->enableContinuousFocus(true, &error))
+        {
+            qWarning().noquote() << "Failed to lock the continuous focus again:" << error;
+        }
     }
 
-    // Finds the Z slices of one channel at one position that the hardware can take in a single
-    // sequence: events that only differ in their Z position, taken by a camera that can run
-    // a sequence acquisition, with a focus device that can step through its own sequence
-    int MDAManager::hardwareSequenceLength(const QList<AcquisitionEvent>& events, int first) const
+    // As the burst events of Micro-Manager, events run in one camera sequence while the hardware
+    // steps through what changes between them: they share the camera, the exposure and the
+    // position, start at the same time, have no autofocus between them, and every focus position
+    // and property that changes can be sequenced for the whole block. A block stops at the longest
+    // run that fits the shortest sequence of its devices, so a long run is split instead of being
+    // taken one by one.
+    int MDAManager::sequenceLength(const QList<AcquisitionEvent>& events,
+                                   int first,
+                                   SequenceState& state,
+                                   std::vector<double>& focusPositions,
+                                   std::vector<PropertySequence>& properties)
     {
+        focusPositions.clear();
+        properties.clear();
         const AcquisitionEvent& head = events.at(first);
-        if (!head.hardwareSequencing || !head.hasZ || head.autofocusBefore
-            || head.cameraIds.size() != 1
+        if (!head.hardwareSequencing || head.autofocusBefore || head.cameraIds.size() != 1
             || !m_hardwareRuntime->supportsSequence(head.cameraIds.first()))
         {
             return 1;
         }
+        const QString focus = m_hardwareRuntime->defaultZStage();
+        const long focusCapacity = focus.isEmpty() ? 0 : m_hardwareRuntime->focusSequenceCapacity(focus);
+        const bool headFocus = needsFocus(head, state);
+        const std::vector<ConfigSetting> noSettings;
+        const std::vector<ConfigSetting>& headSettings = head.channelPreset.isEmpty()
+            ? noSettings
+            : presetSettings(state, head.channelGroup, head.channelPreset);
+
+        std::vector<double> positions{headFocus ? focusTarget(head, state) : 0.0};
+        // The value of every preset property on each event of the block
+        std::vector<PropertySequence> values;
+        for (const ConfigSetting& setting : headSettings)
+        {
+            values.push_back({setting.device, setting.property, {setting.value}});
+        }
+        QHash<QString, long> capacities;
+        const auto capacityOf = [&](const PropertySequence& sequence)
+        {
+            const QString key = sequence.device + QLatin1Char('\n') + sequence.property;
+            if (!capacities.contains(key))
+            {
+                capacities.insert(key, m_hardwareRuntime->propertySequenceCapacity(sequence.device, sequence.property));
+            }
+            return capacities.value(key);
+        };
+
         int length = 1;
         while (first + length < events.size())
         {
             const AcquisitionEvent& next = events.at(first + length);
-            const AcquisitionEvent& previous = events.at(first + length - 1);
-            if (next.timeIndex != head.timeIndex || next.positionIndex != head.positionIndex
-                || next.channelIndex != head.channelIndex || next.channelPreset != head.channelPreset
-                || next.exposureMs != head.exposureMs || next.cameraIds != head.cameraIds
-                || next.minimumStartTimeMs != head.minimumStartTimeMs || !next.hasZ
-                || next.autofocusBefore || next.x != head.x || next.y != head.y
-                || next.zIndex != previous.zIndex + 1)
+            if (next.autofocusBefore || next.resetClock || next.cameraIds != head.cameraIds
+                || next.exposureMs != head.exposureMs || next.minimumStartTimeMs != head.minimumStartTimeMs
+                || next.positionIndex != head.positionIndex || next.hasXY != head.hasXY
+                || next.x != head.x || next.y != head.y || next.channelGroup != head.channelGroup
+                || next.channelPreset.isEmpty() != head.channelPreset.isEmpty()
+                || needsFocus(next, state) != headFocus)
             {
                 break;
             }
-            ++length;
-        }
-        if (length < 2)
-        {
-            return 1;
-        }
-        const QString focus = m_hardwareRuntime->defaultZStage();
-        const long capacity = focus.isEmpty() ? 0 : m_hardwareRuntime->focusSequenceCapacity(focus);
-        return capacity >= length ? length : 1;
-    }
-
-    // Takes the Z slices of a block in one sequence. The focus device is moved to the first
-    // slice, armed with the others, and the camera then takes all of them.
-    bool MDAManager::execHardwareSequence(const QList<AcquisitionEvent>& events,
-                                          int first,
-                                          int count,
-                                          SequenceState& state,
-                                          QList<MDAOutput>& outputs,
-                                          QString* errorMessage)
-    {
-        const AcquisitionEvent& head = events.at(first);
-        const QString focus = m_hardwareRuntime->defaultZStage();
-
-        // Moves everything but the slices into place, and the focus to the first slice
-        if (!setupEvent(head, state, errorMessage))
-        {
-            return false;
-        }
-
-        // The slices follow the autofocus result of their position, like single events
-        const double shift = state.focusShift.value(head.positionIndex, 0.0);
-        std::vector<double> positions;
-        positions.reserve(static_cast<std::size_t>(count));
-        for (int index = 0; index < count; ++index)
-        {
-            positions.push_back(events.at(first + index).z + shift);
-        }
-
-        const bool captured = captureSequencedBlock(
-            events, first, count, state, outputs,
-            [&](QString* error)
-            {
-                return m_hardwareRuntime->startFocusSequence(focus, positions, error);
-            },
-            [&]() { m_hardwareRuntime->stopFocusSequence(focus); },
-            errorMessage);
-        if (!captured)
-        {
-            // The focus device is somewhere along the sequence now
-            state.zKnown = false;
-            return false;
-        }
-        // The focus device ends on the last position of the sequence
-        state.zKnown = true;
-        state.z = positions.back();
-        return true;
-    }
-
-    // Finds the channels of one Z slice that the hardware can take in a single sequence:
-    // events that only differ in their channel, whose presets differ in properties that can
-    // step through their values on triggers
-    int MDAManager::channelSequenceLength(const QList<AcquisitionEvent>& events,
-                                          int first,
-                                          std::vector<PropertySequence>& sequences) const
-    {
-        sequences.clear();
-        const AcquisitionEvent& head = events.at(first);
-        if (!head.hardwareSequencing || head.channelPreset.isEmpty() || head.autofocusBefore
-            || head.cameraIds.size() != 1
-            || !m_hardwareRuntime->supportsSequence(head.cameraIds.first()))
-        {
-            return 1;
-        }
-        int length = 1;
-        while (first + length < events.size())
-        {
-            const AcquisitionEvent& next = events.at(first + length);
-            const AcquisitionEvent& previous = events.at(first + length - 1);
-            if (next.timeIndex != head.timeIndex || next.positionIndex != head.positionIndex
-                || next.zIndex != head.zIndex || next.z != head.z || next.hasZ != head.hasZ
-                || next.zOffsetUm != head.zOffsetUm || next.exposureMs != head.exposureMs
-                || next.cameraIds != head.cameraIds || next.channelGroup != head.channelGroup
-                || next.channelPreset.isEmpty() || next.channelIndex <= previous.channelIndex
-                || next.minimumStartTimeMs != head.minimumStartTimeMs || next.autofocusBefore
-                || next.x != head.x || next.y != head.y)
+            // The presets of the block set the same properties, whose values may differ
+            const std::vector<ConfigSetting>& nextSettings = next.channelPreset.isEmpty()
+                ? noSettings
+                : presetSettings(state, next.channelGroup, next.channelPreset);
+            if (nextSettings.size() != values.size())
             {
                 break;
             }
-            ++length;
-        }
-        if (length < 2)
-        {
-            return 1;
-        }
-
-        // The properties that the presets set, and what differs between the channels
-        std::vector<std::vector<scopeone::core::ConfigSetting>> presets;
-        for (int index = 0; index < length; ++index)
-        {
-            presets.push_back(m_hardwareRuntime->configSettings(
-                head.channelGroup, events.at(first + index).channelPreset));
-            if (presets.back().size() != presets.front().size())
+            bool matches = true;
+            for (PropertySequence& sequence : values)
             {
-                return 1;
-            }
-        }
-        for (const scopeone::core::ConfigSetting& reference : presets.front())
-        {
-            PropertySequence sequence;
-            sequence.device = reference.device;
-            sequence.property = reference.property;
-            bool differs = false;
-            for (const auto& preset : presets)
-            {
-                const auto found = std::find_if(preset.begin(), preset.end(),
-                    [&reference](const scopeone::core::ConfigSetting& setting)
+                const auto found = std::find_if(nextSettings.begin(), nextSettings.end(),
+                    [&sequence](const ConfigSetting& setting)
                     {
-                        return setting.device == reference.device && setting.property == reference.property;
+                        return setting.device == sequence.device && setting.property == sequence.property;
                     });
-                if (found == preset.end())
+                if (found == nextSettings.end())
                 {
-                    return 1;
+                    matches = false;
+                    break;
                 }
-                differs = differs || found->value != reference.value;
                 sequence.values.push_back(found->value);
             }
-            if (!differs)
+            positions.push_back(headFocus ? focusTarget(next, state) : 0.0);
+            const int count = length + 1;
+            const bool focusVaries = std::any_of(positions.begin(), positions.end(),
+                                                 [&positions](double z) { return z != positions.front(); });
+            bool fits = matches && (!focusVaries || focusCapacity >= count);
+            for (const PropertySequence& sequence : values)
             {
-                continue;
+                if (!fits) break;
+                const bool varies = std::any_of(sequence.values.begin(), sequence.values.end(),
+                    [&sequence](const QString& value) { return value != sequence.values.front(); });
+                // A property the hardware cannot step by triggers, such as a role, has no capacity
+                fits = !varies || capacityOf(sequence) >= count;
             }
-            // A property the hardware cannot step by triggers, such as a role, has no capacity
-            if (m_hardwareRuntime->propertySequenceCapacity(reference.device, reference.property) < length)
+            if (!fits)
             {
-                return 1;
+                positions.pop_back();
+                for (PropertySequence& sequence : values)
+                {
+                    if (static_cast<int>(sequence.values.size()) > length) sequence.values.pop_back();
+                }
+                break;
             }
-            sequences.push_back(std::move(sequence));
+            ++length;
         }
-        if (sequences.empty())
+        if (length < 2)
         {
             return 1;
+        }
+        if (std::any_of(positions.begin(), positions.end(), [&positions](double z) { return z != positions.front(); }))
+        {
+            focusPositions = std::move(positions);
+        }
+        for (PropertySequence& sequence : values)
+        {
+            if (std::any_of(sequence.values.begin(), sequence.values.end(),
+                            [&sequence](const QString& value) { return value != sequence.values.front(); }))
+            {
+                properties.push_back(std::move(sequence));
+            }
         }
         return length;
     }
 
-    // Takes the channels of one Z slice in one sequence. The first channel is applied as
-    // usual, and the properties that differ between the channels step on the triggers.
-    bool MDAManager::execChannelSequence(const QList<AcquisitionEvent>& events,
-                                         int first,
-                                         int count,
-                                         const std::vector<PropertySequence>& sequences,
-                                         SequenceState& state,
-                                         QList<MDAOutput>& outputs,
-                                         QString* errorMessage)
-    {
-        if (!setupEvent(events.at(first), state, errorMessage))
-        {
-            return false;
-        }
-        const bool captured = captureSequencedBlock(
-            events, first, count, state, outputs,
-            [&](QString* error) { return m_hardwareRuntime->startPropertySequences(sequences, error); },
-            [&]() { m_hardwareRuntime->stopPropertySequences(sequences); },
-            errorMessage);
-        // The properties are left on the last channel or have wrapped around, so the next
-        // event applies its preset again
-        state.channelGroup.clear();
-        state.channelPreset.clear();
-        return captured;
-    }
-
-    // Arms the hardware, takes the images in one camera sequence and turns them into outputs
-    bool MDAManager::captureSequencedBlock(const QList<AcquisitionEvent>& events,
-                                           int first,
-                                           int count,
-                                           SequenceState& state,
-                                           QList<MDAOutput>& outputs,
-                                           const std::function<bool(QString*)>& arm,
-                                           const std::function<void()>& disarm,
-                                           QString* errorMessage)
+    // Takes the events of a block in one camera sequence. The first event is set up as usual, the
+    // focus and the properties that change are loaded and started, and only then is the shutter
+    // opened and the camera started, as pymmcore-plus arms the devices before the camera. Arming
+    // with the shutter open lit the sample before the first image. Outputs are given back for the
+    // images taken also when the sequence fails, as the sample was lit for them.
+    bool MDAManager::execSequence(const QList<AcquisitionEvent>& events,
+                                  int first,
+                                  int count,
+                                  const std::vector<double>& focusPositions,
+                                  const std::vector<PropertySequence>& properties,
+                                  SequenceState& state,
+                                  QList<MDAOutput>& outputs,
+                                  QString* errorMessage)
     {
         const AcquisitionEvent& head = events.at(first);
         const AcquisitionEvent& last = events.at(first + count - 1);
         const QString cameraId = head.cameraIds.first();
-        const quint64 startedNs = timestampNs();
+        const QString focus = m_hardwareRuntime->defaultZStage();
+        if (!setupEvent(head, state, errorMessage) || m_cancelRequested.load())
+        {
+            return false;
+        }
 
-        // A cancel during the stage move of the block still opened the shutter and took the block
+        QString error;
+        bool focusArmed = false;
+        bool propertiesArmed = false;
+        const auto disarm = [&]()
+        {
+            if (focusArmed) m_hardwareRuntime->stopFocusSequence(focus);
+            if (propertiesArmed) m_hardwareRuntime->stopPropertySequences(properties);
+        };
+        if (!focusPositions.empty())
+        {
+            focusArmed = m_hardwareRuntime->startFocusSequence(focus, focusPositions, &error);
+        }
+        if ((focusPositions.empty() || focusArmed) && !properties.empty())
+        {
+            propertiesArmed = m_hardwareRuntime->startPropertySequences(properties, &error);
+        }
+        if ((!focusPositions.empty() && !focusArmed) || (!properties.empty() && !propertiesArmed))
+        {
+            disarm();
+            if (errorMessage) *errorMessage = QStringLiteral("Failed to start the hardware sequence: %1").arg(error);
+            return false;
+        }
+        // A stop while the devices were loaded did not keep the camera from exposing the whole block
         if (m_cancelRequested.load())
         {
+            disarm();
             return false;
         }
         if (!openShutter(head, state, errorMessage))
         {
-            return false;
-        }
-        QString error;
-        if (!arm(&error))
-        {
-            closeShutter(last, state);
-            if (errorMessage)
-            {
-                *errorMessage = QStringLiteral("Failed to start the hardware sequence: %1").arg(error);
-            }
-            return false;
-        }
-        std::vector<ImageFrame> frames;
-        const int timeoutMs = static_cast<int>((std::max)(10000.0, head.exposureMs * count * 4.0 + 5000.0));
-        const bool captured = m_hardwareRuntime->snapSequence(cameraId, count, frames, timeoutMs)
-            && static_cast<int>(frames.size()) == count;
-        disarm();
-        closeShutter(last, state);
-        if (!captured)
-        {
-            if (errorMessage) *errorMessage = QStringLiteral("Failed to capture the image sequence");
+            disarm();
+            // Not taken again event by event, as the shutter may be partly open
+            MDAOutput output;
+            output.event = head;
+            output.startedTimestampNs = timestampNs();
+            output.completedTimestampNs = output.startedTimestampNs;
+            output.errorMessage = errorMessage ? *errorMessage : QString();
+            outputs.push_back(std::move(output));
             return false;
         }
 
-        if (!state.reportedSequence)
+        std::vector<ImageFrame> frames;
+        const quint64 startedNs = timestampNs();
+        const bool captured = m_hardwareRuntime->snapSequence(cameraId, count, frames, frameTimeoutMs(head.exposureMs))
+            && static_cast<int>(frames.size()) == count
+            && std::all_of(frames.begin(), frames.end(), [](const ImageFrame& frame) { return frame.isValid(); });
+        disarm();
+        AcquisitionEvent closing = last;
+        closing.closeShutterAfter = true;
+        const bool closed = closeShutter(closing, state, errorMessage);
+        // The focus device ends on the last position it reached, and the properties on the last
+        // channel or wrapped around, so the next event sets both again
+        state.zKnown = focusPositions.empty() && state.zKnown;
+        if (!properties.empty())
+        {
+            state.channelGroup.clear();
+            state.channelPreset.clear();
+        }
+        if (!state.reportedSequence && captured)
         {
             state.reportedSequence = true;
             qInfo().noquote() << QStringLiteral("Taking %1 images in hardware sequences").arg(count);
         }
-        const quint64 completedNs = timestampNs();
+
+        quint64 previousNs = startedNs;
         for (int index = 0; index < count; ++index)
         {
             MDAOutput output;
             output.event = events.at(first + index);
-            output.startedTimestampNs = startedNs;
-            output.completedTimestampNs = completedNs;
-            ImageFrame& frame = frames[static_cast<std::size_t>(index)];
-            frame.cameraId = cameraId;
-            if (!frame.isValid())
+            if (needsFocus(output.event, state))
             {
-                output.succeeded = false;
-                output.errorMessage = QStringLiteral("Empty frame from camera: %1").arg(cameraId);
+                output.event.focusZUm = focusTarget(output.event, state);
             }
-            else
+            output.startedTimestampNs = previousNs;
+            if (index < static_cast<int>(frames.size()) && frames[static_cast<std::size_t>(index)].isValid())
             {
+                ImageFrame& frame = frames[static_cast<std::size_t>(index)];
+                frame.cameraId = cameraId;
+                output.completedTimestampNs = frame.timestampNs != 0 ? frame.timestampNs : timestampNs();
                 output.succeeded = true;
                 output.frames.insert(cameraId, std::move(frame));
             }
+            else
+            {
+                output.completedTimestampNs = timestampNs();
+                output.errorMessage = QStringLiteral("Image %1 of the hardware sequence of %2 is missing")
+                                          .arg(index + 1)
+                                          .arg(cameraId);
+            }
+            previousNs = output.completedTimestampNs;
+            // The first missing image ends the outputs. An invalid image inside a full sequence was
+            // dropped without a record, and its time point never finished.
+            const bool missing = !output.succeeded;
             outputs.push_back(std::move(output));
+            if (missing)
+            {
+                break;
+            }
+        }
+        if (!captured || !closed)
+        {
+            if (errorMessage && errorMessage->isEmpty())
+            {
+                *errorMessage = QStringLiteral("Failed to capture the image sequence");
+            }
+            if (outputs.isEmpty())
+            {
+                // The camera took nothing, yet the shutter was open, so the block is not taken again
+                MDAOutput output;
+                output.event = head;
+                output.startedTimestampNs = startedNs;
+                output.completedTimestampNs = timestampNs();
+                output.errorMessage = errorMessage ? *errorMessage : QString();
+                outputs.push_back(std::move(output));
+            }
+            return false;
         }
         return true;
     }
 
-    // Captures one event across all selected camera providers
+    // Captures one event on all its cameras at once, with the shutter that the sequence opened for
+    // all of them. Each camera opened and closed the shared shutter itself, so the first to finish
+    // closed it while another was still exposing. The frames of the cameras that succeeded are kept
+    // also when another failed.
     bool MDAManager::captureCameras(const AcquisitionEvent& event,
                                     MDAOutput& output,
                                     QString* errorMessage)
@@ -924,18 +1110,20 @@ namespace scopeone::core::internal
             }));
         }
 
+        bool ok = true;
         for (auto& future : futures)
         {
             CaptureResult result = future.get();
             if (!result.ok)
             {
-                if (errorMessage) *errorMessage = result.error;
-                return false;
+                if (errorMessage && ok) *errorMessage = result.error;
+                ok = false;
+                continue;
             }
             result.frame.cameraId = result.cameraId;
             output.frames.insert(result.cameraId, std::move(result.frame));
         }
-        return true;
+        return ok;
     }
 
     // Applies exposure for the next event

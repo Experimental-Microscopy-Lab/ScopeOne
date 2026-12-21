@@ -729,6 +729,8 @@ namespace scopeone::core::internal
             m_core->startSequenceAcquisition(count, 0.0, true);
             started = true;
 
+            // As in pymmcore-plus the timeout bounds the wait for each image, so a long healthy
+            // sequence does not time out and a stalled one is found after one image time
             QElapsedTimer timer;
             timer.start();
             frames.reserve(static_cast<std::size_t>(count));
@@ -741,6 +743,7 @@ namespace scopeone::core::internal
                         stop();
                         return false;
                     }
+                    timer.restart();
                     continue;
                 }
                 if (!m_core->isSequenceRunning(camera.c_str()))
@@ -766,6 +769,12 @@ namespace scopeone::core::internal
                 }
             }
             stop();
+            if (m_core->isBufferOverflowed())
+            {
+                qWarning().noquote() << QStringLiteral("The circular buffer overflowed during the image sequence of '%1'")
+                                            .arg(m_cameraId);
+                return false;
+            }
             return static_cast<int>(frames.size()) == count;
         }
         catch (const CMMError& error)

@@ -1,6 +1,7 @@
 #include "internal/StageMosaicManager.h"
 
 #include "internal/FrameBufferUtils.h"
+#include "internal/HardwareRuntime.h"
 
 #include <QDateTime>
 #include <QTimer>
@@ -151,8 +152,9 @@ namespace scopeone::core::internal
                            .arg(m_currentTile + 1)
                            .arg(totalTiles));
         {
-            // The tile moves belong to the mosaic, which is logged when it starts
+            // The tile moves belong to the mosaic, and the device layer logs them under its name
             const ScopeOneCore::ActionScope scope;
+            const HardwareRuntime::RunContext runContext(QStringLiteral("stage mosaic"));
             m_pendingMoveCommandId = m_core->moveXYTo(m_plan.xyStageId, x, y);
         }
         if (m_pendingMoveCommandId == 0)
@@ -404,6 +406,7 @@ namespace scopeone::core::internal
 
         {
             const ScopeOneCore::ActionScope scope;
+            const HardwareRuntime::RunContext runContext(QStringLiteral("stage mosaic"));
             if (m_plan.returnToStart)
             {
                 m_core->moveXYTo(m_plan.xyStageId, m_originX, m_originY);

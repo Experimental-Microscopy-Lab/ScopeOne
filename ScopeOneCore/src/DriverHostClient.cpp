@@ -47,6 +47,7 @@
 #include <unistd.h>
 #endif
 #include <optional>
+#include <climits>
 #include <utility>
 #include <vector>
 
@@ -418,7 +419,10 @@ namespace scopeone::core::internal
                                 {QStringLiteral("count"), count},
                                 {QStringLiteral("timeoutMs"), timeoutMs}};
             QJsonObject response;
-            if (!sendRequest(request, response, timeoutMs + kControlRequestTimeoutMs, nullptr)
+            // timeoutMs bounds each image, so the whole sequence may take count times as long. Waiting
+            // one timeout for all of it gave up on long sequences while the camera still exposed.
+            const qint64 waitMs = static_cast<qint64>(count) * timeoutMs + kControlRequestTimeoutMs;
+            if (!sendRequest(request, response, static_cast<int>(std::min<qint64>(waitMs, INT_MAX)), nullptr)
                 || !responseSucceeded(response, nullptr))
             {
                 return false;

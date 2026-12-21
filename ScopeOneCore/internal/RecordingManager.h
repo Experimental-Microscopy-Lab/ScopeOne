@@ -10,6 +10,8 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <atomic>
+#include <optional>
+#include <utility>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -57,6 +59,12 @@ namespace scopeone::core::internal
         // A running sequence stops and leaves the stages and the channel where they are; the recording
         // stops with stop
         void haltSequence();
+        // Holds a running sequence before its next event; the start times of the later events move
+        // by the time the pause lasted
+        void setPaused(bool paused);
+        bool isPaused() const;
+        // Whether the running recording takes its images event by event, which can pause
+        bool runsSequence() const { return m_captureState.isRecording && m_mdaState.usingMda; }
         void shutdown();
         void setRecordedMaxBytes(qint64 bytes);
         qint64 recordedMaxBytes() const;
@@ -173,9 +181,6 @@ namespace scopeone::core::internal
         {
             MDAManager* manager{nullptr};
             bool usingMda{false};
-            bool streamMda{false};
-            double streamIntervalMs{0.0};
-            qint64 lastStreamCaptureMs{0};
             QString cameraId;
             quint64 frameIndex{0};
             int burstsRemaining{0};
@@ -189,6 +194,14 @@ namespace scopeone::core::internal
             QHash<int, int> eventsLeftPerTimePoint;
             // The hook taken when the recording started, for all of its bursts
             MDAHook hook;
+            // The start times of the events of every burst count from here
+            MDAManager::Clock::time_point origin;
+            // How the recording ends once the running sequence has stopped
+            std::optional<std::pair<ExperimentRunState, QString>> pendingFinish;
+            // From the start of a burst until its end signal arrives. The worker stops running before
+            // its last queued outputs arrive, so a stop that read isRunning ended the recording and
+            // dropped them.
+            bool sequenceRunning{false};
         };
 
         bool buildCapturePlan(const ExperimentPlan& requestedPlan,
@@ -202,6 +215,10 @@ namespace scopeone::core::internal
                                const QHash<QString, CameraSettings>& cameraSettings);
         void finalizeActiveSession(ExperimentRunState state, const QString& errorMessage);
         void finishRecording(ExperimentRunState state, const QString& errorMessage = QString());
+        // The end of a sequence ends the recording as it reports, or as a stop asked for meanwhile
+        void finishAfterSequence(ExperimentRunState state, const QString& errorMessage = QString());
+        // Counts an event that finished or that a hook skipped toward its time point
+        void countMdaEvent(const AcquisitionEvent& event);
         void completeRecording(ExperimentRunState state,
                                const QString& errorMessage,
                                const std::shared_ptr<RecordingSessionData>& session);

@@ -168,8 +168,11 @@ namespace
             makeTool(
                 QStringLiteral("action_log"),
                 QStringLiteral(
-                    "Read the log of hardware and file changes and comments made through the Local API and by "
-                    "triggers, oldest first. Each entry has time, origin, operation, parameters, success and error"),
+                    "Read the log of hardware and file changes and comments, oldest first, made through the "
+                    "Local API, the window, its console, triggers and Core itself. Each entry has time, origin, "
+                    "operation, parameters, success and error. origin is api:<client> for a client that gave "
+                    "its name, this connection among them under the name of the MCP client, api for one that "
+                    "did not, gui, console, trigger or core"),
                 inputProperties({
                     {QStringLiteral("since"),
                      inputProperty(QStringLiteral("string"),
@@ -918,9 +921,12 @@ namespace
                 QStringLiteral(
                     "Run a skill and return its status with the result when it ends. autofocus sweeps a Z stage coarse then fine and "
                     "moves to the sharpest z. calibrate_stage moves the XY stage in x and y, with a step it finds itself, and "
-                    "stores the camera to stage transform and the pixel size from the image shift. center "
+                    "writes the camera to stage transform and the pixel size from the image shift into the cfg. center "
                     "moves the XY stage so that a pixel of the frame comes to the image centre, after "
-                    "calibrate_stage. The parameters of each skill come from skills"),
+                    "calibrate_stage. auto_exposure sets the exposure so the bright end of the frame reaches a "
+                    "fraction of full scale. correct_drift moves the XY stage back to the reference frame of the "
+                    "camera, which its first run takes. acquire_background averages frames into a TIFF, a dark "
+                    "frame with the light off or a flat field. The parameters of each skill come from skills"),
                 inputProperties({
                     {QStringLiteral("skill"),
                      inputProperty(QStringLiteral("string"), QStringLiteral("Skill name from skills"))},
@@ -1119,6 +1125,18 @@ namespace
                 }),
                 {QStringLiteral("experimentId")},
                 ToolAccess::Destructive),
+            makeTool(
+                QStringLiteral("pause_experiment"),
+                QStringLiteral("Hold a running experiment before its next event, or let it go on with paused false. "
+                               "The start times of the later events move by the time the pause lasts"),
+                inputProperties({
+                    {QStringLiteral("experimentId"),
+                     inputProperty(QStringLiteral("string"), QStringLiteral("Experiment ID"))},
+                    {QStringLiteral("paused"),
+                     inputProperty(QStringLiteral("boolean"), QStringLiteral("True to pause, false to go on"), true)}
+                }),
+                {QStringLiteral("experimentId")},
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("set_hooks"),
                 QStringLiteral(

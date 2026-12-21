@@ -66,7 +66,8 @@ namespace scopeone::core
             (void)cameraId;
             return false;
         }
-        // Takes count images in one sequence acquisition of the camera
+        // Takes count images in one sequence acquisition of the camera. timeoutMs bounds the wait
+        // for each image, and frames keeps the images taken when the sequence fails.
         virtual bool snapSequence(const QString& cameraId,
                                   int count,
                                   std::vector<ImageFrame>& frames,

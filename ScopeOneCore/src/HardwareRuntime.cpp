@@ -14,12 +14,15 @@
 #include <QSet>
 #include <QThread>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <utility>
 
 namespace scopeone::core::internal
 {
     namespace
     {
+        thread_local QString t_run;
+
         bool sameSettings(const std::vector<scopeone::core::ConfigSetting>& a,
                           const std::vector<scopeone::core::ConfigSetting>& b)
         {
@@ -450,7 +453,43 @@ namespace scopeone::core::internal
         return found;
     }
 
+    HardwareRuntime::RunContext::RunContext(const QString& run)
+        : m_previous(t_run)
+    {
+        t_run = run;
+    }
+
+    HardwareRuntime::RunContext::~RunContext()
+    {
+        t_run = m_previous;
+    }
+
+    QString HardwareRuntime::currentRun()
+    {
+        return t_run;
+    }
+
+    template <typename Write>
+    bool HardwareRuntime::logged(const QString& operation, const QJsonObject& parameters, QString* errorMessage,
+                                 Write write)
+    {
+        if (t_run.isEmpty() || !m_actionLogger)
+        {
+            return write(errorMessage);
+        }
+        QString error;
+        const bool ok = write(errorMessage ? errorMessage : &error);
+        QJsonObject entry = parameters;
+        entry.insert(QStringLiteral("run"), t_run);
+        m_actionLogger(operation, entry, ok, ok ? QString() : (errorMessage ? *errorMessage : error));
+        return ok;
+    }
+
     bool HardwareRuntime::setExposure(const QString& cameraIdOrAll, double exposureMs, QString* errorMessage)
+    {
+        return logged(QStringLiteral("set_exposure"),
+                      {{QStringLiteral("camera"), cameraIdOrAll}, {QStringLiteral("exposureMs"), exposureMs}},
+                      errorMessage, [&](QString* errorMessage)
     {
         const QString target = cameraIdOrAll.trimmed();
         if (target.compare(QStringLiteral("All"), Qt::CaseInsensitive) != 0)
@@ -481,6 +520,7 @@ namespace scopeone::core::internal
             all = provider && provider->setExposure(device.deviceId, exposureMs) && all;
         }
         return ok && all;
+    });
     }
 
     QStringList HardwareRuntime::listProperties(const QString& cameraId)
@@ -502,9 +542,15 @@ namespace scopeone::core::internal
                                       const QString& value,
                                       QString* errorMessage)
     {
-        Device* provider = propertyDeviceForDevice(cameraId);
-        return checkPropertyLimit(cameraId, name, value, errorMessage)
-            && provider && provider->setProperty(cameraId, name, value, errorMessage);
+        return logged(QStringLiteral("set_property"),
+                      {{QStringLiteral("device"), cameraId}, {QStringLiteral("property"), name},
+                       {QStringLiteral("value"), value}},
+                      errorMessage, [&](QString* errorMessage)
+        {
+            Device* provider = propertyDeviceForDevice(cameraId);
+            return checkPropertyLimit(cameraId, name, value, errorMessage)
+                && provider && provider->setProperty(cameraId, name, value, errorMessage);
+        });
     }
 
     QString HardwareRuntime::getPropertyType(const QString& cameraId, const QString& name)
@@ -582,11 +628,13 @@ namespace scopeone::core::internal
     {
         Camera* provider = cameraForDevice(cameraId);
         if (!provider) return false;
-        const bool openShutter = m_autoShutter && !anyCameraRunning();
-        if (openShutter) setDefaultShutterOpen(true);
+        // A shutter that failed to open still gave an image, of the dark sample, and one that failed
+        // to close left the sample lit, and both passed as a good snap
+        // A rig without a shutter has nothing to open, and every snap on it failed
+        const bool openShutter = m_autoShutter && !anyCameraRunning() && !defaultShutter().isEmpty();
+        if (openShutter && !setDefaultShutterOpen(true)) return false;
         const bool ok = provider->snap(cameraId, frame, timeoutMs);
-        if (openShutter) setDefaultShutterOpen(false);
-        return ok;
+        return (!openShutter || setDefaultShutterOpen(false)) && ok;
     }
 
     bool HardwareRuntime::supportsSequence(const QString& cameraId) const
@@ -602,11 +650,10 @@ namespace scopeone::core::internal
     {
         Camera* provider = cameraForDevice(cameraId);
         if (!provider) return false;
-        const bool openShutter = m_autoShutter && !anyCameraRunning();
-        if (openShutter) setDefaultShutterOpen(true);
+        const bool openShutter = m_autoShutter && !anyCameraRunning() && !defaultShutter().isEmpty();
+        if (openShutter && !setDefaultShutterOpen(true)) return false;
         const bool ok = provider->snapSequence(cameraId, count, frames, timeoutMs);
-        if (openShutter) setDefaultShutterOpen(false);
-        return ok;
+        return (!openShutter || setDefaultShutterOpen(false)) && ok;
     }
 
     QList<QPair<CameraFrameSource*, QStringList>> HardwareRuntime::frameSourcesFor(
@@ -812,41 +859,62 @@ namespace scopeone::core::internal
                                                 double dy,
                                                 QString* errorMessage)
     {
-        // A relative move is checked at the position it ends at
-        if (limit(deviceId, QStringLiteral("X")) || limit(deviceId, QStringLiteral("Y")))
+        QJsonObject parameters{{QStringLiteral("device"), deviceId}, {QStringLiteral("dx"), dx}, {QStringLiteral("dy"), dy}};
+        return logged(QStringLiteral("move_xy_relative"), parameters, errorMessage, [&](QString* errorMessage)
         {
+            // A relative move is checked at the position it ends at
+            if (limit(deviceId, QStringLiteral("X")) || limit(deviceId, QStringLiteral("Y")))
+            {
+                double x = 0.0;
+                double y = 0.0;
+                if (!getXYPosition(deviceId, x, y, errorMessage) || !checkXYLimit(deviceId, x + dx, y + dy, errorMessage))
+                {
+                    return false;
+                }
+            }
+            const bool ok = forward(xyStageForDevice(deviceId), "XY stage provider not available", errorMessage,
+                                    [&](XYStage& provider)
+                                    {
+                                        return provider.setRelativeXYPosition(deviceId, dx, dy, errorMessage);
+                                    });
             double x = 0.0;
             double y = 0.0;
-            if (!getXYPosition(deviceId, x, y, errorMessage) || !checkXYLimit(deviceId, x + dx, y + dy, errorMessage))
+            if (ok && !t_run.isEmpty() && getXYPosition(deviceId, x, y))
             {
-                return false;
+                parameters.insert(QStringLiteral("position"), QJsonObject{{QStringLiteral("x"), x}, {QStringLiteral("y"), y}});
             }
-        }
-        return forward(xyStageForDevice(deviceId), "XY stage provider not available", errorMessage,
-                       [&](XYStage& provider)
-                       {
-                           return provider.setRelativeXYPosition(deviceId, dx, dy, errorMessage);
-                       });
+            return ok;
+        });
     }
 
     bool HardwareRuntime::setRelativeZPosition(const QString& deviceId,
                                                double dz,
                                                QString* errorMessage)
     {
-        if (limit(deviceId, QStringLiteral("Z")))
+        QJsonObject parameters{{QStringLiteral("device"), deviceId}, {QStringLiteral("dz"), dz}};
+        return logged(QStringLiteral("move_z_relative"), parameters, errorMessage, [&](QString* errorMessage)
         {
-            double z = 0.0;
-            if (!getZPosition(deviceId, z, errorMessage)
-                || !checkLimit(deviceId, QStringLiteral("Z"), z + dz, errorMessage))
+            if (limit(deviceId, QStringLiteral("Z")))
             {
-                return false;
+                double z = 0.0;
+                if (!getZPosition(deviceId, z, errorMessage)
+                    || !checkLimit(deviceId, QStringLiteral("Z"), z + dz, errorMessage))
+                {
+                    return false;
+                }
             }
-        }
-        return forward(zStageForDevice(deviceId), "Z stage provider not available", errorMessage,
-                       [&](ZStage& provider)
-                       {
-                           return provider.setRelativeZPosition(deviceId, dz, errorMessage);
-                       });
+            const bool ok = forward(zStageForDevice(deviceId), "Z stage provider not available", errorMessage,
+                                    [&](ZStage& provider)
+                                    {
+                                        return provider.setRelativeZPosition(deviceId, dz, errorMessage);
+                                    });
+            double z = 0.0;
+            if (ok && !t_run.isEmpty() && getZPosition(deviceId, z))
+            {
+                parameters.insert(QStringLiteral("position"), QJsonObject{{QStringLiteral("z"), z}});
+            }
+            return ok;
+        });
     }
 
     bool HardwareRuntime::setXYPosition(const QString& deviceId,
@@ -854,30 +922,33 @@ namespace scopeone::core::internal
                                         double y,
                                         QString* errorMessage)
     {
-        if (!checkXYLimit(deviceId, x, y, errorMessage))
+        return logged(QStringLiteral("move_xy_to"),
+                      {{QStringLiteral("device"), deviceId}, {QStringLiteral("x"), x}, {QStringLiteral("y"), y}},
+                      errorMessage, [&](QString* errorMessage)
         {
-            return false;
-        }
-        return forward(xyStageForDevice(deviceId), "XY stage provider not available", errorMessage,
-                       [&](XYStage& provider)
-                       {
-                           return provider.setXYPosition(deviceId, x, y, errorMessage);
-                       });
+            return checkXYLimit(deviceId, x, y, errorMessage)
+                && forward(xyStageForDevice(deviceId), "XY stage provider not available", errorMessage,
+                           [&](XYStage& provider)
+                           {
+                               return provider.setXYPosition(deviceId, x, y, errorMessage);
+                           });
+        });
     }
 
     bool HardwareRuntime::setZPosition(const QString& deviceId,
                                        double z,
                                        QString* errorMessage)
     {
-        if (!checkLimit(deviceId, QStringLiteral("Z"), z, errorMessage))
+        return logged(QStringLiteral("move_z_to"), {{QStringLiteral("device"), deviceId}, {QStringLiteral("z"), z}},
+                      errorMessage, [&](QString* errorMessage)
         {
-            return false;
-        }
-        return forward(zStageForDevice(deviceId), "Z stage provider not available", errorMessage,
-                       [&](ZStage& provider)
-                       {
-                           return provider.setZPosition(deviceId, z, errorMessage);
-                       });
+            return checkLimit(deviceId, QStringLiteral("Z"), z, errorMessage)
+                && forward(zStageForDevice(deviceId), "Z stage provider not available", errorMessage,
+                           [&](ZStage& provider)
+                           {
+                               return provider.setZPosition(deviceId, z, errorMessage);
+                           });
+        });
     }
 
     bool HardwareRuntime::isShutterOpen(const QString& deviceId,
@@ -917,11 +988,16 @@ namespace scopeone::core::internal
                                    long state,
                                    QString* errorMessage)
     {
-        return forward(stateDeviceForDevice(deviceId), "State provider not available", errorMessage,
-                       [&](StateDevice& provider)
-                       {
-                           return provider.setState(deviceId, state, errorMessage);
-                       });
+        return logged(QStringLiteral("set_state"),
+                      {{QStringLiteral("device"), deviceId}, {QStringLiteral("state"), static_cast<double>(state)}},
+                      errorMessage, [&](QString* errorMessage)
+        {
+            return forward(stateDeviceForDevice(deviceId), "State provider not available", errorMessage,
+                           [&](StateDevice& provider)
+                           {
+                               return provider.setState(deviceId, state, errorMessage);
+                           });
+        });
     }
 
     QString HardwareRuntime::stateLabel(const QString& deviceId, long state) const
@@ -1099,6 +1175,10 @@ namespace scopeone::core::internal
                                     const QString& configName,
                                     QString* errorMessage)
     {
+        return logged(QStringLiteral("set_config"),
+                      {{QStringLiteral("group"), groupName}, {QStringLiteral("config"), configName}},
+                      errorMessage, [&](QString* errorMessage)
+    {
         // A preset that neither side defines is an error, so a misspelt name does not pass as set
         if (!availableConfigs(groupName).contains(configName))
         {
@@ -1130,6 +1210,7 @@ namespace scopeone::core::internal
             }
         }
         return applyScopeOneLines(lines, errorMessage);
+    });
     }
 
     namespace
@@ -1576,6 +1657,8 @@ namespace scopeone::core::internal
         m_autoShutter = document.role(QStringLiteral("AutoShutter")) != QStringLiteral("0");
         m_lightBudgetS = document.lightBudgetS();
         m_watchdogS = document.watchdogS();
+        m_pixelSizes = document.pixelSizes();
+        m_focusDirections = document.focusDirections();
         QWriteLocker locker(&m_limitsLock);
         m_limits = document.limits();
         if (!m_configurationPath.isEmpty())
@@ -1682,7 +1765,7 @@ namespace scopeone::core::internal
         }
         for (const ChannelSetting& channel : plan.channels)
         {
-            for (const ConfigSetting& setting : configSettings(plan.channelGroup, channel.preset))
+            for (const ConfigSetting& setting : configSettings(channelGroupOf(plan, channel), channel.preset))
             {
                 if (!checkPropertyLimit(setting.device, setting.property, setting.value, errorMessage))
                 {
@@ -1704,28 +1787,22 @@ namespace scopeone::core::internal
         {
             return true;
         }
-        const std::size_t positionCount = std::max<std::size_t>(plan.positions.size(), 1);
-        const std::size_t middle = plan.zPositions.empty() ? 0 : (plan.zPositions.size() - 1) / 2;
-        for (std::size_t index = 0; index < positionCount; ++index)
+        const int positionCount = static_cast<int>(std::max<std::size_t>(plan.positions.size(), 1));
+        const int middle = middleZIndex(plan);
+        for (int index = 0; index < positionCount; ++index)
         {
-            const std::optional<double> base = index < plan.positionZ.size() ? plan.positionZ[index] : std::nullopt;
             for (const ChannelSetting& channel : channels)
             {
-                // Without Z positions the channel offsets move from the focus at the start, which the
-                // acquisition thread reads and checks; reading it here blocked the GUI thread
-                if (plan.zPositions.empty() && !base)
-                {
-                    continue;
-                }
-                for (std::size_t slice = 0; slice < std::max<std::size_t>(plan.zPositions.size(), 1); ++slice)
+                for (int slice = 0; slice < static_cast<int>(std::max<std::size_t>(plan.zPositions.size(), 1)); ++slice)
                 {
                     if (!channel.zStack && slice != middle)
                     {
                         continue;
                     }
-                    const double z = base.value_or(0.0)
-                        + (plan.zPositions.empty() ? 0.0 : plan.zPositions[slice]) + channel.zOffsetUm;
-                    if (!checkLimit(focus, QStringLiteral("Z"), z, errorMessage))
+                    // An offset from the focus at the start is checked by the acquisition thread, which
+                    // reads that focus; reading it here blocked the GUI thread
+                    const EventFocus target = eventFocus(plan, index, slice, plan.channels.empty() ? nullptr : &channel);
+                    if (target.hasZ && !checkLimit(focus, QStringLiteral("Z"), target.z, errorMessage))
                     {
                         return false;
                     }
@@ -1743,9 +1820,42 @@ namespace scopeone::core::internal
 
     bool HardwareRuntime::runAutofocus(QString* errorMessage)
     {
+        return logged(QStringLiteral("autofocus"), {}, errorMessage, [&](QString* errorMessage)
+        {
+            QString device;
+            return forward(configuredAutofocus(&device), "Autofocus is not available", errorMessage,
+                           [&](Autofocus& provider) { return provider.runAutofocus(device, errorMessage); });
+        });
+    }
+
+    bool HardwareRuntime::isContinuousFocusEnabled() const
+    {
         QString device;
-        return forward(configuredAutofocus(&device), "Autofocus is not available", errorMessage,
-                       [&](Autofocus& provider) { return provider.runAutofocus(device, errorMessage); });
+        Autofocus* provider = configuredAutofocus(&device);
+        return provider && provider->isContinuousFocusEnabled(device);
+    }
+
+    bool HardwareRuntime::isContinuousFocusLocked() const
+    {
+        QString device;
+        Autofocus* provider = configuredAutofocus(&device);
+        return provider && provider->isContinuousFocusLocked(device);
+    }
+
+    bool HardwareRuntime::enableContinuousFocus(bool enable, QString* errorMessage)
+    {
+        return logged(QStringLiteral("enable_continuous_focus"), {{QStringLiteral("enable"), enable}},
+                      errorMessage, [&](QString* errorMessage)
+        {
+            QString device;
+            return forward(configuredAutofocus(&device), "Autofocus is not available", errorMessage,
+                           [&](Autofocus& provider) { return provider.enableContinuousFocus(device, enable, errorMessage); });
+        });
+    }
+
+    int HardwareRuntime::focusDirection(const QString& focusDevice) const
+    {
+        return m_focusDirections.value(focusDevice, 0);
     }
 
     long HardwareRuntime::focusSequenceCapacity(const QString& focusDevice) const
@@ -1758,18 +1868,28 @@ namespace scopeone::core::internal
                                              const std::vector<double>& positions,
                                              QString* errorMessage)
     {
+        QJsonArray zPositions;
         for (const double position : positions)
         {
-            if (!checkLimit(focusDevice, QStringLiteral("Z"), position, errorMessage))
-            {
-                return false;
-            }
+            zPositions.append(position);
         }
-        return forward(zStageForDevice(focusDevice), "Z stage provider not available", errorMessage,
-                       [&](ZStage& provider)
-                       {
-                           return provider.startStageSequence(focusDevice, positions, errorMessage);
-                       });
+        return logged(QStringLiteral("start_focus_sequence"),
+                      {{QStringLiteral("device"), focusDevice}, {QStringLiteral("positions"), zPositions}},
+                      errorMessage, [&](QString* errorMessage)
+        {
+            for (const double position : positions)
+            {
+                if (!checkLimit(focusDevice, QStringLiteral("Z"), position, errorMessage))
+                {
+                    return false;
+                }
+            }
+            return forward(zStageForDevice(focusDevice), "Z stage provider not available", errorMessage,
+                           [&](ZStage& provider)
+                           {
+                               return provider.startStageSequence(focusDevice, positions, errorMessage);
+                           });
+        });
     }
 
     void HardwareRuntime::stopFocusSequence(const QString& focusDevice)
@@ -1790,28 +1910,40 @@ namespace scopeone::core::internal
     bool HardwareRuntime::startPropertySequences(const std::vector<PropertySequence>& sequences,
                                                  QString* errorMessage)
     {
+        QJsonArray loggedSequences;
         for (const PropertySequence& sequence : sequences)
         {
-            for (const QString& value : sequence.values)
+            loggedSequences.append(QJsonObject{{QStringLiteral("device"), sequence.device},
+                                       {QStringLiteral("property"), sequence.property},
+                                       {QStringLiteral("values"), QJsonArray::fromStringList(
+                                            QStringList(sequence.values.begin(), sequence.values.end()))}});
+        }
+        return logged(QStringLiteral("start_property_sequences"), {{QStringLiteral("sequences"), loggedSequences}},
+                      errorMessage, [&](QString* errorMessage)
+        {
+            for (const PropertySequence& sequence : sequences)
             {
-                if (!checkPropertyLimit(sequence.device, sequence.property, value, errorMessage))
+                for (const QString& value : sequence.values)
                 {
+                    if (!checkPropertyLimit(sequence.device, sequence.property, value, errorMessage))
+                    {
+                        return false;
+                    }
+                }
+            }
+            for (std::size_t index = 0; index < sequences.size(); ++index)
+            {
+                const PropertySequence& sequence = sequences[index];
+                Device* provider = propertyDeviceForDevice(sequence.device);
+                const QStringList values(sequence.values.begin(), sequence.values.end());
+                if (!provider || !provider->startPropertySequence(sequence.device, sequence.property, values, errorMessage))
+                {
+                    stopPropertySequences({sequences.begin(), sequences.begin() + static_cast<std::ptrdiff_t>(index)});
                     return false;
                 }
             }
-        }
-        for (std::size_t index = 0; index < sequences.size(); ++index)
-        {
-            const PropertySequence& sequence = sequences[index];
-            Device* provider = propertyDeviceForDevice(sequence.device);
-            const QStringList values(sequence.values.begin(), sequence.values.end());
-            if (!provider || !provider->startPropertySequence(sequence.device, sequence.property, values, errorMessage))
-            {
-                stopPropertySequences({sequences.begin(), sequences.begin() + static_cast<std::ptrdiff_t>(index)});
-                return false;
-            }
-        }
-        return true;
+            return true;
+        });
     }
 
     void HardwareRuntime::stopPropertySequences(const std::vector<PropertySequence>& sequences)
@@ -1830,20 +1962,129 @@ namespace scopeone::core::internal
         return MicroManagerProvider::coreVersion();
     }
 
+    std::optional<HardwareConfiguration::PixelSize> HardwareRuntime::pixelSizePreset(const QString& cameraId) const
+    {
+        const QString camera = cameraId.trimmed();
+        for (const HardwareConfiguration::PixelSize& preset : m_pixelSizes)
+        {
+            const bool holds = std::all_of(preset.settings.cbegin(), preset.settings.cend(), [&](const ConfigSetting& s)
+            {
+                if (s.device == HardwareConfiguration::coreDevice() && s.property == QStringLiteral("Camera"))
+                {
+                    return s.value == camera;
+                }
+                return const_cast<HardwareRuntime*>(this)->getProperty(s.device, s.property, true) == s.value;
+            });
+            if (holds)
+            {
+                return preset;
+            }
+        }
+        return std::nullopt;
+    }
+
+    double HardwareRuntime::pixelScale(const QString& cameraId) const
+    {
+        const QString camera = cameraId.trimmed();
+        int binning = 1;
+        if (m_registry.device(camera).providerId == m_microManager->descriptor().id)
+        {
+            binning = m_microManager->binning(camera);
+        }
+        else if (Camera* const provider = cameraForDevice(camera))
+        {
+            provider->getBinning(camera, binning);
+        }
+        return binning / m_microManager->magnification();
+    }
+
     double HardwareRuntime::pixelSizeUm(const QString& cameraId) const
     {
-        if (m_registry.device(cameraId).providerId == m_microManager->descriptor().id)
+        const auto preset = pixelSizePreset(cameraId);
+        return preset ? preset->pixelSizeUm * pixelScale(cameraId) : 0.0;
+    }
+
+    std::optional<std::array<double, 6>> HardwareRuntime::pixelSizeAffine(const QString& cameraId) const
+    {
+        const auto preset = pixelSizePreset(cameraId);
+        if (!preset || !preset->affine)
         {
-            return m_microManager->pixelSizeUm(cameraId);
+            return std::nullopt;
         }
-        // The camera of a driver takes the pixel size calibration of the cfg as well, scaled by its
-        // binning as Micro-Manager does
-        int binning = 1;
-        if (Camera* const provider = cameraForDevice(cameraId.trimmed()))
+        std::array<double, 6> affine = *preset->affine;
+        const double scale = pixelScale(cameraId);
+        for (const int i : {0, 1, 3, 4})
         {
-            provider->getBinning(cameraId.trimmed(), binning);
+            affine[i] *= scale;
         }
-        return m_microManager->calibratedPixelSizeUm() * binning;
+        return affine;
+    }
+
+    bool HardwareRuntime::setPixelSize(const QString& cameraId, double pixelSizeUm,
+                                       const std::optional<std::array<double, 4>>& affine, const QString& group,
+                                       const QString& name, QString* errorMessage)
+    {
+        const QString camera = cameraId.trimmed();
+        const QString presetName = name.trimmed();
+        if (!presetName.isEmpty() && !HardwareConfiguration::isValidField(presetName))
+            return editError(errorMessage, QStringLiteral("Invalid preset name"));
+        if (m_configurationPath.isEmpty()) return editError(errorMessage, QStringLiteral("No configuration file is loaded"));
+        QString error;
+        auto document = m_microManager->readConfiguration(m_configurationPath, &error);
+        if (!error.isEmpty()) return editError(errorMessage, error);
+        auto preset = pixelSizePreset(camera);
+        if (pixelSizeUm == 0.0)
+        {
+            if (!preset) return true;
+            document.removePixelSize(preset->name);
+        }
+        else
+        {
+            if (!preset)
+            {
+                // Named after the preset of the group as Micro-Manager names them after the objective,
+                // with the camera in front when another camera has that name already
+                preset = HardwareConfiguration::PixelSize{camera, {{HardwareConfiguration::coreDevice(),
+                                                                    QStringLiteral("Camera"), camera}}};
+                if (!group.trimmed().isEmpty())
+                {
+                    const QString current = currentConfig(group.trimmed());
+                    if (current.isEmpty())
+                        return editError(errorMessage, QStringLiteral("Group %1 has no current preset").arg(group));
+                    for (const ConfigSetting& setting : configSettings(group.trimmed(), current))
+                        preset->settings.append(setting);
+                    const bool taken = std::any_of(m_pixelSizes.cbegin(), m_pixelSizes.cend(),
+                                                   [&](const auto& p) { return p.name == current; });
+                    preset->name = taken ? camera + QLatin1Char(' ') + current : current;
+                }
+            }
+            if (!presetName.isEmpty() && presetName != preset->name)
+            {
+                if (std::any_of(m_pixelSizes.cbegin(), m_pixelSizes.cend(),
+                                [&](const auto& p) { return p.name == presetName; }))
+                    return editError(errorMessage, QStringLiteral("Preset already exists: %1").arg(presetName));
+                document.removePixelSize(preset->name);
+                preset->name = presetName;
+            }
+            const double scale = pixelScale(camera);
+            const double previous = preset->pixelSizeUm;
+            preset->pixelSizeUm = pixelSizeUm / scale;
+            if (affine)
+            {
+                preset->affine = std::array<double, 6>{(*affine)[0] / scale, (*affine)[1] / scale, 0.0,
+                                                       (*affine)[2] / scale, (*affine)[3] / scale, 0.0};
+            }
+            else if (preset->affine && previous > 0.0)
+            {
+                // A size typed in keeps the rotation the calibration measured
+                for (const int i : {0, 1, 3, 4})
+                    (*preset->affine)[i] *= preset->pixelSizeUm / previous;
+            }
+            document.setPixelSize(*preset);
+        }
+        if (!m_microManager->writeConfiguration(document, m_configurationPath, errorMessage)) return false;
+        m_pixelSizes = document.pixelSizes();
+        return true;
     }
 
     // The camera from the property snapshot that a recording takes anyway, by the names that

@@ -15,6 +15,8 @@ namespace scopeone::ui
         Snap,
         Contrast,
         Record,
+        Autofocus,
+        AutoExposure,
         Halt
     };
 

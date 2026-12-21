@@ -940,14 +940,21 @@ class ScopeOne:
         return float(response["pixelSizeUm"])
 
     def set_camera_pixel_size(self, camera: str, pixel_size_um: float,
-                              affine: list[float] | None = None) -> float:
-        """Calibrate the pixel size of camera in µm. 0 returns to the size the hardware
-        configuration gives. affine [a, b, c, d] also sets the camera to stage transform.
-        Returns the size in effect."""
+                              affine: list[float] | None = None, group: str | None = None,
+                              preset: str | None = None) -> float:
+        """Write the pixel size of camera in µm at its current binning into the pixel size preset
+        of the cfg that holds for it, as Micro-Manager keeps them. Without one a preset is added
+        for the camera and, with group, for the current preset of that config group, such as the
+        objective. preset names it, or renames the one that holds. 0 removes the preset.
+        affine [a, b, c, d] also sets the camera to stage transform. Returns the size in effect."""
         request = {"type": "set_camera_pixel_size", "camera": camera,
                    "pixelSizeUm": float(pixel_size_um)}
         if affine is not None:
             request["affine"] = [float(value) for value in affine]
+        if group is not None:
+            request["group"] = group
+        if preset is not None:
+            request["preset"] = preset
         response = self._request(request)
         return float(response["pixelSizeUm"])
 
@@ -1382,6 +1389,18 @@ class ScopeOne:
         )
         return self._experiment_status_result(response)
 
+    def pause_experiment(self, experiment_id: str, paused: bool = True) -> dict:
+        """Hold the running experiment before its next event, or go on with paused=False. The
+        start times of the later events move by the time the pause lasts."""
+        response = self._request(
+            {
+                "type": "pause_experiment",
+                "experimentId": experiment_id,
+                "paused": bool(paused),
+            }
+        )
+        return self._experiment_status_result(response)
+
     def snap(self, camera: str = "All", timeout_ms: int = 120000):
         """Take one new frame of each camera, as the Snap button does, and return it as a
         RecordingSession, which also appears in the gallery."""
@@ -1673,6 +1692,7 @@ class ScopeOne:
             "experimentId": str(response["experimentId"]),
             "state": str(response["state"]),
             "cancelRequested": bool(response.get("cancelRequested", False)),
+            "paused": bool(response.get("paused", False)),
             "document": dict(response["document"]),
         }
         if "sessionId" in response:

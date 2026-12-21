@@ -501,7 +501,8 @@ namespace scopeone::core::internal
                 scopeOneRoles.push_back(setting);
             }
         }
-        const bool filtered = document.removeScopeOneRoles();
+        const bool rolesRemoved = document.removeScopeOneRoles();
+        const bool filtered = document.removePixelSizes() || rolesRemoved;
         if (!loadConfigurationFile(*m_core, configPath, document, filtered, m_adapterSearchPaths, &errorMessage))
         {
             return false;

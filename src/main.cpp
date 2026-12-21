@@ -142,15 +142,11 @@ int main(int argc, char *argv[])
     {
         // The configuration given on the command line is not an operation of the window
         const scopeone::core::ScopeOneCore::ActionScope startupScope;
-        const bool loaded = scopeOneCore->loadConfiguration(parser.value(configOption));
-        if (!loaded)
+        // Core logs the devices it loads, with a copy of the cfg, as load_devices
+        if (!scopeOneCore->loadConfiguration(parser.value(configOption)))
         {
             qWarning().noquote() << scopeOneCore->configurationError();
         }
-        // Left out of the action log, which then did not tell what configuration the session ran
-        scopeOneCore->logAction(QStringLiteral("core"), QStringLiteral("load_config"),
-                                {{QStringLiteral("configPath"), parser.value(configOption)}},
-                                loaded, loaded ? QString() : scopeOneCore->configurationError());
     }
     return app->exec();
 }

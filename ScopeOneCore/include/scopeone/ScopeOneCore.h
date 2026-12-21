@@ -385,12 +385,22 @@ namespace scopeone::core
         QString configuredCamera() const;
         QList<HardwareDeviceDescriptor> hardwareDevices() const;
         QStringList runningPreviewCameraIds() const;
+        // The pixel size and the transform come from the pixel size presets of the cfg, which are
+        // those of Micro-Manager, at the current binning of the camera
         double cameraPixelSizeUm(const QString& cameraId) const;
-        bool setCameraPixelSizeUm(const QString& cameraId, double pixelSizeUm);
+        // The name of the pixel size preset that holds for the camera, empty without one
+        QString cameraPixelSizePreset(const QString& cameraId) const;
         // The 2x2 matrix [a b; c d] as {a, b, c, d} maps a pixel offset from the image centre to the
         // stage move in um that brings that pixel to the centre, as Micro-Manager's PixelSizeAffine
         std::optional<std::array<double, 4>> cameraStageAffine(const QString& cameraId) const;
-        bool setCameraStageAffine(const QString& cameraId, const std::array<double, 4>& affine);
+        // Writes the pixel size, and the transform when given, into the cfg. Without a preset for the
+        // camera one is added that holds for it and, with a group, for the current preset of the group,
+        // as for the objective. A name renames the preset, or names the new one, which is otherwise
+        // named after the preset of the group or the camera. 0 removes the preset.
+        bool setCameraPixelSize(const QString& cameraId, double pixelSizeUm,
+                                const std::optional<std::array<double, 4>>& affine = std::nullopt,
+                                const QString& group = {}, const QString& name = {},
+                                QString* errorMessage = nullptr);
 
         bool startPreview(const QString& cameraIdOrAll);
         bool stopPreview(const QString& cameraIdOrAll, QString* errorMessage = nullptr);
@@ -659,6 +669,12 @@ namespace scopeone::core
                              QString* errorMessage = nullptr);
         bool cancelExperiment(const QString& experimentId,
                               QString* errorMessage = nullptr);
+        // Holds the running experiment before its next event, as pymmcore-plus pauses; the start
+        // times of the later events move by the time the pause lasts. Only an experiment that takes
+        // its images event by event can pause.
+        bool pauseExperiment(const QString& experimentId, bool paused, QString* errorMessage = nullptr);
+        bool experimentCanPause() const;
+        bool experimentPaused() const;
         QString activeExperimentId() const;
         bool experimentCancelRequested() const;
         QStringList experimentIds() const;
@@ -927,7 +943,10 @@ namespace scopeone::core
             std::function<bool(QString*)> command,
             const QString& operation,
             const QJsonObject& parameters,
-            Coalesce coalesce);
+            Coalesce coalesce,
+            std::function<QJsonObject()> position = {});
+        // The step of a load that loads the devices, with what loaded and what failed
+        void logDeviceLoad(const LoadConfigResult& result, bool success, const QString& error);
         bool isPropertyPreInit(const QString& deviceLabel, const QString& name) const;
         void ensureSceneLayer(const QString& layerKey,
                               const QString& sourceId,
@@ -1042,6 +1061,8 @@ namespace scopeone::core
         bool m_configurationOperationRunning{false};
         double m_lightExposureS{0.0};
         QString m_haltReason;
+        // The copy of the cfg in the log folder, taken when its load starts
+        QString m_configurationSnapshot;
         quint64 m_haltCount{0};
         int m_pendingStageCommands{0};
         quint64 m_nextStageCommandId{0};

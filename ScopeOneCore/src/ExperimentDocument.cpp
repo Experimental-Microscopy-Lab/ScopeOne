@@ -974,14 +974,27 @@ namespace scopeone::core
                     }
                 }
             }
-            if ((plan.mdaIntervalMs > 0.0 || !plan.timeIntervalsMs.empty())
-                && plan.framesPerBurst > 1
-                && plan.order.front() != RecordingAxis::Time)
+            // The bursts are a time loop outside every axis, so the planes of a later burst would come
+            // before those of an earlier one in the files when Z or Channel were outside Time
+            const auto axisPosition = [&plan](RecordingAxis axis)
+            {
+                return std::find(plan.order.begin(), plan.order.end(), axis) - plan.order.begin();
+            };
+            if (plan.burstMode && plan.targetBursts > 1
+                && ((plan.zPositions.size() > 1 && axisPosition(RecordingAxis::Z) < axisPosition(RecordingAxis::Time))
+                    || (plan.channels.size() > 1
+                        && axisPosition(RecordingAxis::Channel) < axisPosition(RecordingAxis::Time))))
             {
                 return fail(errorMessage,
-                            QStringLiteral(
-                                "%1.order must place Time first as the outermost axis when mdaIntervalMs is greater than 0 and framesPerBurst is greater than 1")
+                            QStringLiteral("%1.order must place Time outside Z and Channel when there are several bursts")
                                 .arg(path));
+            }
+            // As useq-schema: the autofocus finds the focus that relative Z positions are measured from,
+            // and absolute ones would leave it
+            if (plan.autofocus && !plan.relativeZ && !plan.zPositions.empty())
+            {
+                return fail(errorMessage,
+                            QStringLiteral("%1.autofocus needs relative Z positions").arg(path));
             }
             if (!plan.zPositions.empty() && !axes.contains(static_cast<int>(RecordingAxis::Z)))
             {
@@ -1000,10 +1013,12 @@ namespace scopeone::core
                     return fail(errorMessage,
                                 QStringLiteral("%1.order must contain Channel when channels is not empty").arg(path));
                 }
-                if (plan.channelGroup.trimmed().isEmpty())
+                if (plan.channelGroup.trimmed().isEmpty()
+                    && std::any_of(plan.channels.begin(), plan.channels.end(),
+                                   [](const ChannelSetting& channel) { return channel.group.trimmed().isEmpty(); }))
                 {
                     return fail(errorMessage,
-                                QStringLiteral("%1.channelGroup must name a configuration group when channels is not empty")
+                                QStringLiteral("%1.channelGroup must name a configuration group for the channels without a group of their own")
                                     .arg(path));
                 }
                 if (plan.channels.size() > static_cast<size_t>(kMaximumChannelCount))
@@ -1022,13 +1037,14 @@ namespace scopeone::core
                         return fail(errorMessage,
                                     QStringLiteral("%1.preset must not be empty").arg(channelPath));
                     }
-                    if (presets.contains(channel.preset))
+                    const QString groupPreset = channelGroupOf(plan, channel) + QLatin1Char('\n') + channel.preset;
+                    if (presets.contains(groupPreset))
                     {
                         return fail(errorMessage,
                                     QStringLiteral("%1.preset '%2' is listed more than once")
                                         .arg(channelPath, channel.preset));
                     }
-                    presets.insert(channel.preset);
+                    presets.insert(groupPreset);
                     if (!isFinite(channel.exposureMs) || channel.exposureMs < 0.0)
                     {
                         return fail(errorMessage,
@@ -1318,8 +1334,7 @@ namespace scopeone::core
             const ChannelSetting* channel = nullptr;
             if (plan.channels.empty())
             {
-                if (event.channelIndex != 0 || !event.channelGroup.isEmpty() || !event.channelPreset.isEmpty()
-                    || event.zOffsetUm != 0.0)
+                if (event.channelIndex != 0 || !event.channelGroup.isEmpty() || !event.channelPreset.isEmpty())
                 {
                     return fail(errorMessage,
                                 QStringLiteral("%1 must not reference a channel for a plan without channels")
@@ -1334,62 +1349,41 @@ namespace scopeone::core
                                 QStringLiteral("%1.channelIndex does not reference a plan channel").arg(path));
                 }
                 channel = &plan.channels.at(static_cast<size_t>(event.channelIndex));
-                if (event.channelGroup != plan.channelGroup || event.channelPreset != channel->preset)
+                if (event.channelGroup != channelGroupOf(plan, *channel) || event.channelPreset != channel->preset)
                 {
                     return fail(errorMessage,
                                 QStringLiteral("%1 channel does not match plan.channels[%2]")
                                     .arg(path)
                                     .arg(event.channelIndex));
                 }
-                // With a Z position the offset is part of it, otherwise it is kept apart
-                const bool hasFocus = !plan.zPositions.empty()
-                    || (event.positionIndex >= 0
-                        && static_cast<size_t>(event.positionIndex) < plan.positionZ.size()
-                        && plan.positionZ.at(static_cast<size_t>(event.positionIndex)).has_value());
-                const double expectedOffset = hasFocus ? 0.0 : channel->zOffsetUm;
-                if (!isFinite(event.zOffsetUm) || event.zOffsetUm != expectedOffset)
-                {
-                    return fail(errorMessage,
-                                QStringLiteral("%1.zOffsetUm does not match plan.channels[%2]")
-                                    .arg(path)
-                                    .arg(event.channelIndex));
-                }
             }
 
-            const std::optional<double> positionFocus =
-                event.positionIndex >= 0 && static_cast<size_t>(event.positionIndex) < plan.positionZ.size()
-                    ? plan.positionZ.at(static_cast<size_t>(event.positionIndex))
-                    : std::nullopt;
-            if (plan.zPositions.empty() && !positionFocus)
+            if (event.zIndex < 0
+                || (plan.zPositions.empty() ? event.zIndex != 0
+                                            : static_cast<size_t>(event.zIndex) >= plan.zPositions.size()))
             {
-                if (event.zIndex != 0 || (planned && event.hasZ) || (!event.hasZ && event.z != 0.0))
-                {
-                    return fail(errorMessage,
-                                QStringLiteral("%1 must use the empty Z sentinel for a plan without zPositions")
-                                    .arg(path));
-                }
+                return fail(errorMessage,
+                            QStringLiteral("%1.zIndex does not reference a plan Z position").arg(path));
             }
-            else
+            const EventFocus focus = eventFocus(plan, event.positionIndex, event.zIndex, channel);
+            if (!isFinite(event.zOffsetUm) || event.zOffsetUm != focus.zOffsetUm)
             {
-                if (!event.hasZ
-                    || event.zIndex < 0
-                    || (plan.zPositions.empty() ? event.zIndex != 0
-                                                : static_cast<size_t>(event.zIndex) >= plan.zPositions.size()))
-                {
-                    return fail(errorMessage,
-                                QStringLiteral("%1.zIndex and hasZ do not reference a plan Z position")
-                                    .arg(path));
-                }
-                const double expectedZ = positionFocus.value_or(0.0)
-                    + (plan.zPositions.empty() ? 0.0 : plan.zPositions.at(static_cast<size_t>(event.zIndex)))
-                    + (channel ? channel->zOffsetUm : 0.0);
-                if (planned && event.z != expectedZ)
-                {
-                    return fail(errorMessage,
-                                QStringLiteral("%1.z does not match plan.zPositions[%2]")
-                                    .arg(path)
-                                    .arg(event.zIndex));
-                }
+                return fail(errorMessage,
+                            QStringLiteral("%1.zOffsetUm does not match the plan").arg(path));
+            }
+            if (planned && (event.hasZ != focus.hasZ || (focus.hasZ && event.z != focus.z)))
+            {
+                return fail(errorMessage,
+                            QStringLiteral("%1.z does not match the plan").arg(path));
+            }
+            if (!event.hasZ && event.z != 0.0)
+            {
+                return fail(errorMessage,
+                            QStringLiteral("%1 must use the empty Z sentinel without Z").arg(path));
+            }
+            if (event.focusZUm && !isFinite(*event.focusZUm))
+            {
+                return fail(errorMessage, QStringLiteral("%1.focusZUm must be finite").arg(path));
             }
 
             if (!isFinite(event.exposureMs) || event.exposureMs < 0.0)
@@ -1620,6 +1614,10 @@ namespace scopeone::core
             {
                 object.insert(QStringLiteral("changedByHook"), true);
             }
+            if (event.focusZUm)
+            {
+                object.insert(QStringLiteral("focusZUm"), *event.focusZUm);
+            }
             return canonicalJsonObject(object);
         }
 
@@ -1812,6 +1810,7 @@ namespace scopeone::core
             object.insert(QStringLiteral("order"), order);
             object.insert(QStringLiteral("positions"), positions);
             object.insert(QStringLiteral("zPositions"), zPositions);
+            object.insert(QStringLiteral("relativeZ"), plan.relativeZ);
             if (!plan.channels.empty())
             {
                 QJsonArray channels;
@@ -1830,6 +1829,10 @@ namespace scopeone::core
                     if (!channel.cameraId.isEmpty())
                     {
                         channelObject.insert(QStringLiteral("cameraId"), channel.cameraId);
+                    }
+                    if (!channel.group.isEmpty())
+                    {
+                        channelObject.insert(QStringLiteral("group"), channel.group);
                     }
                     channels.append(canonicalJsonObject(channelObject));
                 }
@@ -1881,7 +1884,8 @@ namespace scopeone::core
                                  const QString& path,
                                  QString* errorMessage)
         {
-            if (!checkObjectFields(withoutOptionalFields(object, {QStringLiteral("cameraId"), QStringLiteral("color")}),
+            if (!checkObjectFields(withoutOptionalFields(object, {QStringLiteral("cameraId"), QStringLiteral("color"),
+                                                                  QStringLiteral("group")}),
                                    {QStringLiteral("preset"),
                                     QStringLiteral("exposureMs"),
                                     QStringLiteral("zOffsetUm"),
@@ -1901,7 +1905,9 @@ namespace scopeone::core
                 || (object.contains(QStringLiteral("cameraId"))
                     && !readString(object, QStringLiteral("cameraId"), parsed.cameraId, path, errorMessage))
                 || (object.contains(QStringLiteral("color"))
-                    && !readString(object, QStringLiteral("color"), parsed.color, path, errorMessage)))
+                    && !readString(object, QStringLiteral("color"), parsed.color, path, errorMessage))
+                || (object.contains(QStringLiteral("group"))
+                    && !readString(object, QStringLiteral("group"), parsed.group, path, errorMessage)))
             {
                 return false;
             }
@@ -2194,6 +2200,7 @@ namespace scopeone::core
         {
             if (!checkObjectFields(withoutOptionalFields(object,
                                                          {QStringLiteral("enablePyramid"),
+                                                          QStringLiteral("relativeZ"),
                                                           QStringLiteral("channelGroup"),
                                                           QStringLiteral("channels"),
                                                           QStringLiteral("keepShutterOpenSlices"),
@@ -2436,6 +2443,14 @@ namespace scopeone::core
                 }
                 parsed.zPositions.push_back(value.toDouble());
             }
+            // A document without relativeZ measured its Z positions from the focus positions of the
+            // positions when they had one
+            parsed.relativeZ = !parsed.positionZ.empty();
+            if (object.contains(QStringLiteral("relativeZ"))
+                && !readBool(object, QStringLiteral("relativeZ"), parsed.relativeZ, path, errorMessage))
+            {
+                return false;
+            }
 
             parsed.autofocus = false;
             parsed.autofocusEveryFrames = 0;
@@ -2585,7 +2600,8 @@ namespace scopeone::core
                                                           QStringLiteral("channelGroup"),
                                                           QStringLiteral("channelPreset"),
                                                           QStringLiteral("zOffsetUm"),
-                                                          QStringLiteral("changedByHook")}),
+                                                          QStringLiteral("changedByHook"),
+                                                          QStringLiteral("focusZUm")}),
                                    {QStringLiteral("sequenceIndex"),
                                     QStringLiteral("burstIndex"),
                                     QStringLiteral("timeIndex"),
@@ -2658,6 +2674,15 @@ namespace scopeone::core
                     && !readBool(object, QStringLiteral("changedByHook"), parsed.changedByHook, path, errorMessage)))
             {
                 return false;
+            }
+            if (object.contains(QStringLiteral("focusZUm")))
+            {
+                double focusZ = 0.0;
+                if (!readDouble(object, QStringLiteral("focusZUm"), focusZ, path, errorMessage))
+                {
+                    return false;
+                }
+                parsed.focusZUm = focusZ;
             }
 
             QJsonArray cameraIds;
@@ -3746,63 +3771,49 @@ namespace scopeone::core
 
     namespace
     {
-        // Marks the events between which the shutter stays open. A block is a run of events
-        // that share the index of every axis slower than the slowest axis that keeps the
-        // shutter open, so the shutter closes whenever one of those slower axes advances.
-        void markShutterBlocks(const ExperimentPlan& plan, QList<AcquisitionEvent>& events)
+        // The Core,Shutter setting of the preset of a channel, empty when it sets none
+        QString channelShutter(const ExperimentPlan& plan, int channelIndex)
         {
-            size_t depth = plan.order.size();
-            for (size_t index = 0; index < plan.order.size(); ++index)
+            if (plan.channels.empty()) return {};
+            for (const ConfigSetting& setting : plan.channels.at(static_cast<size_t>(channelIndex)).presetSettings)
             {
-                const RecordingAxis axis = plan.order.at(index);
-                if ((axis == RecordingAxis::Z && plan.keepShutterOpenSlices
-                     && !plan.zPositions.empty())
-                    || (axis == RecordingAxis::Channel && plan.keepShutterOpenChannels
-                        && !plan.channels.empty()))
+                if (setting.device == QStringLiteral("Core") && setting.property == QStringLiteral("Shutter"))
                 {
-                    depth = index;
-                    break;
+                    return setting.value;
                 }
             }
-            if (depth == plan.order.size() || events.isEmpty())
+            return {};
+        }
+
+        // Marks the events between which the shutter stays open. As in Micro-Manager and useq-schema
+        // it stays open from one event to the next only when every axis that changes between them is
+        // one that keeps it open, and closes for a new position, time point or burst, before the
+        // autofocus and when the channels light the sample through different shutters. Keeping it
+        // open across every axis inside the slowest one that kept it open left it open while the
+        // stage moved to the next position and while a channel changed that was not to keep it open.
+        void markShutterBlocks(const ExperimentPlan& plan, QList<AcquisitionEvent>& events)
+        {
+            if (events.isEmpty())
             {
                 return;
             }
-
-            const auto blockKey = [&plan, depth](const AcquisitionEvent& event)
-            {
-                QList<int> key;
-                for (size_t index = 0; index < depth; ++index)
-                {
-                    switch (plan.order.at(index))
-                    {
-                    case RecordingAxis::Time:
-                        key.append(event.timeIndex);
-                        break;
-                    case RecordingAxis::Z:
-                        key.append(event.zIndex);
-                        break;
-                    case RecordingAxis::XY:
-                        key.append(event.positionIndex);
-                        break;
-                    case RecordingAxis::Channel:
-                        key.append(event.channelIndex);
-                        break;
-                    }
-                }
-                return key;
-            };
-
-            QList<int> previous = blockKey(events.first());
             events.first().openShutterBefore = true;
             for (qsizetype index = 1; index < events.size(); ++index)
             {
-                const QList<int> key = blockKey(events.at(index));
-                if (key != previous)
+                const AcquisitionEvent& previous = events.at(index - 1);
+                const AcquisitionEvent& next = events.at(index);
+                const bool keepOpen = next.burstIndex == previous.burstIndex
+                    && next.timeIndex == previous.timeIndex
+                    && next.positionIndex == previous.positionIndex
+                    && (next.zIndex == previous.zIndex || plan.keepShutterOpenSlices)
+                    && (next.channelIndex == previous.channelIndex
+                        || (plan.keepShutterOpenChannels
+                            && channelShutter(plan, next.channelIndex) == channelShutter(plan, previous.channelIndex)))
+                    && !next.autofocusBefore;
+                if (!keepOpen)
                 {
                     events[index - 1].closeShutterAfter = true;
                     events[index].openShutterBefore = true;
-                    previous = key;
                 }
             }
             events.last().closeShutterAfter = true;
@@ -3811,26 +3822,77 @@ namespace scopeone::core
 
     namespace
     {
-        // The autofocus runs before the first event of each position at a time point
+        // As in Micro-Manager, the autofocus runs before the first event and then whenever the
+        // position or the time point changes from one event to the next, at the time points of
+        // its cadence. A set of the time points and positions already focused skipped a position
+        // that a Z or Channel axis outside XY came back to.
         void markAutofocus(const ExperimentPlan& plan, QList<AcquisitionEvent>& events)
         {
             if (!plan.autofocus)
             {
                 return;
             }
-            QSet<QPair<int, int>> seen;
-            for (AcquisitionEvent& event : events)
+            for (qsizetype index = 0; index < events.size(); ++index)
             {
-                const QPair<int, int> key(event.timeIndex, event.positionIndex);
-                if (seen.contains(key))
-                {
-                    continue;
-                }
-                seen.insert(key);
-                event.autofocusBefore = plan.autofocusEveryFrames <= 1
-                    || event.timeIndex % plan.autofocusEveryFrames == 0;
+                AcquisitionEvent& event = events[index];
+                const AcquisitionEvent* previous = index > 0 ? &events.at(index - 1) : nullptr;
+                event.autofocusBefore = !previous
+                    || ((plan.autofocusEveryFrames <= 1 || event.timeIndex % plan.autofocusEveryFrames == 0)
+                        && (event.positionIndex != previous->positionIndex
+                            || event.timeIndex != previous->timeIndex
+                            || event.burstIndex != previous->burstIndex));
             }
         }
+
+        // The time series of a position starts its own clock when an axis outside Time, such as XY,
+        // comes back to the first time point, as useq-schema resets the event timer
+        void markClockResets(QList<AcquisitionEvent>& events)
+        {
+            for (qsizetype index = 1; index < events.size(); ++index)
+            {
+                events[index].resetClock = events.at(index).timeIndex == 0 && events.at(index - 1).timeIndex != 0;
+            }
+        }
+    }
+
+    QString channelGroupOf(const ExperimentPlan& plan, const ChannelSetting& channel)
+    {
+        return channel.group.isEmpty() ? plan.channelGroup : channel.group;
+    }
+
+    int middleZIndex(const ExperimentPlan& plan)
+    {
+        return static_cast<int>(plan.zPositions.size() / 2);
+    }
+
+    // Relative Z positions and channel offsets are measured from the focus position of the position.
+    // A position without one keeps them as an offset from the focus at the start, which only the
+    // acquisition knows, as Micro-Manager measures them from its reference Z.
+    EventFocus eventFocus(const ExperimentPlan& plan, int positionIndex, int zIndex, const ChannelSetting* channel)
+    {
+        EventFocus focus;
+        const double slice = plan.zPositions.empty() ? 0.0 : plan.zPositions.at(static_cast<size_t>(zIndex));
+        const double channelOffset = channel ? channel->zOffsetUm : 0.0;
+        const std::optional<double> positionZ = positionIndex >= 0
+                && static_cast<size_t>(positionIndex) < plan.positionZ.size()
+            ? plan.positionZ.at(static_cast<size_t>(positionIndex))
+            : std::nullopt;
+        if (!plan.relativeZ && !plan.zPositions.empty())
+        {
+            focus.hasZ = true;
+            focus.z = slice + channelOffset;
+        }
+        else if (positionZ)
+        {
+            focus.hasZ = true;
+            focus.z = *positionZ + slice + channelOffset;
+            focus.zSliceUm = slice + channelOffset;
+        }
+        else
+        {
+            focus.zOffsetUm = slice + channelOffset;
+        }
+        return focus;
     }
 
     QString positionName(const ExperimentPlan& plan, int positionIndex)
@@ -3906,9 +3968,12 @@ namespace scopeone::core
 
     bool planNeedsMdaEvents(const ExperimentPlan& plan, bool hooked)
     {
-        // A series timed by mdaIntervalMs alone streamed preview frames, so its hooks never ran
+        // Only a series of back to back frames streams from the cameras. A series timed by
+        // mdaIntervalMs streamed preview frames and kept the sample lit between its time points,
+        // where Micro-Manager takes one image at each time point.
         return !plan.positions.empty() || !plan.zPositions.empty() || !plan.channels.empty()
-            || !plan.timeIntervalsMs.empty() || (hooked && plan.mdaIntervalMs > 0.0);
+            || !plan.timeIntervalsMs.empty() || plan.autofocus || hooked
+            || (plan.mdaIntervalMs > 0.0 && plan.framesPerBurst > 1);
     }
 
     quint64 omePlaneIndex(const ExperimentPlan& plan, const AcquisitionEvent& event)
@@ -3972,7 +4037,17 @@ namespace scopeone::core
         const int positionCount = plan.positions.empty() ? 1 : static_cast<int>(plan.positions.size());
         const int channelCount = plan.channels.empty() ? 1 : static_cast<int>(plan.channels.size());
         // A channel that does not image the whole Z stack images its middle position
-        const int middleZIndex = (zCount - 1) / 2;
+        const int middleZ = middleZIndex(plan);
+        // Start of each time point after the start of the burst, summed once and not again for
+        // every event
+        std::vector<long double> timeOffsets(static_cast<size_t>(timeCount), 0.0L);
+        for (int time = 1; time < timeCount; ++time)
+        {
+            timeOffsets[static_cast<size_t>(time)] = timeOffsets[static_cast<size_t>(time - 1)]
+                + static_cast<long double>(plan.timeIntervalsMs.empty()
+                                               ? plan.mdaIntervalMs
+                                               : plan.timeIntervalsMs.at(static_cast<size_t>(time - 1)));
+        }
         int timeIndex = 0;
         int zIndex = 0;
         int positionIndex = 0;
@@ -4002,7 +4077,7 @@ namespace scopeone::core
                     ? nullptr
                     : &plan.channels.at(static_cast<size_t>(channelIndex));
                 if (channel
-                    && ((!channel->zStack && zIndex != middleZIndex)
+                    && ((!channel->zStack && zIndex != middleZ)
                         || (channel->skipFrames > 0 && timeIndex % (channel->skipFrames + 1) != 0)))
                 {
                     return;
@@ -4014,56 +4089,32 @@ namespace scopeone::core
                 event.timeIndex = timeIndex;
                 event.zIndex = zIndex;
                 event.positionIndex = positionIndex;
-                const std::optional<double> positionFocus =
-                    static_cast<size_t>(positionIndex) < plan.positionZ.size()
-                        ? plan.positionZ.at(static_cast<size_t>(positionIndex))
-                        : std::nullopt;
                 event.hasXY = !plan.positions.empty();
-                event.hasZ = !plan.zPositions.empty() || positionFocus.has_value();
                 if (event.hasXY)
                 {
                     const QPointF& position = plan.positions.at(static_cast<size_t>(positionIndex));
                     event.x = position.x();
                     event.y = position.y();
                 }
-                if (event.hasZ)
-                {
-                    // The Z positions are offsets from the focus position of the position
-                    event.z = positionFocus.value_or(0.0)
-                        + (plan.zPositions.empty() ? 0.0 : plan.zPositions.at(static_cast<size_t>(zIndex)));
-                }
+                const EventFocus focus = eventFocus(plan, positionIndex, zIndex, channel);
+                event.hasZ = focus.hasZ;
+                event.z = focus.z;
+                event.zOffsetUm = focus.zOffsetUm;
+                event.zSliceUm = focus.zSliceUm;
                 event.exposureMs = plan.exposureMs;
                 if (channel)
                 {
                     event.channelIndex = channelIndex;
-                    event.channelGroup = plan.channelGroup;
+                    event.channelGroup = channelGroupOf(plan, *channel);
                     event.channelPreset = channel->preset;
                     if (channel->exposureMs > 0.0)
                     {
                         event.exposureMs = channel->exposureMs;
                     }
-                    if (event.hasZ)
-                    {
-                        event.z += channel->zOffsetUm;
-                    }
-                    else
-                    {
-                        event.zOffsetUm = channel->zOffsetUm;
-                    }
-                }
-                long double timeOffset = static_cast<long double>(timeIndex)
-                    * static_cast<long double>(plan.mdaIntervalMs);
-                if (!plan.timeIntervalsMs.empty())
-                {
-                    timeOffset = 0.0L;
-                    for (int interval = 0; interval < timeIndex; ++interval)
-                    {
-                        timeOffset += static_cast<long double>(plan.timeIntervalsMs.at(static_cast<size_t>(interval)));
-                    }
                 }
                 const long double minimumStart = static_cast<long double>(burstIndex)
                         * static_cast<long double>(plan.burstIntervalMs)
-                    + timeOffset;
+                    + timeOffsets.at(static_cast<size_t>(timeIndex));
                 event.minimumStartTimeMs = static_cast<qint64>(minimumStart);
                 event.cameraIds = channel && !channel->cameraId.isEmpty()
                     ? QStringList{channel->cameraId}
@@ -4095,8 +4146,9 @@ namespace scopeone::core
             }
         };
         appendEvents(0);
-        markShutterBlocks(plan, events);
         markAutofocus(plan, events);
+        markShutterBlocks(plan, events);
+        markClockResets(events);
         for (AcquisitionEvent& event : events)
         {
             event.hardwareSequencing = plan.hardwareSequencing;

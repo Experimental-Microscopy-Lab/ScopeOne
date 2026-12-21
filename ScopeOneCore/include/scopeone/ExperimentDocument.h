@@ -45,6 +45,8 @@ namespace scopeone::core
     struct ChannelSetting
     {
         QString preset;
+        // Configuration group of the preset. Empty uses the channel group of the plan.
+        QString group;
         // Zero keeps the exposure of the plan
         double exposureMs{0.0};
         // Focus offset of this channel in micrometers
@@ -153,12 +155,16 @@ namespace scopeone::core
         QString stackOrder;
         std::vector<QPointF> positions;
         // Names of the positions and the focus position of each one. Either list is empty or
-        // as long as positions; a position without a name is called Position N and one without
-        // a focus position keeps the focus of the Z positions. With a focus position, the Z
-        // positions are offsets from it.
+        // as long as positions; a position without a name is called Position N. A position with
+        // a focus position moves the focus there.
         std::vector<QString> positionLabels;
         std::vector<std::optional<double>> positionZ;
         std::vector<double> zPositions;
+        // As the Relative Z of Micro-Manager: the Z positions are offsets from the focus position
+        // of the position, or from the focus at the start of the acquisition for a position
+        // without one. Otherwise they are absolute and the focus positions of the positions are
+        // not used for the Z stack.
+        bool relativeZ{false};
         // Configuration group whose presets are the channels
         QString channelGroup;
         std::vector<ChannelSetting> channels;
@@ -167,8 +173,9 @@ namespace scopeone::core
         bool keepShutterOpenSlices{false};
         bool keepShutterOpenChannels{false};
         // Run the autofocus device before the first image of each position at a time point.
-        // With autofocusEveryFrames above 1 it runs at every Nth time point only. The Z
-        // positions that follow are shifted by the distance the autofocus moved the focus.
+        // With autofocusEveryFrames above 1 it runs at every Nth time point only. It focuses at
+        // the focus position the Z positions are offsets from, and the images of that position
+        // are then taken around where it found the focus, so it needs relative Z positions.
         bool autofocus{false};
         int autofocusEveryFrames{0};
         // Let the hardware time the Z slices: the focus device steps through its positions on
@@ -206,9 +213,12 @@ namespace scopeone::core
         int channelIndex{0};
         QString channelGroup;
         QString channelPreset;
-        // Focus offset of the channel from the focus position at the start of the
-        // acquisition, used when the plan has no Z positions of its own
+        // Offset of the image from the focus position at the start of the acquisition, the
+        // relative Z position and the offset of the channel, for an event without its own Z
         double zOffsetUm{0.0};
+        // The part of z that is the relative Z position and the offset of the channel, so that the
+        // autofocus focuses at z - zSliceUm, the focus position of the position. Derived from the plan.
+        double zSliceUm{0.0};
         // The shutter is opened before this event and closed after it. Derived from the plan
         // when the events are built, so it is not part of the experiment document.
         bool openShutterBefore{false};
@@ -217,8 +227,15 @@ namespace scopeone::core
         bool autofocusBefore{false};
         // The Z slices of the plan may be taken in one hardware sequence. Derived from the plan.
         bool hardwareSequencing{false};
+        // The times of this event and the next ones count from its start, as at the start of the
+        // time series of each position when the positions are outside the time points. Derived
+        // from the plan.
+        bool resetClock{false};
         // A hook reply changed X, Y, Z or the exposure, so the coordinates may leave the plan
         bool changedByHook{false};
+        // Where the focus was when the image was taken: the planned Z with the shift the autofocus
+        // found at the position, or the focus an offset of an event without Z was taken from
+        std::optional<double> focusZUm;
     };
 
     struct FrameRecord
@@ -364,6 +381,21 @@ namespace scopeone::core
                                                           QList<DocumentMarkup>& markups);
     // Name of a position as it appears in the output and the OME metadata
     SCOPEONE_CORE_EXPORT QString positionName(const ExperimentPlan& plan, int positionIndex);
+    // Configuration group of the preset of a channel: its own, else the channel group of the plan
+    SCOPEONE_CORE_EXPORT QString channelGroupOf(const ExperimentPlan& plan, const ChannelSetting& channel);
+    // Where the focus goes for an image, as the events of the plan give it
+    struct EventFocus
+    {
+        bool hasZ{false};
+        double z{0.0};
+        double zOffsetUm{0.0};
+        double zSliceUm{0.0};
+    };
+    SCOPEONE_CORE_EXPORT EventFocus eventFocus(const ExperimentPlan& plan, int positionIndex, int zIndex,
+                                               const ChannelSetting* channel);
+    // Index of the Z position that a channel without a Z stack images, the middle one as in
+    // Micro-Manager and useq-schema
+    SCOPEONE_CORE_EXPORT int middleZIndex(const ExperimentPlan& plan);
 
     // Order of the time, Z and channel axes of the plan from the slowest to the fastest
     // changing one, as the letters T, Z and C. Every letter appears exactly once.
@@ -422,7 +454,7 @@ namespace scopeone::core
 
     // Whether the plan needs an event for every image rather than a stream of preview frames.
     // Anything that sets up the hardware between images needs an event for every image, and so
-    // does a timed series while hooks are set, as hooks run only at events.
+    // do a timed series and any series while hooks are set, as hooks run only at events.
     SCOPEONE_CORE_EXPORT bool planNeedsMdaEvents(const ExperimentPlan& plan, bool hooked);
 
     // Position of an event among the planes of one OME image, counting from zero

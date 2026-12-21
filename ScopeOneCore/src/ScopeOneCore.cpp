@@ -699,6 +699,7 @@ namespace
     {
         bool success{false};
         QString errorMessage;
+        QJsonObject position;
     };
 
     // Capture cached device properties for recording metadata
@@ -1306,8 +1307,6 @@ namespace scopeone::core
         bool experimentCancelRequested{false};
         RecordingProgress recordingProgress;
         RecordingWriterStatus recordingWriterStatus;
-        QHash<QString, double> cameraPixelSizesUm;
-        QHash<QString, std::array<double, 4>> cameraStageAffines;
         QString episodeDirectory;
         QMutex processedDeliveryMutex;
         QHash<QString, PendingProcessedFrame> pendingProcessedFrames;
@@ -1586,6 +1585,11 @@ namespace scopeone::core
                 this, &ScopeOneCore::syncLineProfileFromScene);
         m_imageWorkspace = new ImageWorkspace(this, this);
         m_managers->hardwareRuntime = new HardwareRuntime(this);
+        m_managers->hardwareRuntime->setActionLogger(
+            [this](const QString& operation, const QJsonObject& parameters, bool success, const QString& error)
+            {
+                logAction(QStringLiteral("core"), operation, parameters, success, error);
+            });
         connect(m_managers->hardwareRuntime, &HardwareRuntime::devicesChanged,
                 this, [this]()
                 {
@@ -1894,13 +1898,13 @@ namespace scopeone::core
     // Return the effective scale for one camera
     double ScopeOneCore::cameraPixelSizeUm(const QString& cameraId) const
     {
-        const QString camera = cameraId.trimmed();
-        const auto overrideIt = m_managers->cameraPixelSizesUm.constFind(camera);
-        if (overrideIt != m_managers->cameraPixelSizesUm.constEnd())
-        {
-            return overrideIt.value();
-        }
-        return m_managers->hardwareRuntime->pixelSizeUm(camera);
+        return m_managers->hardwareRuntime->pixelSizeUm(cameraId);
+    }
+
+    QString ScopeOneCore::cameraPixelSizePreset(const QString& cameraId) const
+    {
+        const auto preset = m_managers->hardwareRuntime->pixelSizePreset(cameraId);
+        return preset ? preset->name : QString{};
     }
 
     // The scales of the cameras that have one
@@ -1931,59 +1935,50 @@ namespace scopeone::core
         return settings;
     }
 
-    // Assign a session scale override to one camera
-    bool ScopeOneCore::setCameraPixelSizeUm(const QString& cameraId, double pixelSizeUm)
+    bool ScopeOneCore::setCameraPixelSize(const QString& cameraId, double pixelSizeUm,
+                                          const std::optional<std::array<double, 4>>& affine,
+                                          const QString& group, const QString& name, QString* errorMessage)
     {
         const QString camera = cameraId.trimmed();
-        ActionRecord action(this, QStringLiteral("set_camera_pixel_size"),
-                            {{QStringLiteral("camera"), camera}, {QStringLiteral("pixelSizeUm"), pixelSizeUm}});
-        if (camera.isEmpty() || !std::isfinite(pixelSizeUm) || pixelSizeUm < 0.0)
+        QJsonObject parameters{{QStringLiteral("camera"), camera}, {QStringLiteral("pixelSizeUm"), pixelSizeUm}};
+        if (affine)
         {
-            return false;
+            parameters.insert(QStringLiteral("affine"), QJsonArray{(*affine)[0], (*affine)[1], (*affine)[2], (*affine)[3]});
         }
-        if (m_managers->cameraPixelSizesUm.value(camera, 0.0) == pixelSizeUm)
+        if (!group.isEmpty())
         {
-            action.skip();
+            parameters.insert(QStringLiteral("group"), group);
         }
-        if (pixelSizeUm == 0.0)
+        if (!name.isEmpty())
         {
-            m_managers->cameraPixelSizesUm.remove(camera);
+            parameters.insert(QStringLiteral("preset"), name);
         }
-        else
+        QString error;
+        bool ok = false;
         {
-            m_managers->cameraPixelSizesUm.insert(camera, pixelSizeUm);
+            ActionRecord action(this, QStringLiteral("set_camera_pixel_size"), parameters, &error);
+            if (!m_cameraIds.contains(camera) || !std::isfinite(pixelSizeUm) || pixelSizeUm < 0.0
+                || (affine && !std::all_of(affine->begin(), affine->end(), [](double v) { return std::isfinite(v); })))
+            {
+                error = QStringLiteral("Unknown camera, or a pixel size or transform that is not a finite number");
+            }
+            else
+            {
+                ok = action.done(m_managers->hardwareRuntime->setPixelSize(camera, pixelSizeUm, affine, group, name, &error));
+            }
         }
-        return action.done(true);
+        if (errorMessage) *errorMessage = error;
+        return ok;
     }
 
     std::optional<std::array<double, 4>> ScopeOneCore::cameraStageAffine(const QString& cameraId) const
     {
-        const auto it = m_managers->cameraStageAffines.constFind(cameraId.trimmed());
-        if (it == m_managers->cameraStageAffines.constEnd())
+        const auto affine = m_managers->hardwareRuntime->pixelSizeAffine(cameraId);
+        if (!affine)
         {
             return std::nullopt;
         }
-        return it.value();
-    }
-
-    // Assign a session camera to stage transform to one camera
-    bool ScopeOneCore::setCameraStageAffine(const QString& cameraId, const std::array<double, 4>& affine)
-    {
-        const QString camera = cameraId.trimmed();
-        ActionRecord action(this, QStringLiteral("set_camera_stage_affine"),
-                            {{QStringLiteral("camera"), camera},
-                             {QStringLiteral("affine"), QJsonArray{affine[0], affine[1], affine[2], affine[3]}}});
-        if (camera.isEmpty()
-            || !std::all_of(affine.begin(), affine.end(), [](double value) { return std::isfinite(value); }))
-        {
-            return false;
-        }
-        if (cameraStageAffine(camera) == affine)
-        {
-            action.skip();
-        }
-        m_managers->cameraStageAffines.insert(camera, affine);
-        return action.done(true);
+        return std::array<double, 4>{(*affine)[0], (*affine)[1], (*affine)[3], (*affine)[4]};
     }
 
     // Return external device adapter directories searched after the application directory
@@ -2123,6 +2118,7 @@ namespace scopeone::core
     void ScopeOneCore::finishConfigurationLoadFailure(const LoadConfigResult& result,
                                                       const QString& errorMessage)
     {
+        logDeviceLoad(result, false, errorMessage.isEmpty() ? QStringLiteral("Failed to load configuration") : errorMessage);
         m_managers->hardwareRuntime->setConfigurationPath({});
         m_configurationState = ConfigurationState::Failed;
         m_configurationError = errorMessage.isEmpty()
@@ -2134,6 +2130,26 @@ namespace scopeone::core
         finishConfigurationAction(false, m_configurationError);
         emit hardwareConfigurationChanged();
         emit configurationLoadFinished(false, result, m_configurationError);
+    }
+
+    // Whoever asked for the load logs the request, and Core logs what it loaded, so the log tells which
+    // devices ran also after the cfg file changed
+    void ScopeOneCore::logDeviceLoad(const LoadConfigResult& result, bool success, const QString& error)
+    {
+        QJsonArray devices;
+        // The result lists the Micro-Manager devices only, and the devices of ScopeOne drivers were missing
+        for (const HardwareDeviceDescriptor& device : m_managers->hardwareRuntime->devices())
+        {
+            devices.append(QJsonObject{{QStringLiteral("device"), device.deviceId},
+                                       {QStringLiteral("driver"), device.providerId},
+                                       {QStringLiteral("name"), device.name}});
+        }
+        logAction(QStringLiteral("core"), QStringLiteral("load_devices"),
+                  {{QStringLiteral("configPath"), m_managers->hardwareRuntime->configurationPath()},
+                   {QStringLiteral("snapshot"), m_configurationSnapshot},
+                   {QStringLiteral("devices"), devices},
+                   {QStringLiteral("failedDevices"), QJsonArray::fromStringList(result.failedDevices)}},
+                  success, error);
     }
 
     // Logs a load or unload that the app started, when it finishes
@@ -2258,6 +2274,18 @@ namespace scopeone::core
             m_configurationActionParameters = parameters;
         }
         qInfo().noquote() << QStringLiteral("Loading configuration: %1").arg(path);
+        // The cfg as it was loaded, as the file named in the log could be edited later and no longer
+        // tell what ran
+        m_configurationSnapshot.clear();
+        if (!Log::directory().isEmpty())
+        {
+            const QString snapshot = QDateTime::currentDateTime().toString(QStringLiteral("HHmmss")) + QStringLiteral(".cfg");
+            QFile::remove(QDir(Log::directory()).filePath(snapshot));
+            if (QFile::copy(path, QDir(Log::directory()).filePath(snapshot)))
+            {
+                m_configurationSnapshot = snapshot;
+            }
+        }
 
         m_configurationError.clear();
         m_configurationFailedDevices.clear();
@@ -2315,6 +2343,7 @@ namespace scopeone::core
                     m_configurationOperationRunning = false;
                     m_lightExposureS = 0.0;
                     logConfigurationLoaded(result);
+                    logDeviceLoad(result, true, {});
                     finishConfigurationAction(true, {});
                     emit hardwareConfigurationChanged();
                     emit configurationLoadFinished(true, result, {});
@@ -4333,7 +4362,8 @@ namespace scopeone::core
         std::function<bool(QString*)> command,
         const QString& operation,
         const QJsonObject& parameters,
-        Coalesce coalesce)
+        Coalesce coalesce,
+        std::function<QJsonObject()> position)
     {
         const QString label = deviceLabel.trimmed();
         const bool record = !ActionScope::active();
@@ -4357,7 +4387,12 @@ namespace scopeone::core
             --m_pendingStageCommands;
             if (record)
             {
-                recordAction(operation, parameters, task.success, task.errorMessage, coalesce, label);
+                QJsonObject entry = parameters;
+                if (!task.position.isEmpty())
+                {
+                    entry.insert(QStringLiteral("position"), task.position);
+                }
+                recordAction(operation, entry, task.success, task.errorMessage, coalesce, label);
             }
             if (task.success)
             {
@@ -4369,10 +4404,18 @@ namespace scopeone::core
 
         watcher->setFuture(QtConcurrent::run(
             m_hardwareThreadPool.get(),
-            [command = std::move(command)]()
+            [command = std::move(command), position = std::move(position), run = HardwareRuntime::currentRun()]()
             {
+                // The move runs on the hardware pool, which would lose the run of the skill or
+                // mosaic that asked for it, and the device layer then logged nothing
+                const HardwareRuntime::RunContext runContext(run);
                 StageTaskResult task;
                 task.success = command(&task.errorMessage);
+                // A relative move logged only the step, which did not tell where the stage was
+                if (task.success && position)
+                {
+                    task.position = position();
+                }
                 return task;
             }));
         return commandId;
@@ -4387,7 +4430,13 @@ namespace scopeone::core
             return runtime->setRelativeXYPosition(device, dx, dy, errorMessage);
         }, QStringLiteral("move_xy_relative"),
         {{QStringLiteral("device"), device}, {QStringLiteral("dx"), dx}, {QStringLiteral("dy"), dy}},
-        Coalesce::Sum);
+        Coalesce::Sum, [runtime, device]()
+        {
+            double x = 0.0;
+            double y = 0.0;
+            runtime->getXYPosition(device, x, y);
+            return QJsonObject{{QStringLiteral("x"), x}, {QStringLiteral("y"), y}};
+        });
     }
 
     quint64 ScopeOneCore::moveZRelative(const QString& zStageLabel, double dz)
@@ -4398,7 +4447,12 @@ namespace scopeone::core
         {
             return runtime->setRelativeZPosition(device, dz, errorMessage);
         }, QStringLiteral("move_z_relative"),
-        {{QStringLiteral("device"), device}, {QStringLiteral("dz"), dz}}, Coalesce::Sum);
+        {{QStringLiteral("device"), device}, {QStringLiteral("dz"), dz}}, Coalesce::Sum, [runtime, device]()
+        {
+            double z = 0.0;
+            runtime->getZPosition(device, z);
+            return QJsonObject{{QStringLiteral("z"), z}};
+        });
     }
 
     quint64 ScopeOneCore::moveXYTo(const QString& xyStageLabel, double x, double y)
@@ -4587,8 +4641,11 @@ namespace scopeone::core
         // The scope counts per thread, so whether the caller holds one is read here
         const bool inScope = ActionScope::active();
         return QtConcurrent::run(m_hardwareThreadPool.get(),
-                                 [this, operation, parameters, deviceLabel, name, value, inScope]()
+                                 [this, operation, parameters, deviceLabel, name, value, inScope,
+                                  run = HardwareRuntime::currentRun()]()
         {
+            // A skill switches lights inside its scope, and the device layer logs the write under its run
+            const HardwareRuntime::RunContext runContext(run);
             std::optional<ActionScope> scope;
             if (inScope) scope.emplace();
             QString error;
@@ -6365,13 +6422,13 @@ namespace scopeone::core
             ActionLogEntry& last = m_actionLog.last();
             if (coalesce == Coalesce::Sum)
             {
+                // The steps add up, and the position after them is that of the last
                 for (auto it = parameters.constBegin(); it != parameters.constEnd(); ++it)
                 {
-                    if (it.value().isDouble())
-                    {
-                        last.parameters.insert(it.key(), last.parameters.value(it.key()).toDouble()
-                                                             + it.value().toDouble());
-                    }
+                    last.parameters.insert(it.key(), it.value().isDouble()
+                                                         ? QJsonValue(last.parameters.value(it.key()).toDouble()
+                                                                      + it.value().toDouble())
+                                                         : it.value());
                 }
             }
             else
@@ -6584,18 +6641,17 @@ namespace scopeone::core
         };
         if (!plan.channels.empty())
         {
-            if (!availableConfigGroups().contains(plan.channelGroup))
-            {
-                return fail(QStringLiteral("Channel group '%1' is not in the loaded configuration")
-                                .arg(plan.channelGroup));
-            }
-            const QStringList presets = availableConfigs(plan.channelGroup);
+            const QStringList groups = availableConfigGroups();
             for (const ChannelSetting& channel : plan.channels)
             {
-                if (!presets.contains(channel.preset))
+                const QString group = channelGroupOf(plan, channel);
+                if (!groups.contains(group))
                 {
-                    return fail(QStringLiteral("Channel preset '%1' is not in group '%2'")
-                                    .arg(channel.preset, plan.channelGroup));
+                    return fail(QStringLiteral("Channel group '%1' is not in the loaded configuration").arg(group));
+                }
+                if (!availableConfigs(group).contains(channel.preset))
+                {
+                    return fail(QStringLiteral("Channel preset '%1' is not in group '%2'").arg(channel.preset, group));
                 }
             }
         }
@@ -6776,6 +6832,35 @@ namespace scopeone::core
         m_managers->experimentCancelRequested = true;
         stopRecording();
         return action.done(true);
+    }
+
+    bool ScopeOneCore::pauseExperiment(const QString& experimentId, bool paused, QString* errorMessage)
+    {
+        const QString id = experimentId.trimmed();
+        ActionRecord action(this, QStringLiteral("pause_experiment"),
+                            {{QStringLiteral("experimentId"), id}, {QStringLiteral("paused"), paused}}, errorMessage);
+        if (id.isEmpty() || m_managers->activeExperimentId != id)
+        {
+            if (errorMessage) *errorMessage = QStringLiteral("Experiment is not running");
+            return false;
+        }
+        if (!experimentCanPause())
+        {
+            if (errorMessage) *errorMessage = QStringLiteral("Only an experiment that takes its images event by event can pause");
+            return false;
+        }
+        m_managers->recordingManager->setPaused(paused);
+        return action.done(true);
+    }
+
+    bool ScopeOneCore::experimentCanPause() const
+    {
+        return m_managers->recordingManager->runsSequence();
+    }
+
+    bool ScopeOneCore::experimentPaused() const
+    {
+        return m_managers->recordingManager->isPaused();
     }
 
     QString ScopeOneCore::activeExperimentId() const

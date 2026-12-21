@@ -5,6 +5,9 @@
 #include <QPixmap>
 #include <QPolygonF>
 
+#include <cmath>
+#include <numbers>
+
 namespace scopeone::ui
 {
     namespace
@@ -84,6 +87,35 @@ namespace scopeone::ui
                 painter.drawLine(QPointF(8.2, 3.8), QPointF(11.8, 3.8));
                 painter.drawLine(QPointF(11.8, 3.8), QPointF(13.0, 6.0));
                 painter.drawEllipse(QPointF(10.0, 11.0), 3.0, 3.0);
+                break;
+            }
+            case ToolIconKind::Autofocus:
+            {
+                // The corner brackets of a focus frame around a point, as on camera finders
+                const qreal a = 2.5;
+                const qreal b = 17.5;
+                const qreal l = 4.5;
+                painter.drawLine(QPointF(a, a + l), QPointF(a, a));
+                painter.drawLine(QPointF(a, a), QPointF(a + l, a));
+                painter.drawLine(QPointF(b - l, a), QPointF(b, a));
+                painter.drawLine(QPointF(b, a), QPointF(b, a + l));
+                painter.drawLine(QPointF(b, b - l), QPointF(b, b));
+                painter.drawLine(QPointF(b, b), QPointF(b - l, b));
+                painter.drawLine(QPointF(a + l, b), QPointF(a, b));
+                painter.drawLine(QPointF(a, b), QPointF(a, b - l));
+                painter.drawEllipse(QPointF(10.0, 10.0), 2.5, 2.5);
+                break;
+            }
+            case ToolIconKind::AutoExposure:
+            {
+                // A sun, the sign of exposure on cameras: a disc with eight rays
+                painter.drawEllipse(QPointF(10.0, 10.0), 3.5, 3.5);
+                for (int i = 0; i < 8; ++i)
+                {
+                    const qreal angle = i * std::numbers::pi / 4.0;
+                    const QPointF direction(std::cos(angle), std::sin(angle));
+                    painter.drawLine(QPointF(10.0, 10.0) + 6.0 * direction, QPointF(10.0, 10.0) + 8.0 * direction);
+                }
                 break;
             }
             case ToolIconKind::Halt:

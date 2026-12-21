@@ -8,6 +8,7 @@
 #include <QString>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -91,6 +92,28 @@ namespace scopeone::core::internal
 
     public:
         explicit HardwareRuntime(QObject* parent = nullptr);
+
+        // Names the run of Core itself, an experiment, a skill or a mosaic, that the device writes made on
+        // this thread belong to. Core logs the requests of clients and of the window, while the moves and
+        // settings of its own runs went to no log, so each write made inside a run is passed to the action
+        // logger with the run.
+        class RunContext
+        {
+        public:
+            explicit RunContext(const QString& run);
+            ~RunContext();
+            RunContext(const RunContext&) = delete;
+            RunContext& operator=(const RunContext&) = delete;
+
+        private:
+            QString m_previous;
+        };
+        // The run of this thread, empty outside one
+        static QString currentRun();
+        using ActionLogger = std::function<void(const QString& operation, const QJsonObject& parameters,
+                                                bool success, const QString& error)>;
+        void setActionLogger(ActionLogger logger) { m_actionLogger = std::move(logger); }
+        QString configurationPath() const { return m_configurationPath; }
 
         // One camera, or all cameras for "All"
         bool startPreview(const QString& cameraIdOrAll);
@@ -223,6 +246,13 @@ namespace scopeone::core::internal
         bool setDefaultShutterOpen(bool open, QString* errorMessage = nullptr);
         bool hasAutofocus() const;
         bool runAutofocus(QString* errorMessage = nullptr);
+        // The continuous focus of the autofocus device, such as a Perfect Focus System
+        bool isContinuousFocusEnabled() const;
+        bool isContinuousFocusLocked() const;
+        bool enableContinuousFocus(bool enable, QString* errorMessage = nullptr);
+        // The FocusDirection of the cfg for a focus device: 1 when a larger position moves the
+        // objective toward the sample, -1 away from it, 0 unknown
+        int focusDirection(const QString& focusDevice) const;
         long focusSequenceCapacity(const QString& focusDevice) const;
         bool startFocusSequence(const QString& focusDevice,
                                 const std::vector<double>& positions,
@@ -249,7 +279,20 @@ namespace scopeone::core::internal
         CameraFrameDelivery* frameDelivery() { return &m_frameDelivery; }
         SignalSourceManager* signalSourceManager() const { return m_signalSourceManager; }
         DaqDeviceManager* daqDeviceManager() const { return m_daqDeviceManager; }
+        // The pixel size preset of the cfg that holds for the camera: the first whose settings all
+        // hold, as in Micro-Manager, where a setting of the Camera role holds for that camera only
+        std::optional<HardwareConfiguration::PixelSize> pixelSizePreset(const QString& cameraId) const;
+        // The pixel size and the affine of that preset scaled by the binning of the camera and the
+        // magnification, as MMCore scales them
         double pixelSizeUm(const QString& cameraId) const;
+        std::optional<std::array<double, 6>> pixelSizeAffine(const QString& cameraId) const;
+        // Writes the pixel size, and the affine when given, into the preset that holds for the camera,
+        // both measured at its current binning. Without one a preset is added that holds for the
+        // camera and, with a group, for the current preset of the group. A name renames the preset, or
+        // names the new one. 0 removes the preset.
+        bool setPixelSize(const QString& cameraId, double pixelSizeUm,
+                          const std::optional<std::array<double, 4>>& affine, const QString& group,
+                          const QString& name, QString* errorMessage);
         // The camera in ScopeOne's terms, with properties its entry of the device property snapshot
         CameraSettings cameraSettings(const QString& cameraId, const QJsonObject& properties) const;
 
@@ -285,6 +328,10 @@ namespace scopeone::core::internal
         void previewStateChanged(bool running);
 
     private:
+        // Runs write and, inside a run, logs it with the parameters as they are after write
+        template <typename Write>
+        bool logged(const QString& operation, const QJsonObject& parameters, QString* errorMessage, Write write);
+        ActionLogger m_actionLogger;
         // Takes the roles and the limits of the cfg
         void applyRoles(const HardwareConfiguration& document);
         std::optional<HardwareConfiguration::Limit> limit(const QString& device, const QString& property) const;
@@ -296,6 +343,8 @@ namespace scopeone::core::internal
                               QString* errorMessage);
         bool presetSettingsForEdit(const QList<ConfigSetting>& settings, QString* errorMessage) const;
         Camera* cameraForDevice(const QString& logicalId) const;
+        // The binning of the camera over the magnification, by which a pixel size of the cfg scales
+        double pixelScale(const QString& cameraId) const;
         Device* propertyDeviceForDevice(const QString& logicalId) const;
         XYStage* xyStageForDevice(const QString& logicalId) const;
         ZStage* zStageForDevice(const QString& logicalId) const;
@@ -331,6 +380,8 @@ namespace scopeone::core::internal
         QList<HardwareConfiguration::Limit> m_limits;
         std::optional<double> m_lightBudgetS;
         std::optional<double> m_watchdogS;
+        QList<HardwareConfiguration::PixelSize> m_pixelSizes;
+        QHash<QString, int> m_focusDirections;
         // The limits of the last cfg loaded, kept when the path is cleared, as its shutdown
         // settings are applied after that
         QList<HardwareConfiguration::Limit> m_shutdownLimits;
