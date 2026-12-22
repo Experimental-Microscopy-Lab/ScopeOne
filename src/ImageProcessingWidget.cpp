@@ -23,6 +23,7 @@
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineF>
 #include <QLineEdit>
@@ -380,11 +381,6 @@ namespace scopeone::ui
                 }
                 for (const ProcessingParameterDescriptor& parameter : info.descriptor().parameters)
                 {
-                    // A choice with one option, such as the only device of a module, leaves nothing to pick
-                    if (parameter.type == ProcessingParameterType::Choice && parameter.choices.size() < 2)
-                    {
-                        continue;
-                    }
                     QWidget* editor = createEditor(parameter,
                                                    info.parameters().value(parameter.key,
                                                                            parameter.defaultValue),
@@ -451,12 +447,13 @@ namespace scopeone::ui
             {
                 for (auto it = m_descriptors.constBegin(); it != m_descriptors.constEnd(); ++it)
                 {
-                    if (!it->shownWithKey.isEmpty())
-                    {
-                        m_form->setRowVisible(m_editors.value(it.key()),
-                                              it->shownWithValues.contains(
-                                                  editorValue(it->shownWithKey).toInt()));
-                    }
+                    // Hiding the only choice also prevented switching an unavailable GPU back to CPU.
+                    const bool singleChoice = it->type == ProcessingParameterType::Choice
+                        && it->choices.size() == 1 && editorValue(it.key()).isValid();
+                    const bool applicable = it->shownWithKey.isEmpty()
+                        || it->shownWithValues.contains(editorValue(it->shownWithKey).toInt());
+                    const bool onCpu = !it->cpuOnly || editorValue(QStringLiteral("device")) == QVariant(0);
+                    m_form->setRowVisible(m_editors.value(it.key()), !singleChoice && applicable && onCpu);
                 }
             }
 
@@ -541,7 +538,11 @@ namespace scopeone::ui
                 QVariantMap parameters;
                 for (auto it = m_descriptors.constBegin(); it != m_descriptors.constEnd(); ++it)
                 {
-                    parameters.insert(it.key(), editorValue(it.key()));
+                    const QVariant value = editorValue(it.key());
+                    if (value.isValid())
+                    {
+                        parameters.insert(it.key(), value);
+                    }
                 }
                 m_core->setProcessingModuleParameters(m_moduleIndex, parameters, m_cameraId);
                 updateShownRows();
@@ -900,20 +901,15 @@ namespace scopeone::ui
         fillModuleTypes();
         m_moduleTypeCombo->setEditable(true);
         m_moduleTypeCombo->setInsertPolicy(QComboBox::NoInsert);
+        // The default inline completer has no popup to receive the provider delegate.
+        m_moduleTypeCombo->completer()->setCompletionMode(QCompleter::PopupCompletion);
         m_moduleTypeCombo->completer()->setFilterMode(Qt::MatchContains);
         m_moduleTypeCombo->completer()->setCaseSensitivity(Qt::CaseInsensitive);
         m_moduleTypeCombo->setItemDelegate(new ModuleTypeDelegate(m_moduleTypeCombo));
         m_moduleTypeCombo->completer()->popup()->setItemDelegate(new ModuleTypeDelegate(m_moduleTypeCombo));
         m_moduleTypeCombo->lineEdit()->setPlaceholderText(tr("Search or pick a step..."));
-        connect(m_moduleTypeCombo->lineEdit(), &QLineEdit::returnPressed, this, [this]()
-        {
-            const int found = m_moduleTypeCombo->findText(m_moduleTypeCombo->currentText(), Qt::MatchContains);
-            if (found >= 0)
-            {
-                m_moduleTypeCombo->setCurrentIndex(found);
-                onAddModuleClicked();
-            }
-        });
+        m_moduleTypeCombo->lineEdit()->installEventFilter(this);
+        m_moduleTypeCombo->completer()->popup()->installEventFilter(this);
         connect(m_addModuleButton, &QPushButton::clicked, this, &ImageProcessingWidget::onAddModuleClicked);
         addRow->addWidget(m_moduleTypeCombo, 1);
         addRow->addWidget(m_addModuleButton);
@@ -1320,6 +1316,38 @@ namespace scopeone::ui
         m_directProcessingRequest = false;
         m_processingProgress->setVisible(false);
         updateRunButtons();
+    }
+
+    bool ImageProcessingWidget::eventFilter(QObject* watched, QEvent* event)
+    {
+        if (event->type() != QEvent::KeyPress)
+        {
+            return QWidget::eventFilter(watched, event);
+        }
+        const int key = static_cast<QKeyEvent*>(event)->key();
+        if (key != Qt::Key_Return && key != Qt::Key_Enter)
+        {
+            return QWidget::eventFilter(watched, event);
+        }
+
+        // The combo could forward Enter twice, and matching by name lost the selected provider.
+        auto* popup = m_moduleTypeCombo->completer()->popup();
+        int index = m_moduleTypeCombo->currentIndex();
+        if (popup->isVisible() && popup->currentIndex().isValid())
+        {
+            index = m_moduleTypeCombo->findData(popup->currentIndex().data(Qt::UserRole));
+        }
+        else if (m_moduleTypeCombo->itemText(index) != m_moduleTypeCombo->currentText())
+        {
+            index = m_moduleTypeCombo->findText(m_moduleTypeCombo->currentText(), Qt::MatchContains);
+        }
+        popup->hide();
+        if (index >= 0)
+        {
+            m_moduleTypeCombo->setCurrentIndex(index);
+            onAddModuleClicked();
+        }
+        return true;
     }
 
     void ImageProcessingWidget::onAddModuleClicked()
