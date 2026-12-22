@@ -1045,12 +1045,6 @@ namespace scopeone::core
             response.insert(QStringLiteral("sourceRoiValid"), frame.hasSourceRoi());
         }
 
-        struct AsyncProcessResult
-        {
-            scopeone::core::ProcessingResult processed;
-            QString errorMessage;
-        };
-
         QJsonArray savedFramePaths(
             const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session)
         {
@@ -1902,27 +1896,27 @@ namespace scopeone::core
                 return true;
             }
 
-            auto* watcher = new QFutureWatcher<AsyncProcessResult>(this);
-            connect(watcher, &QFutureWatcher<AsyncProcessResult>::finished,
+            auto* watcher = new QFutureWatcher<scopeone::core::ProcessingResult>(this);
+            connect(watcher, &QFutureWatcher<scopeone::core::ProcessingResult>::finished,
                     this, [this, watcher, finish, type]()
             {
-                AsyncProcessResult task = watcher->result();
+                auto processed = watcher->result();
                 QJsonObject response = makeResponse(type, false);
-                task.errorMessage = task.processed.error;
-                if (task.processed.frame.isValid())
+                QString errorMessage = processed.error;
+                if (processed.frame.isValid())
                 {
-                    task.processed.frame = publishExternalApiFrame(
-                        m_scopeonecore, task.processed.frame, task.errorMessage);
+                    processed.frame = publishExternalApiFrame(
+                        m_scopeonecore, processed.frame, errorMessage);
                 }
                 scopeone::core::ImageFrame exportedFrame;
-                if (!task.processed.frame.isValid()
+                if (!processed.frame.isValid()
                     || !exportFrameToSharedMemory(
-                        task.processed.frame, exportedFrame, task.errorMessage))
+                        processed.frame, exportedFrame, errorMessage))
                 {
                     response.insert(QStringLiteral("error"),
-                                    task.errorMessage.isEmpty()
+                                    errorMessage.isEmpty()
                                         ? QStringLiteral("Failed to process frame")
-                                        : task.errorMessage);
+                                        : errorMessage);
                 }
                 else
                 {
@@ -1934,7 +1928,7 @@ namespace scopeone::core
                     addFrameMetadata(response, exportedFrame);
                     // Each with the id of its module as module, as the measurement events of live processing
                     response.insert(QStringLiteral("measurements"),
-                                    QJsonArray::fromVariantList(task.processed.measurements));
+                                    QJsonArray::fromVariantList(processed.measurements));
                 }
                 finish(std::move(response));
                 watcher->deleteLater();
@@ -1943,9 +1937,7 @@ namespace scopeone::core
                 &m_taskPool,
                 [this, inputFrame]()
                 {
-                    AsyncProcessResult task;
-                    task.processed = m_scopeonecore->processFrame(inputFrame);
-                    return task;
+                    return m_scopeonecore->processFrame(inputFrame);
                 }));
             return true;
         }
