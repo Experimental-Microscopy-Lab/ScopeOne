@@ -11,6 +11,8 @@ namespace scopeone::core::internal::clesperanto
         {
             try
             {
+                // Concurrent FFTs of the same size could read a partially written CLIc disk cache.
+                cle::use_cache(false);
                 auto& manager = cle::BackendManager::getInstance();
                 manager.setBackend("opencl");
                 const auto gpus = manager.getBackend().getDevices("gpu");

@@ -86,7 +86,11 @@ namespace scopeone::core::internal::clesperanto
                 // centres the PSF one pixel off, so the result moved by one or two pixels,
                 // depending on the padding. Padding both here, with the PSF centre where CLIc's
                 // shift brings it to the origin, keeps every pixel in place.
-                const auto size = cle::fft::smooth_shape({static_cast<size_t>(width), static_cast<size_t>(height), 1});
+                // A fast FFT size alone left opposite edges adjacent in the circular convolution.
+                const int left = m_psf.cols / 2;
+                const int top = m_psf.rows / 2;
+                const auto size = cle::fft::smooth_shape({static_cast<size_t>(width + 2 * left),
+                                                         static_cast<size_t>(height + 2 * top), 1});
                 const int paddedWidth = static_cast<int>(size[0]);
                 const int paddedHeight = static_cast<int>(size[1]);
                 if (!m_devicePsf || m_devicePsf->width() != size[0] || m_devicePsf->height() != size[1])
@@ -109,8 +113,8 @@ namespace scopeone::core::internal::clesperanto
                 cv::Mat source;
                 frameMatView(workingFrame).convertTo(source, CV_32F);
                 cv::Mat padded;
-                // Mirrored edges instead of zeros, so the deconvolution does not ring at the border
-                cv::copyMakeBorder(source, padded, 0, paddedHeight - height, 0, paddedWidth - width,
+                cv::copyMakeBorder(source, padded, top, paddedHeight - height - top,
+                                   left, paddedWidth - width - left,
                                    cv::BORDER_REFLECT);
                 const auto input = cle::Array::create(size[0], size[1], 1, 2, cle::dType::FLOAT,
                                                       cle::mType::BUFFER, padded.data, gpu());
@@ -119,7 +123,7 @@ namespace scopeone::core::internal::clesperanto
                 cv::Mat deconvolved(paddedHeight, paddedWidth, CV_32F);
                 result->readTo(deconvolved.data);
 
-                return {frameLike(workingFrame, deconvolved(cv::Rect(0, 0, width, height))), {}};
+                return {frameLike(workingFrame, deconvolved(cv::Rect(left, top, width, height))), {}};
             }
             catch (const std::exception& e)
             {
