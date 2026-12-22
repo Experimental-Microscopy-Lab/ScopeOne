@@ -454,7 +454,7 @@ namespace scopeone::core::internal::inference
                                                           []() { return QString(); }})
             // ONNX Runtime picks the device itself through its execution providers, so the module
             // has one implementation with its own Device parameter
-            && core::internal::addBuiltInProcessingModule({QStringLiteral("onnx"), core::internal::ProcessingDevice::CPU,
+            && core::internal::addBuiltInProcessingModule({QStringLiteral("onnx"), core::internal::ProcessingDevice::Fixed,
                                                            nullptr, describe, create});
     }
 }

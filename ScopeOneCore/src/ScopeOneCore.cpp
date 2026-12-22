@@ -852,7 +852,9 @@ namespace scopeone::core
         };
         const auto number = [&integer](const QVariant& value)
         {
-            return integer(value) || value.metaType().id() == QMetaType::Double;
+            // CUDA modules return floats, which recipes read back as JSON numbers.
+            return integer(value) || value.metaType().id() == QMetaType::Double
+                || value.metaType().id() == QMetaType::Float;
         };
         if (integer(actual) && integer(expected))
         {

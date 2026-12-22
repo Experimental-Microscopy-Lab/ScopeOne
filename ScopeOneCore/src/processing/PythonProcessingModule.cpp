@@ -126,7 +126,7 @@ namespace scopeone::core::internal
                 PythonScriptModule module;
                 module.scriptPath = scriptPath;
                 module.scriptId = object.value(QStringLiteral("id")).toString();
-                module.descriptor.id = QStringLiteral("python.") + module.scriptId;
+                module.descriptor.id = pythonModuleId(module.scriptId);
                 module.descriptor.name = object.value(QStringLiteral("name")).toString();
                 for (const QJsonValue& parameter : object.value(QStringLiteral("parameters")).toArray())
                 {

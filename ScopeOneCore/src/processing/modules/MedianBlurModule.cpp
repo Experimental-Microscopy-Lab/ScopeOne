@@ -95,9 +95,11 @@ namespace scopeone::core::internal
         }
     }
 
-    SCOPEONE_REGISTER_PROCESSING_MODULE(
+    SCOPEONE_REGISTER_PROCESSING_MODULE_ON(
         CpuMedianBlurModule,
         "opencv",
+        CPU,
+        nullptr,
         QStringLiteral("opencv.median_blur"),
         QStringLiteral("Median Blur"),
         1,

@@ -43,6 +43,7 @@ namespace scopeone::core::internal
                 : m_id(std::move(id)), m_name(std::move(name)), m_implementations(std::move(implementations))
             {
                 select(static_cast<int>(m_implementations.first().device));
+                m_parameters = m_module->parameters();
             }
 
             QString id() const override { return m_id; }
@@ -50,7 +51,12 @@ namespace scopeone::core::internal
 
             QVariantMap parameters() const override
             {
-                QVariantMap result = m_module ? m_module->parameters() : m_parameters;
+                // Saving just the active implementation lost CPU options such as FFT on the GPU.
+                QVariantMap result = m_parameters;
+                if (m_module)
+                {
+                    result.insert(m_module->parameters());
+                }
                 result.insert(QStringLiteral("device"), m_device);
                 return result;
             }
@@ -61,7 +67,10 @@ namespace scopeone::core::internal
                 rest.remove(QStringLiteral("device"));
                 for (auto it = rest.constBegin(); it != rest.constEnd(); ++it)
                 {
-                    m_parameters.insert(it.key(), it.value());
+                    if (m_parameters.contains(it.key()))
+                    {
+                        m_parameters.insert(it.key(), it.value());
+                    }
                 }
                 if (parameters.contains(QStringLiteral("device"))
                     && parameters.value(QStringLiteral("device")).toInt() != m_device)
@@ -170,7 +179,8 @@ namespace scopeone::core::internal
                     {
                         qFatal("Processing module %s is registered twice on one device", qPrintable(descriptor.id));
                     }
-                    entry->gpu = entry->gpu || module.device == ProcessingDevice::GPU;
+                    // An explicit CPU registration keeps Device in recipes even in builds without CUDA.
+                    entry->selectable = module.device != ProcessingDevice::Fixed;
                     if (!module.available || module.available())
                     {
                         entry->implementations.append({module.device, module.create});
@@ -180,9 +190,9 @@ namespace scopeone::core::internal
                 {
                     std::sort(entry.implementations.begin(), entry.implementations.end(),
                               [](const Implementation& a, const Implementation& b) { return a.device < b.device; });
-                    // A module with a GPU implementation says where it runs, even when this computer
+                    // A module with a device choice says where it runs, even when this computer
                     // has only one of its devices
-                    if (entry.gpu && !entry.implementations.isEmpty())
+                    if (entry.selectable && !entry.implementations.isEmpty())
                     {
                         ProcessingParameterDescriptor device{QStringLiteral("device"), QStringLiteral("Device"),
                                                              ProcessingParameterType::Choice,
@@ -218,7 +228,7 @@ namespace scopeone::core::internal
                     {
                         continue;
                     }
-                    if (!entry.gpu)
+                    if (!entry.selectable)
                     {
                         return entry.implementations.first().create();
                     }
@@ -233,7 +243,7 @@ namespace scopeone::core::internal
             {
                 ProcessingModuleDescriptor descriptor;
                 QList<Implementation> implementations;
-                bool gpu{false};
+                bool selectable{false};
             };
 
             ProcessingProviderDescriptor m_descriptor;

@@ -42,6 +42,7 @@ namespace scopeone::core::internal
 
     enum class ProcessingDevice
     {
+        Fixed = -1,
         CPU,
         GPU
     };
@@ -68,7 +69,7 @@ namespace scopeone::core::internal
 // Adds the CPU implementation of a module with its descriptor to the provider ProviderId. Placed
 // once at the end of the module's source file, so the registry and the processing list need no change.
 #define SCOPEONE_REGISTER_PROCESSING_MODULE(Module, ProviderId, ...)                             \
-    SCOPEONE_REGISTER_PROCESSING_MODULE_ON(Module, ProviderId, CPU, nullptr, __VA_ARGS__)
+    SCOPEONE_REGISTER_PROCESSING_MODULE_ON(Module, ProviderId, Fixed, nullptr, __VA_ARGS__)
 
 // Adds the implementation of a module on Device, which Available says the computer has
 #define SCOPEONE_REGISTER_PROCESSING_MODULE_ON(Module, ProviderId, Device, Available, ...)       \
