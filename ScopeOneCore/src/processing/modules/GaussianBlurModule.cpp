@@ -13,7 +13,7 @@ namespace scopeone::core::internal
     class GaussianBlurModule : public ProcessingModule
     {
     public:
-        QString id() const override { return QStringLiteral("gaussian_blur"); }
+        QString id() const override { return QStringLiteral("opencv.gaussian_blur"); }
         QString name() const override { return "Gaussian Blur"; }
         QVariantMap parameters() const override;
         void setParameters(const QVariantMap& params) override;
@@ -108,7 +108,8 @@ namespace scopeone::core::internal
 {
     SCOPEONE_REGISTER_PROCESSING_MODULE(
         GaussianBlurModule,
-        QStringLiteral("gaussian_blur"),
+        "opencv",
+        QStringLiteral("opencv.gaussian_blur"),
         QStringLiteral("Gaussian Blur"),
         1,
         {integerParameter("kernel_size", "Kernel size", 3, 1, 99, 2),

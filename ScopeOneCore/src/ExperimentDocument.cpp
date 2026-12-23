@@ -1,4 +1,5 @@
 #include "scopeone/ExperimentDocument.h"
+#include "internal/processing/PythonProcessingModule.h"
 
 #include <QFile>
 #include <QJsonArray>
@@ -684,31 +685,6 @@ namespace scopeone::core
         bool parseRecordingAxis(const QString& name, RecordingAxis& axis)
         {
             return parseEnum(kRecordingAxisNames, name, axis);
-        }
-
-        QString processingModuleIdFromDocument(const QString& name)
-        {
-            if (name == QStringLiteral("FFT"))
-            {
-                return QStringLiteral("fft");
-            }
-            if (name == QStringLiteral("BackgroundCalibration"))
-            {
-                return QStringLiteral("background_calibration");
-            }
-            if (name == QStringLiteral("SpatiotemporalBinning"))
-            {
-                return QStringLiteral("spatiotemporal_binning");
-            }
-            if (name == QStringLiteral("GaussianBlur"))
-            {
-                return QStringLiteral("gaussian_blur");
-            }
-            if (name == QStringLiteral("DifferentialRolling"))
-            {
-                return QStringLiteral("differential_rolling");
-            }
-            return name == QStringLiteral("Unknown") ? QString{} : name.trimmed();
         }
 
         bool parseExperimentRunState(const QString& name, ExperimentRunState& state)
@@ -2064,6 +2040,59 @@ namespace scopeone::core
             return true;
         }
 
+        // Provider names changed the ids in saved recipes. Translate both shared and camera steps here.
+        void readProcessingModule(ProcessingModuleRecipe& module, const QString& kind, const QJsonObject& parameters)
+        {
+            module.parameters = variantMapFromJson(parameters);
+            if (!module.script.isEmpty())
+            {
+                module.moduleId = internal::pythonModuleId(kind);
+                return;
+            }
+
+            static const QHash<QString, QString> oldIds{
+                {QStringLiteral("FFT"), QStringLiteral("scopeone.fft")},
+                {QStringLiteral("BackgroundCalibration"), QStringLiteral("scopeone.background_calibration")},
+                {QStringLiteral("SpatiotemporalBinning"), QStringLiteral("scopeone.spatiotemporal_binning")},
+                {QStringLiteral("GaussianBlur"), QStringLiteral("opencv.gaussian_blur")},
+                {QStringLiteral("DifferentialRolling"), QStringLiteral("scopeone.differential_rolling")},
+                {QStringLiteral("iscat.processing"), QStringLiteral("scopeone.iscat")},
+                {QStringLiteral("frequency_domain_filter"), QStringLiteral("scopeone.frequency_filter")},
+                {QStringLiteral("cuda.frequency_filter"), QStringLiteral("scopeone.frequency_filter")},
+                {QStringLiteral("cuda.gaussian_blur"), QStringLiteral("scopeone.gaussian_blur")},
+                {QStringLiteral("onnx_inference"), QStringLiteral("onnx.inference")},
+                {QStringLiteral("fft"), QStringLiteral("scopeone.fft")},
+                {QStringLiteral("ifft"), QStringLiteral("scopeone.ifft")},
+                {QStringLiteral("mask"), QStringLiteral("scopeone.mask")},
+                {QStringLiteral("background_calibration"), QStringLiteral("scopeone.background_calibration")},
+                {QStringLiteral("spatiotemporal_binning"), QStringLiteral("scopeone.spatiotemporal_binning")},
+                {QStringLiteral("differential_rolling"), QStringLiteral("scopeone.differential_rolling")},
+                {QStringLiteral("gaussian_blur"), QStringLiteral("opencv.gaussian_blur")},
+                {QStringLiteral("threshold"), QStringLiteral("opencv.threshold")},
+            };
+            module.moduleId = oldIds.value(kind, kind);
+            if (kind == QStringLiteral("onnx_inference") && module.parameters.contains(QStringLiteral("provider")))
+            {
+                module.parameters.insert(QStringLiteral("device"), module.parameters.take(QStringLiteral("provider")));
+            }
+            if (kind == QStringLiteral("cuda.gaussian_blur") || kind == QStringLiteral("cuda.frequency_filter"))
+            {
+                module.parameters.insert(QStringLiteral("device"), 1);
+            }
+            if (module.moduleId == QStringLiteral("scopeone.frequency_filter"))
+            {
+                // CPU builds omitted device and GPU steps omitted the CPU FFT choice.
+                if (!module.parameters.contains(QStringLiteral("device")))
+                {
+                    module.parameters.insert(QStringLiteral("device"), 0);
+                }
+                if (!module.parameters.contains(QStringLiteral("fft")))
+                {
+                    module.parameters.insert(QStringLiteral("fft"), 1);
+                }
+            }
+        }
+
         bool parseProcessingModules(const QJsonArray& modules,
                                     QList<ProcessingModuleRecipe>& parsed,
                                     const QString& path,
@@ -2122,8 +2151,8 @@ namespace scopeone::core
                 {
                     return false;
                 }
-                module.moduleId = processingModuleIdFromDocument(kindName);
-                if (module.moduleId.isEmpty())
+                kindName = kindName.trimmed();
+                if (kindName.isEmpty() || kindName == QStringLiteral("Unknown"))
                 {
                     return fail(errorMessage,
                                 QStringLiteral("%1.kind has unknown processing module name '%2'")
@@ -2136,7 +2165,7 @@ namespace scopeone::core
                                     .arg(modulePath)
                                     .arg(module.schemaVersion));
                 }
-                module.parameters = variantMapFromJson(parameters);
+                readProcessingModule(module, kindName, parameters);
                 parsed.append(module);
             }
             return true;

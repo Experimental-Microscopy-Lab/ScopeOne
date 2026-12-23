@@ -21,7 +21,7 @@ def mask(shape, min_size, max_size, kind):
     return (np.exp(-r2 * min_size**2 / 2) - np.exp(-r2 * max_size**2 / 2)).astype(np.float32)
 
 
-@module("example.python.frequency_filter", "Frequency Filter",
+@module("frequency_filter", "Frequency Filter",
         Real("min_feature_size", "Min feature size", 2.0, 0.0, 1000.0, 0.1),
         Real("max_feature_size", "Max feature size", 10.0, 0.0, 1000.0, 0.1),
         Choice("filter_kind", "Filter kind", 0, [("Smooth", 0), ("Hard", 1)]))

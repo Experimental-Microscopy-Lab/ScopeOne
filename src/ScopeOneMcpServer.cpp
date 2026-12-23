@@ -1191,35 +1191,14 @@ namespace
                 }),
                 {QStringLiteral("layerKey")}),
             makeTool(
-                QStringLiteral("session_process_frame"),
-                QStringLiteral("Process one retained session frame and export it to shared memory"),
-                inputProperties({
-                    {QStringLiteral("sessionId"),
-                     inputProperty(QStringLiteral("string"), QStringLiteral("Recording session ID"))},
-                    {QStringLiteral("camera"),
-                     inputProperty(QStringLiteral("string"), QStringLiteral("Camera ID"))},
-                    {QStringLiteral("index"),
-                     withMinimum(inputProperty(QStringLiteral("integer"), QStringLiteral("Frame index")), 0.0)},
-                    {QStringLiteral("startModuleIndex"),
-                     withMinimum(inputProperty(QStringLiteral("integer"), QStringLiteral("First module to run")), 0.0)},
-                    {QStringLiteral("endModuleIndex"),
-                     withMinimum(inputProperty(QStringLiteral("integer"), QStringLiteral("Last module to run")), 0.0)}
-                }),
-                {QStringLiteral("sessionId"), QStringLiteral("camera"), QStringLiteral("index")},
-                ToolAccess::StateChanging),
-            makeTool(
                 QStringLiteral("frame_mapping_info"),
                 QStringLiteral("Read shared frame mapping name, size, header, and pixel format information")),
             makeTool(
                 QStringLiteral("process_frame_mapping"),
-                QStringLiteral("Process the frame currently stored in shared memory"),
+                QStringLiteral("Process the frame in shared memory as the live processing would, returning the measurements of the modules"),
                 inputProperties({
                     {QStringLiteral("camera"),
-                     inputProperty(QStringLiteral("string"), QStringLiteral("Optional frame camera ID"))},
-                    {QStringLiteral("startModuleIndex"),
-                     withMinimum(inputProperty(QStringLiteral("integer"), QStringLiteral("First module to run")), 0.0)},
-                    {QStringLiteral("endModuleIndex"),
-                     withMinimum(inputProperty(QStringLiteral("integer"), QStringLiteral("Last module to run")), 0.0)}
+                     inputProperty(QStringLiteral("string"), QStringLiteral("Optional frame camera ID"))}
                 }),
                 {},
                 ToolAccess::StateChanging),

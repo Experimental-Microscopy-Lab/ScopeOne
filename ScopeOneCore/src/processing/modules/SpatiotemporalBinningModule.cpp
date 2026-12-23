@@ -24,7 +24,7 @@ namespace scopeone::core::internal
             Skip = 4
         };
 
-        QString id() const override { return QStringLiteral("spatiotemporal_binning"); }
+        QString id() const override { return QStringLiteral("scopeone.spatiotemporal_binning"); }
         QString name() const override { return "Spatiotemporal Binning"; }
         QVariantMap parameters() const override;
         void setParameters(const QVariantMap& params) override;
@@ -536,7 +536,8 @@ namespace scopeone::core::internal
 {
     SCOPEONE_REGISTER_PROCESSING_MODULE(
         SpatiotemporalBinningModule,
-        QStringLiteral("spatiotemporal_binning"),
+        "scopeone",
+        QStringLiteral("scopeone.spatiotemporal_binning"),
         QStringLiteral("Spatiotemporal Binning"),
         1,
         {integerParameter("spatial_bin_x", "Spatial X", 1, 1, 64),

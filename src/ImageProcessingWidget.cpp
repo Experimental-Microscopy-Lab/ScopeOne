@@ -23,6 +23,7 @@
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineF>
 #include <QLineEdit>
@@ -39,6 +40,7 @@
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QSpinBox>
+#include <QStyledItemDelegate>
 #include <QStackedWidget>
 #include <QVBoxLayout>
 #include <QMouseEvent>
@@ -55,6 +57,37 @@ namespace scopeone::ui
         using ProcessingModuleInfo = scopeone::core::ScopeOneCore::ProcessingModuleInfo;
         using ProcessingParameterDescriptor = scopeone::core::ProcessingParameterDescriptor;
         using ProcessingParameterType = scopeone::core::ProcessingParameterType;
+
+        constexpr int kProviderRole = Qt::UserRole + 1;
+
+        // Shows a step's name on the left and its library dimmed on the right, so the names line up
+        // and the libraries form a column of their own
+        class ModuleTypeDelegate final : public QStyledItemDelegate
+        {
+        public:
+            using QStyledItemDelegate::QStyledItemDelegate;
+
+            void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+            {
+                QStyledItemDelegate::paint(painter, option, index);
+                QStyleOptionViewItem item(option);
+                initStyleOption(&item, index);
+                const QRect textRect = item.widget->style()->subElementRect(QStyle::SE_ItemViewItemText, &item, item.widget);
+                painter->save();
+                painter->setPen(item.palette.color((item.state & QStyle::State_Selected) ? QPalette::HighlightedText
+                                                                                          : QPalette::PlaceholderText));
+                painter->drawText(textRect.adjusted(0, 0, -6, 0), Qt::AlignRight | Qt::AlignVCenter,
+                                  index.data(kProviderRole).toString());
+                painter->restore();
+            }
+
+            QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
+            {
+                QSize size = QStyledItemDelegate::sizeHint(option, index);
+                size.rwidth() += option.fontMetrics.horizontalAdvance(index.data(kProviderRole).toString()) + 24;
+                return size;
+            }
+        };
 
         // Size a push button to its text instead of the style's minimum button width
         void fitButtonToText(QPushButton* button)
@@ -334,7 +367,7 @@ namespace scopeone::ui
                 auto* layout = new QVBoxLayout(this);
                 auto* group = new QGroupBox(info.name(), this);
                 auto* form = new QFormLayout(group);
-                if (info.descriptor().id == QStringLiteral("mask"))
+                if (info.descriptor().id == QStringLiteral("scopeone.mask"))
                 {
                     auto* preview = new MaskPreviewWidget(group);
                     preview->setParameters(info.parameters());
@@ -414,12 +447,13 @@ namespace scopeone::ui
             {
                 for (auto it = m_descriptors.constBegin(); it != m_descriptors.constEnd(); ++it)
                 {
-                    if (!it->shownWithKey.isEmpty())
-                    {
-                        m_form->setRowVisible(m_editors.value(it.key()),
-                                              it->shownWithValues.contains(
-                                                  editorValue(it->shownWithKey).toInt()));
-                    }
+                    // Hiding the only choice also prevented switching an unavailable GPU back to CPU.
+                    const bool singleChoice = it->type == ProcessingParameterType::Choice
+                        && it->choices.size() == 1 && editorValue(it.key()).isValid();
+                    const bool applicable = it->shownWithKey.isEmpty()
+                        || it->shownWithValues.contains(editorValue(it->shownWithKey).toInt());
+                    const bool onCpu = !it->cpuOnly || editorValue(QStringLiteral("device")) == QVariant(0);
+                    m_form->setRowVisible(m_editors.value(it.key()), !singleChoice && applicable && onCpu);
                 }
             }
 
@@ -504,7 +538,11 @@ namespace scopeone::ui
                 QVariantMap parameters;
                 for (auto it = m_descriptors.constBegin(); it != m_descriptors.constEnd(); ++it)
                 {
-                    parameters.insert(it.key(), editorValue(it.key()));
+                    const QVariant value = editorValue(it.key());
+                    if (value.isValid())
+                    {
+                        parameters.insert(it.key(), value);
+                    }
                 }
                 m_core->setProcessingModuleParameters(m_moduleIndex, parameters, m_cameraId);
                 updateShownRows();
@@ -863,18 +901,15 @@ namespace scopeone::ui
         fillModuleTypes();
         m_moduleTypeCombo->setEditable(true);
         m_moduleTypeCombo->setInsertPolicy(QComboBox::NoInsert);
+        // The default inline completer has no popup to receive the provider delegate.
+        m_moduleTypeCombo->completer()->setCompletionMode(QCompleter::PopupCompletion);
         m_moduleTypeCombo->completer()->setFilterMode(Qt::MatchContains);
         m_moduleTypeCombo->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+        m_moduleTypeCombo->setItemDelegate(new ModuleTypeDelegate(m_moduleTypeCombo));
+        m_moduleTypeCombo->completer()->popup()->setItemDelegate(new ModuleTypeDelegate(m_moduleTypeCombo));
         m_moduleTypeCombo->lineEdit()->setPlaceholderText(tr("Search or pick a step..."));
-        connect(m_moduleTypeCombo->lineEdit(), &QLineEdit::returnPressed, this, [this]()
-        {
-            const int found = m_moduleTypeCombo->findText(m_moduleTypeCombo->currentText(), Qt::MatchContains);
-            if (found >= 0)
-            {
-                m_moduleTypeCombo->setCurrentIndex(found);
-                onAddModuleClicked();
-            }
-        });
+        m_moduleTypeCombo->lineEdit()->installEventFilter(this);
+        m_moduleTypeCombo->completer()->popup()->installEventFilter(this);
         connect(m_addModuleButton, &QPushButton::clicked, this, &ImageProcessingWidget::onAddModuleClicked);
         addRow->addWidget(m_moduleTypeCombo, 1);
         addRow->addWidget(m_addModuleButton);
@@ -1283,6 +1318,38 @@ namespace scopeone::ui
         updateRunButtons();
     }
 
+    bool ImageProcessingWidget::eventFilter(QObject* watched, QEvent* event)
+    {
+        if (event->type() != QEvent::KeyPress)
+        {
+            return QWidget::eventFilter(watched, event);
+        }
+        const int key = static_cast<QKeyEvent*>(event)->key();
+        if (key != Qt::Key_Return && key != Qt::Key_Enter)
+        {
+            return QWidget::eventFilter(watched, event);
+        }
+
+        // The combo could forward Enter twice, and matching by name lost the selected provider.
+        auto* popup = m_moduleTypeCombo->completer()->popup();
+        int index = m_moduleTypeCombo->currentIndex();
+        if (popup->isVisible() && popup->currentIndex().isValid())
+        {
+            index = m_moduleTypeCombo->findData(popup->currentIndex().data(Qt::UserRole));
+        }
+        else if (m_moduleTypeCombo->itemText(index) != m_moduleTypeCombo->currentText())
+        {
+            index = m_moduleTypeCombo->findText(m_moduleTypeCombo->currentText(), Qt::MatchContains);
+        }
+        popup->hide();
+        if (index >= 0)
+        {
+            m_moduleTypeCombo->setCurrentIndex(index);
+            onAddModuleClicked();
+        }
+        return true;
+    }
+
     void ImageProcessingWidget::onAddModuleClicked()
     {
         if (!m_scopeonecore->addProcessingModule(m_moduleTypeCombo->currentData().toString(), m_targetCamera))
@@ -1517,15 +1584,23 @@ namespace scopeone::ui
         storePresets(settings, presets);
     }
 
-    // The steps are listed by name as Core sorts them, and the box finds them by any part of the name
+    // The steps are listed by name as Core sorts them, each with its provider beside it, so the versions
+    // of one operation are listed together, and the box finds them by any part of the name
     void ImageProcessingWidget::fillModuleTypes()
     {
         const QString current = m_moduleTypeCombo->currentData().toString();
         const QSignalBlocker blocker(m_moduleTypeCombo);
         m_moduleTypeCombo->clear();
+        QHash<QString, QString> providerNames;
+        for (const scopeone::core::ProcessingProviderDescriptor& provider : m_scopeonecore->processingProviders())
+        {
+            providerNames.insert(provider.id, provider.name);
+        }
         for (const ProcessingModuleDescriptor& descriptor : m_scopeonecore->availableProcessingModules())
         {
             m_moduleTypeCombo->addItem(descriptor.name, descriptor.id);
+            m_moduleTypeCombo->setItemData(m_moduleTypeCombo->count() - 1, providerNames.value(descriptor.providerId),
+                                           kProviderRole);
         }
         m_moduleTypeCombo->setCurrentIndex((std::max)(0, m_moduleTypeCombo->findData(current)));
     }

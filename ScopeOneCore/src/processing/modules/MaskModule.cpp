@@ -14,7 +14,7 @@ namespace scopeone::core::internal
     class MaskModule final : public ProcessingModule
     {
     public:
-        QString id() const override { return QStringLiteral("mask"); }
+        QString id() const override { return QStringLiteral("scopeone.mask"); }
         QString name() const override { return QStringLiteral("Mask"); }
         QVariantMap parameters() const override;
         void setParameters(const QVariantMap& parameters) override;
@@ -330,7 +330,8 @@ namespace scopeone::core::internal
 {
     SCOPEONE_REGISTER_PROCESSING_MODULE(
         MaskModule,
-        QStringLiteral("mask"),
+        "scopeone",
+        QStringLiteral("scopeone.mask"),
         QStringLiteral("Mask"),
         1,
         {choiceParameter("shape", "Shape", 0, {"Ellipse", "Rectangle", "Annulus"}),

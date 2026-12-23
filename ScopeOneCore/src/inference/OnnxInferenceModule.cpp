@@ -126,7 +126,7 @@ namespace scopeone::core::internal::inference
 {
     QString OnnxInferenceModule::id() const
     {
-        return QStringLiteral("onnx_inference");
+        return QStringLiteral("onnx.inference");
     }
 
     QString OnnxInferenceModule::name() const
@@ -137,7 +137,7 @@ namespace scopeone::core::internal::inference
     QVariantMap OnnxInferenceModule::parameters() const
     {
         return {{QStringLiteral("model_path"), m_modelPath},
-                {QStringLiteral("provider"), m_provider},
+                {QStringLiteral("device"), m_provider},
                 {QStringLiteral("layout"), m_layout},
                 {QStringLiteral("input_scale"), m_inputScale},
                 {QStringLiteral("input_mean"), m_inputMean},
@@ -149,7 +149,7 @@ namespace scopeone::core::internal::inference
     {
         const QString modelPath = parameters.value(QStringLiteral("model_path"),
                                                    m_modelPath).toString();
-        const int provider = parameters.value(QStringLiteral("provider"), m_provider).toInt();
+        const int provider = parameters.value(QStringLiteral("device"), m_provider).toInt();
         const int layout = parameters.value(QStringLiteral("layout"), m_layout).toInt();
         const double inputScale = parameters.value(QStringLiteral("input_scale"),
                                                    m_inputScale).toDouble();
@@ -367,7 +367,7 @@ namespace scopeone::core::internal::inference
 {
     namespace
     {
-        QList<core::ProcessingModuleDescriptor> descriptors()
+        core::ProcessingModuleDescriptor describe()
         {
             core::ProcessingParameterDescriptor modelPath{
                 QStringLiteral("model_path"),
@@ -378,25 +378,25 @@ namespace scopeone::core::internal::inference
 
             // The CPU package of ONNX Runtime has no CUDA provider, and offering CUDA there only
             // failed when the model was loaded
-            QList<core::ProcessingParameterChoice> providers{{QStringLiteral("CPU"), 0}};
+            QList<core::ProcessingParameterChoice> devices{{QStringLiteral("CPU"), 0}};
             if (cudaProviderAvailable())
             {
-                providers.append({QStringLiteral("CUDA"), 1});
+                devices.append({QStringLiteral("GPU"), 1});
             }
 
-            return {{QStringLiteral("onnx_inference"),
+            return {QStringLiteral("onnx.inference"),
          QStringLiteral("ONNX Inference"),
          2,
          {modelPath,
-          {QStringLiteral("provider"),
-           QStringLiteral("Provider"),
+          {QStringLiteral("device"),
+           QStringLiteral("Device"),
            scopeone::core::ProcessingParameterType::Choice,
            0,
            {},
            {},
            {},
            0,
-           providers},
+           devices},
           {QStringLiteral("layout"),
            QStringLiteral("Layout"),
            scopeone::core::ProcessingParameterType::Choice,
@@ -441,30 +441,20 @@ namespace scopeone::core::internal::inference
            {},
            0,
            {{QStringLiteral("Image"), 0},
-            {QStringLiteral("Input - Output"), 1}}}}}};
+            {QStringLiteral("Input - Output"), 1}}}}};
         }
 
-        std::unique_ptr<core::ProcessingModule> create(const QString& moduleId)
+        std::unique_ptr<core::ProcessingModule> create()
         {
-            if (moduleId == QStringLiteral("onnx_inference"))
-            {
-                return std::make_unique<OnnxInferenceModule>();
-            }
-            return {};
-        }
-
-        // The descriptor asks ONNX Runtime for its providers, so it is made when a registry is
-        // built and not while Core is loaded
-        void registerInferenceProcessingModules(core::internal::ProcessingModuleRegistry& registry)
-        {
-            for (const core::ProcessingModuleDescriptor& descriptor : descriptors())
-            {
-                const QString id = descriptor.id;
-                registry.registerBuiltIn(descriptor, [id]() { return create(id); });
-            }
+            return std::make_unique<OnnxInferenceModule>();
         }
 
         [[maybe_unused]] const bool registered =
-            core::internal::addProcessingModuleRegistration(registerInferenceProcessingModules);
+            core::internal::addBuiltInProcessingProvider({QStringLiteral("onnx"), QStringLiteral("ONNX Runtime"),
+                                                          []() { return QString(); }})
+            // ONNX Runtime picks the device itself through its execution providers, so the module
+            // has one implementation with its own Device parameter
+            && core::internal::addBuiltInProcessingModule({QStringLiteral("onnx"), core::internal::ProcessingDevice::Fixed,
+                                                           nullptr, describe, create});
     }
 }

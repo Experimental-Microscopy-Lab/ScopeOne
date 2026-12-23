@@ -11,6 +11,7 @@
 /ScopeOneCore/external/*
 !/ScopeOneCore/external/ScopeWriter/
 !/ScopeOneCore/external/ScopeWriter/**
+!/ScopeOneCore/external/CLIc
 /ScopeOneCore/python/*
 !/ScopeOneCore/python/napari-scopeone/
 /ScopeOneCore/python/napari-scopeone/src/*.egg-info/

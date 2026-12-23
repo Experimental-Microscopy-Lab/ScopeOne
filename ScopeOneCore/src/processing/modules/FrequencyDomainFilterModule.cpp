@@ -48,7 +48,7 @@ namespace scopeone::core::internal
             Half
         };
 
-        QString id() const override { return QStringLiteral("frequency_domain_filter"); }
+        QString id() const override { return QStringLiteral("scopeone.frequency_filter"); }
         QString name() const override { return QStringLiteral("Frequency Domain Filter"); }
         QVariantMap parameters() const override;
         void setParameters(const QVariantMap& parameters) override;
@@ -394,9 +394,12 @@ namespace scopeone::core::internal
 
 namespace scopeone::core::internal
 {
-    SCOPEONE_REGISTER_PROCESSING_MODULE(
+    SCOPEONE_REGISTER_PROCESSING_MODULE_ON(
         FrequencyDomainFilterModule,
-        QStringLiteral("frequency_domain_filter"),
+        "scopeone",
+        CPU,
+        nullptr,
+        QStringLiteral("scopeone.frequency_filter"),
         QStringLiteral("Frequency Domain Filter"),
         1,
         {choiceParameter("output_mode", "Output", 2,
@@ -409,6 +412,6 @@ namespace scopeone::core::internal
                    "output_mode", {1, 2}),
          shownWhen(choiceParameter("filter_kind", "Filter kind", 0, {"Smooth", "Hard"}),
                    "output_mode", {1, 2}),
-         shownWhen(choiceParameter("fft", "FFT", 1, {"OpenCV", "pocketfft"}),
-                   "output_mode", {2})})
+         cpuOnly(shownWhen(choiceParameter("fft", "FFT", 1, {"OpenCV", "pocketfft"}),
+                           "output_mode", {2}))})
 }

@@ -43,15 +43,31 @@ namespace scopeone::core
         // Shown only while the choice parameter shownWithKey has one of shownWithValues
         QString shownWithKey;
         QList<int> shownWithValues;
+        bool cpuOnly{false};
     };
 
     struct ProcessingModuleDescriptor
     {
+        // The id of its provider, a dot and the operation, such as opencv.gaussian_blur
         QString id;
         QString name;
         int schemaVersion{1};
         QList<ProcessingParameterDescriptor> parameters;
         bool resettable{false};
+        // Set by the registry from the provider that offers the module
+        QString providerId;
+    };
+
+    // A source of processing modules: a library whose operations become modules, ScopeOne's own
+    // algorithms, or the user's Python scripts. The modules of one that is unavailable are not offered.
+    struct ProcessingProviderDescriptor
+    {
+        QString id;
+        QString name;
+        // Why the provider cannot be used on this computer, empty when it can
+        QString unavailableReason;
+
+        bool available() const { return unavailableReason.isEmpty(); }
     };
 
     struct ComplexFrame

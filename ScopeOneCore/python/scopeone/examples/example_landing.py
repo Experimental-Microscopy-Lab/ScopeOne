@@ -31,8 +31,8 @@ scope = ScopeOne()
 camera = scope.camera_ids()[0]
 scope.set_property(camera, "Pattern", "iSCAT Landing")
 scope.add_python_script(str(Path(__file__).with_name("processing_landing.py")))
-iscat = scope.add_processing_module("iscat.processing", {"mode": 2, "frames": 32, "contrast_gain": GAIN})
-landing = scope.add_processing_module("example.python.landing", {"gain": GAIN})
+iscat = scope.add_processing_module("scopeone.iscat", {"mode": 2, "frames": 32, "contrast_gain": GAIN})
+landing = scope.add_processing_module("python.landing", {"gain": GAIN})
 scope.set_triggers([{"measurement": "landing", "camera": camera, "compare": "above",
                      "threshold": THRESHOLD, "action": "record", "frames": 200,
                      "preTriggerFrames": 50, "cooldownMs": 2000}])

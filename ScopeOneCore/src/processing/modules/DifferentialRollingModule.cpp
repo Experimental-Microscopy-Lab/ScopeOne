@@ -15,7 +15,7 @@ namespace scopeone::core::internal
     class DifferentialRollingModule : public ProcessingModule
     {
     public:
-        QString id() const override { return QStringLiteral("differential_rolling"); }
+        QString id() const override { return QStringLiteral("scopeone.differential_rolling"); }
         QString name() const override { return "Differential Rolling"; }
         QVariantMap parameters() const override;
         void setParameters(const QVariantMap& params) override;
@@ -365,7 +365,8 @@ namespace scopeone::core::internal
 {
     SCOPEONE_REGISTER_PROCESSING_MODULE(
         DifferentialRollingModule,
-        QStringLiteral("differential_rolling"),
+        "scopeone",
+        QStringLiteral("scopeone.differential_rolling"),
         QStringLiteral("Differential Rolling"),
         1,
         {integerParameter("batch_size", "Batch size", 16, 1, 256),

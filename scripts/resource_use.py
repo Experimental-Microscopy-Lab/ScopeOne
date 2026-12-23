@@ -75,12 +75,13 @@ def main():
     for m in reversed(state["modules"]):
         s.remove_processing_module(m["index"])
 
-    def bandpass(module):
+    def bandpass(device):
         def enter():
             s.stop_processing()
             for m in reversed(s.processing_modules()):
                 s.remove_processing_module(m["index"])
-            s.add_processing_module(module, {"output_mode": 2, "min_feature_size": 2, "max_feature_size": 10})
+            s.add_processing_module("scopeone.frequency_filter",
+                                    {"device": device, "output_mode": 2, "min_feature_size": 2, "max_feature_size": 10})
             # an empty source sends the frames of every camera through the pipeline
             s.start_processing("")
         return enter
@@ -88,8 +89,8 @@ def main():
     states = [("idle", [], lambda: None),
               ("preview " + cam, [cam], lambda: s.start_preview(cam)),
               ("preview all", cams, lambda: s.start_preview("All")),
-              ("preview all + bandpass CPU", cams, bandpass("frequency_domain_filter")),
-              ("preview all + bandpass GPU", cams, bandpass("cuda.frequency_filter"))]
+              ("preview all + bandpass CPU", cams, bandpass(0)),
+              ("preview all + bandpass GPU", cams, bandpass(1))]
     results = []
     for name, used, enter in states:
         enter()

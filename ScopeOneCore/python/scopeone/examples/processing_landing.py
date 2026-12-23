@@ -8,7 +8,7 @@ import numpy as np
 from scopeone.processing import Real, module
 
 
-@module("example.python.landing", "Landing",
+@module("landing", "Landing",
         Real("gain", "Contrast gain", 20.0, 1.0, 500.0, 1.0, 1),
         Real("sigma", "Sigma", 1.7, 0.5, 20.0, 0.1, 1))
 def landing(image, gain, sigma, bits):

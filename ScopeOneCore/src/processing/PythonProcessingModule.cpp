@@ -89,12 +89,6 @@ namespace scopeone::core::internal
             return parameter;
         }
 
-        struct PythonScriptModule
-        {
-            QString scriptPath;
-            ProcessingModuleDescriptor descriptor;
-        };
-
         // The modules a script declares, as `python -m scopeone.processing describe` lists them
         QList<PythonScriptModule> describeScript(const QString& scriptPath, QString& error)
         {
@@ -131,11 +125,9 @@ namespace scopeone::core::internal
                 const QJsonObject object = value.toObject();
                 PythonScriptModule module;
                 module.scriptPath = scriptPath;
-                module.descriptor.id = object.value(QStringLiteral("id")).toString();
-                // Every Python module is marked in the list, as it needs the interpreter and runs in
-                // a process of its own
-                module.descriptor.name = object.value(QStringLiteral("name")).toString()
-                                         + QStringLiteral(" (Python)");
+                module.scriptId = object.value(QStringLiteral("id")).toString();
+                module.descriptor.id = pythonModuleId(module.scriptId);
+                module.descriptor.name = object.value(QStringLiteral("name")).toString();
                 for (const QJsonValue& parameter : object.value(QStringLiteral("parameters")).toArray())
                 {
                     module.descriptor.parameters.append(parameterFrom(parameter.toObject()));
@@ -303,7 +295,7 @@ namespace scopeone::core::internal
                 std::memcpy(m_frames->data(), frame.bytes.constData(), frame.bytes.size());
 
                 const QJsonObject request{
-                    {QStringLiteral("module"), m_script->descriptor.id},
+                    {QStringLiteral("module"), m_script->scriptId},
                     {QStringLiteral("width"), frame.width},
                     {QStringLiteral("height"), frame.height},
                     {QStringLiteral("stride"), frame.stride},
@@ -374,9 +366,42 @@ namespace scopeone::core::internal
         };
     }
 
-    QStringList registerPythonScript(ProcessingModuleRegistry& registry,
-                                     const QString& scriptPath,
-                                     QString& error)
+    ProcessingProviderDescriptor PythonProcessingProvider::descriptor() const
+    {
+        // A missing interpreter shows when a script is read, so the provider itself is always there
+        return {QStringLiteral("python"), QStringLiteral("Python"), {}};
+    }
+
+    QList<ProcessingModuleDescriptor> PythonProcessingProvider::modules() const
+    {
+        QList<ProcessingModuleDescriptor> result;
+        for (const auto& modules : m_scripts)
+        {
+            for (const auto& module : modules)
+            {
+                result.append(module->descriptor);
+            }
+        }
+        return result;
+    }
+
+    std::unique_ptr<ProcessingModule> PythonProcessingProvider::create(const QString& moduleId) const
+    {
+        for (const auto& modules : m_scripts)
+        {
+            for (const auto& module : modules)
+            {
+                if (module->descriptor.id == moduleId)
+                {
+                    return std::make_unique<PythonProcessingModule>(module);
+                }
+            }
+        }
+        return {};
+    }
+
+    QList<PythonScriptModule> PythonProcessingProvider::readScript(const QString& scriptPath,
+                                                                   QString& error) const
     {
         const QList<PythonScriptModule> modules = describeScript(scriptPath, error);
         if (!error.isEmpty())
@@ -391,21 +416,56 @@ namespace scopeone::core::internal
         QStringList ids;
         for (const PythonScriptModule& module : modules)
         {
-            const auto script = std::make_shared<const PythonScriptModule>(module);
-            if (!registry.registerModule(script->descriptor, [script]()
-                {
-                    return std::make_unique<PythonProcessingModule>(script);
-                }))
+            const QString owner = scriptOf(module.descriptor.id);
+            if (!validProcessingModuleDescriptor(module.descriptor) || ids.contains(module.descriptor.id)
+                || (!owner.isEmpty() && owner != scriptPath))
             {
-                for (const QString& id : std::as_const(ids))
-                {
-                    registry.unregisterModule(id);
-                }
-                error = QStringLiteral("invalid or taken processing module id %1").arg(script->descriptor.id);
+                error = QStringLiteral("invalid or taken processing module id %1").arg(module.descriptor.id);
                 return {};
             }
-            ids.append(script->descriptor.id);
+            ids.append(module.descriptor.id);
+        }
+        return modules;
+    }
+
+    void PythonProcessingProvider::setScript(const QString& scriptPath,
+                                             const QList<PythonScriptModule>& modules)
+    {
+        QList<std::shared_ptr<const PythonScriptModule>> shared;
+        for (const PythonScriptModule& module : modules)
+        {
+            shared.append(std::make_shared<const PythonScriptModule>(module));
+        }
+        m_scripts.insert(scriptPath, shared);
+    }
+
+    void PythonProcessingProvider::removeScript(const QString& scriptPath)
+    {
+        m_scripts.remove(scriptPath);
+    }
+
+    QStringList PythonProcessingProvider::moduleIds(const QString& scriptPath) const
+    {
+        QStringList ids;
+        for (const auto& module : m_scripts.value(scriptPath))
+        {
+            ids.append(module->descriptor.id);
         }
         return ids;
+    }
+
+    QString PythonProcessingProvider::scriptOf(const QString& moduleId) const
+    {
+        for (auto it = m_scripts.constBegin(); it != m_scripts.constEnd(); ++it)
+        {
+            for (const auto& module : it.value())
+            {
+                if (module->descriptor.id == moduleId)
+                {
+                    return it.key();
+                }
+            }
+        }
+        return {};
     }
 }

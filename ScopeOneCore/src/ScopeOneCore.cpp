@@ -852,7 +852,9 @@ namespace scopeone::core
         };
         const auto number = [&integer](const QVariant& value)
         {
-            return integer(value) || value.metaType().id() == QMetaType::Double;
+            // CUDA modules return floats, which recipes read back as JSON numbers.
+            return integer(value) || value.metaType().id() == QMetaType::Double
+                || value.metaType().id() == QMetaType::Float;
         };
         if (integer(actual) && integer(expected))
         {
@@ -1280,8 +1282,8 @@ namespace scopeone::core
         RecordingManager* recordingManager{nullptr};
         ProcessingManager* processingManager{nullptr};
         std::unique_ptr<internal::ProcessingModuleRegistry> processingModuleRegistry;
-        // The module ids of each Python script that was read, by the absolute path of the script
-        QHash<QString, QStringList> pythonScripts;
+        // Owned by the registry
+        internal::PythonProcessingProvider* pythonProvider{nullptr};
         StageMosaicManager* stageMosaicManager{nullptr};
         internal::DaqDeviceManager* daqDeviceManager{nullptr};
         internal::SignalSourceManager* signalSourceManager{nullptr};
@@ -1506,19 +1508,22 @@ namespace scopeone::core
             "scopeone::core::ScanImageConfig");
         m_managers->processingModuleRegistry =
             std::make_unique<internal::ProcessingModuleRegistry>();
+        auto pythonProvider = std::make_unique<internal::PythonProcessingProvider>();
+        m_managers->pythonProvider = pythonProvider.get();
+        m_managers->processingModuleRegistry->addProvider(std::move(pythonProvider));
         // The Python scripts the user added before. One that cannot be read now stays in the
         // settings, so a missing interpreter does not lose it.
         for (const QString& path : QSettings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"))
                                        .value(kPythonScriptsKey).toStringList())
         {
             QString error;
-            const QStringList ids = internal::registerPythonScript(*m_managers->processingModuleRegistry, path, error);
-            if (ids.isEmpty())
+            const QList<internal::PythonScriptModule> modules = m_managers->pythonProvider->readScript(path, error);
+            if (!error.isEmpty())
             {
                 qWarning().noquote() << QStringLiteral("Failed to load Python script %1: %2").arg(path, error);
                 continue;
             }
-            m_managers->pythonScripts.insert(path, ids);
+            m_managers->pythonProvider->setScript(path, modules);
         }
         m_histogramThreadPool = std::make_unique<QThreadPool>();
         m_histogramThreadPool->setMaxThreadCount(1);
@@ -4996,37 +5001,9 @@ namespace scopeone::core
         return action.done(true);
     }
 
-    // Run one frame through the runtime pipeline synchronously
-    ImageFrame ScopeOneCore::processFrame(const ImageFrame& frame) const
+    ProcessingResult ScopeOneCore::processFrame(const ImageFrame& frame) const
     {
-        if (!frame.isValid())
-        {
-            return frame;
-        }
-
         return m_managers->processingManager->processFrame(frame);
-    }
-
-    // Continue processing one frame from a pipeline module index
-    ImageFrame ScopeOneCore::processFrameFrom(int startModuleIndex, const ImageFrame& frame) const
-    {
-        if (!frame.isValid())
-        {
-            return frame;
-        }
-
-        return m_managers->processingManager->processFrameFrom(startModuleIndex, frame);
-    }
-
-    // Process one frame through a pipeline module index
-    ImageFrame ScopeOneCore::processFrameThrough(int endModuleIndex, const ImageFrame& frame) const
-    {
-        if (!frame.isValid())
-        {
-            return frame;
-        }
-
-        return m_managers->processingManager->processFrameThrough(endModuleIndex, frame);
     }
 
     // Lists every registered processing module type
@@ -5035,52 +5012,46 @@ namespace scopeone::core
         return m_managers->processingModuleRegistry->descriptors();
     }
 
+    QList<ProcessingProviderDescriptor> ScopeOneCore::processingProviders() const
+    {
+        return m_managers->processingModuleRegistry->providers();
+    }
+
     QStringList ScopeOneCore::addPythonScript(const QString& path, QString* errorMessage)
     {
         const QString script = QFileInfo(path).absoluteFilePath();
         ActionRecord action(this, QStringLiteral("add_python_script"), {{QStringLiteral("path"), script}}, errorMessage);
-        auto& registry = *m_managers->processingModuleRegistry;
-        // The modules read before make way for those read now, and come back when the script no
-        // longer reads, so a script with an error does not take the steps of a pipeline with it
-        QList<std::pair<ProcessingModuleDescriptor, internal::ProcessingModuleRegistry::Factory>> previous;
-        for (const QString& id : m_managers->pythonScripts.value(script))
-        {
-            const ProcessingModuleDescriptor descriptor = registry.descriptor(id);
-            previous.append({descriptor, registry.unregisterModule(id)});
-        }
+        auto& python = *m_managers->pythonProvider;
         QString error;
-        QStringList ids = internal::registerPythonScript(registry, script, error);
+        const QList<internal::PythonScriptModule> modules = python.readScript(script, error);
+        QStringList ids;
+        for (const internal::PythonScriptModule& module : modules)
+        {
+            ids.append(module.descriptor.id);
+        }
         // A script read again without a module that a pipeline step still uses is refused, as it left
         // the step with no script, so recipes lost it and the script could be removed under it
-        if (!ids.isEmpty())
+        if (error.isEmpty())
         {
             QStringList removed;
-            for (const auto& [descriptor, factory] : previous)
+            for (const QString& id : python.moduleIds(script))
             {
-                if (!ids.contains(descriptor.id)) removed.append(descriptor.id);
+                if (!ids.contains(id)) removed.append(id);
             }
             const QStringList dropped = usedProcessingModules(*this, removed);
             if (!dropped.isEmpty())
             {
-                for (const QString& id : std::as_const(ids))
-                {
-                    registry.unregisterModule(id);
-                }
-                ids.clear();
                 error = QStringLiteral("The script no longer has %1; remove its steps from the pipeline first")
                             .arg(dropped.join(QStringLiteral(", ")));
             }
         }
-        if (ids.isEmpty())
+        if (!error.isEmpty())
         {
-            for (const auto& [descriptor, factory] : previous)
-            {
-                registry.registerModule(descriptor, factory);
-            }
+            ids.clear();
         }
         else
         {
-            m_managers->pythonScripts.insert(script, ids);
+            python.setScript(script, modules);
             QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
             QStringList stored = settings.value(kPythonScriptsKey).toStringList();
             if (!stored.contains(script))
@@ -5099,17 +5070,12 @@ namespace scopeone::core
     {
         const QString script = QFileInfo(path).absoluteFilePath();
         ActionRecord action(this, QStringLiteral("remove_python_script"), {{QStringLiteral("path"), script}}, errorMessage);
-        const QStringList ids = m_managers->pythonScripts.value(script);
-        if (!usedProcessingModules(*this, ids).isEmpty())
+        if (!usedProcessingModules(*this, m_managers->pythonProvider->moduleIds(script)).isEmpty())
         {
             if (errorMessage) *errorMessage = QStringLiteral("Remove the steps of %1 from the pipeline first").arg(script);
             return false;
         }
-        for (const QString& id : ids)
-        {
-            m_managers->processingModuleRegistry->unregisterModule(id);
-        }
-        m_managers->pythonScripts.remove(script);
+        m_managers->pythonProvider->removeScript(script);
         QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
         QStringList stored = settings.value(kPythonScriptsKey).toStringList();
         stored.removeAll(script);
@@ -5130,14 +5096,7 @@ namespace scopeone::core
 
     QString ScopeOneCore::pythonScriptOf(const QString& moduleId) const
     {
-        for (auto it = m_managers->pythonScripts.constBegin(); it != m_managers->pythonScripts.constEnd(); ++it)
-        {
-            if (it.value().contains(moduleId))
-            {
-                return it.key();
-            }
-        }
-        return {};
+        return m_managers->pythonProvider->scriptOf(moduleId);
     }
 
     std::unique_ptr<ProcessingModule> ScopeOneCore::createProcessingModule(

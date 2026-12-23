@@ -14,7 +14,7 @@ namespace scopeone::core::internal
     class IFFTModule final : public ProcessingModule
     {
     public:
-        QString id() const override { return QStringLiteral("ifft"); }
+        QString id() const override { return QStringLiteral("scopeone.ifft"); }
         QString name() const override { return QStringLiteral("IFFT"); }
         QVariantMap parameters() const override { return {}; }
         void setParameters(const QVariantMap&) override {}
@@ -103,5 +103,6 @@ namespace scopeone::core::internal
 {
     SCOPEONE_REGISTER_PROCESSING_MODULE(
         IFFTModule,
-        QStringLiteral("ifft"), QStringLiteral("IFFT"), 1, {})
+        "scopeone",
+        QStringLiteral("scopeone.ifft"), QStringLiteral("IFFT"), 1, {})
 }

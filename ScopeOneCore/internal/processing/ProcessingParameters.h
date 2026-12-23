@@ -73,6 +73,12 @@ namespace scopeone::core::internal
         return descriptor;
     }
 
+    inline ProcessingParameterDescriptor cpuOnly(ProcessingParameterDescriptor descriptor)
+    {
+        descriptor.cpuOnly = true;
+        return descriptor;
+    }
+
     // The parameter is shown only while the choice parameter key has one of the values
     inline ProcessingParameterDescriptor shownWhen(ProcessingParameterDescriptor descriptor,
                                                    const char* key,
