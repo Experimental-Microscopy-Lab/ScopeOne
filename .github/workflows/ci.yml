@@ -553,7 +553,7 @@ jobs:
       - name: Download Bio-Formats
         shell: bash
         run: |
-          curl -sSfL -o "$RUNNER_TEMP/bioformats_package.jar" https://downloads.openmicroscopy.org/bio-formats/8.5.0/artifacts/bioformats_package.jar
+          curl -sSfL -o "$RUNNER_TEMP/bioformats_package.jar" https://github.com/ome/bioformats/releases/download/v8.5.0/bioformats_package.jar
           echo "BIOFORMATS_JAR=$RUNNER_TEMP/bioformats_package.jar" >> "$GITHUB_ENV"
 
       # Records with the demo hardware and checks the OME-TIFF and OME-Zarr files with the ScopeWriter
