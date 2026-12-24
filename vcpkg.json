@@ -43,6 +43,11 @@
           "platform": "windows"
         },
         {
+          "name": "harfbuzz",
+          "default-features": false,
+          "platform": "windows"
+        },
+        {
           "name": "qtbase",
           "default-features": false,
           "features": ["egl", "fontconfig", "xcb", "xcb-xlib", "xrender"],
