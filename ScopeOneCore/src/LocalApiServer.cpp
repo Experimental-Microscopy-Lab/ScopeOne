@@ -32,6 +32,10 @@
 #include <vector>
 
 #if defined(_WIN32)
+// The min and max macros of windows.h break std::min and std::max.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <fcntl.h>
