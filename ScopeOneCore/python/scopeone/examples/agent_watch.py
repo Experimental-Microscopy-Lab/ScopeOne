@@ -33,7 +33,13 @@ NEXT <seconds> [<event> ...] to look again after that many seconds, or at the fi
 (such as time_point or experiment_state) if one comes sooner, or DONE when the task is finished."""
 
 
-def run_agent(folder, mcp_config, wake, since, model, disallowed_tools):
+def heartbeat_s(scope):
+    """How often a request must come so that the watchdog of the configuration does not halt the experiment."""
+    watchdog = scope.status()["watchdogS"]
+    return min(30.0, watchdog / 3.0) if watchdog else 30.0
+
+
+def run_agent(scope, folder, mcp_config, wake, since, model, disallowed_tools):
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     command = ["claude", "-p", PROMPT.format(now=now, wake=wake, since=since),
                "--mcp-config", mcp_config, "--strict-mcp-config",
@@ -43,25 +49,33 @@ def run_agent(folder, mcp_config, wake, since, model, disallowed_tools):
         command += ["--model", model]
     if disallowed_tools:
         command += ["--disallowedTools", *disallowed_tools]
-    result = subprocess.run(command, cwd=folder, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    process = subprocess.Popen(command, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               stdin=subprocess.DEVNULL)
+    # A model that thought for longer than the watchdog time had its experiment halted, as nothing else
+    # sent a request meanwhile
+    while True:
+        try:
+            output, errors = process.communicate(timeout=heartbeat_s(scope))
+            break
+        except subprocess.TimeoutExpired:
+            continue
     try:
-        return json.loads(result.stdout)
+        return json.loads(output)
     except json.JSONDecodeError:
-        return {"result": result.stdout + result.stderr}
+        return {"result": output + errors}
 
 
 def wait_for(scope, events, seconds, after):
     """Waits for the first of the events sent after the given time, or for the seconds to pass.
 
-    A halt of Core always wakes the agent. A request every 30 s tells the watchdog of the
-    configuration that the watch goes on.
+    A halt of Core always wakes the agent. A request within the watchdog time of the configuration tells
+    it that the watch goes on.
     """
     deadline = time.monotonic() + seconds
     while (remaining := deadline - time.monotonic()) > 0:
-        event = scope.wait_event(events + ["halted"], timeout=min(remaining, 30))
+        event = scope.wait_event(events + ["halted"], timeout=min(remaining, heartbeat_s(scope)))
         if event is not None and datetime.datetime.fromisoformat(event["time"]) >= after:
             return
-        scope.status()
 
 
 def save_action_log(scope, path, since):
@@ -98,7 +112,7 @@ def main():
     scope.subscribe([name for name in scope.capabilities()["events"] if name not in ("log", "measurement")])
     wake = state["wake"] + 1
     while True:
-        reply = run_agent(folder, mcp_config, wake, since, args.model, args.disallowed_tools)
+        reply = run_agent(scope, folder, mcp_config, wake, since, args.model, args.disallowed_tools)
         # Counting the events from the start of the wake woke the agent again at once on the events of
         # what it had just done itself, such as the experiment it started. An event between its last look
         # and its answer waits for the next wake, which reads the state first.
