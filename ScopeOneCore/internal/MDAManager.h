@@ -110,6 +110,9 @@ namespace scopeone::core::internal
             // Whether the sequence moved the stage, which then goes back at the end
             bool xyMoved{false};
             bool zMoved{false};
+            // Whether it went to more than one XY position, and to a Z that an event gave
+            bool severalXY{false};
+            bool givenZ{false};
             // Events without Z of their own take their offsets from the focus at the start
             bool usesOffsets{false};
             // Distance the autofocus moved the focus at each position, which every later Z of the

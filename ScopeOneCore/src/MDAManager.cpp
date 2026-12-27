@@ -631,13 +631,18 @@ namespace scopeone::core::internal
     // sample: the focus first when it moves away from the sample, the XY stage first otherwise.
     // Without the FocusDirection of the focus device in the cfg neither order is known to be safe, so
     // two stages stay where they are. XY then Z could drag the sample along the objective. One stage
-    // has no order; it was left as well, and repeated relative Z stacks walked away.
+    // has no order; it was left as well, and repeated relative Z stacks walked away. So did those at
+    // one XY position, where the stack began after the XY move: Z goes back there and XY stays.
     void MDAManager::restoreStages(const SequenceState& state)
     {
-        const bool xyBack = state.hasInitialXY && state.xyMoved;
+        bool xyBack = state.hasInitialXY && state.xyMoved;
         const bool zBack = state.hasInitialZ && state.zMoved;
         const QString focus = m_hardwareRuntime->defaultZStage();
         const int direction = focus.isEmpty() ? 0 : m_hardwareRuntime->focusDirection(focus);
+        if (xyBack && zBack && direction == 0 && !state.severalXY && !state.givenZ)
+        {
+            xyBack = false;
+        }
         if (xyBack && zBack && direction == 0)
         {
             qWarning().noquote() << QStringLiteral(
@@ -700,14 +705,12 @@ namespace scopeone::core::internal
         }
         if (event.hasXY && (!state.xyKnown || state.x != event.x || state.y != event.y))
         {
+            state.severalXY = state.severalXY || (state.xyMoved && (state.x != event.x || state.y != event.y));
             state.xyMoved = true;
             if (!moveXY(event.x, event.y, errorMessage))
             {
                 return false;
             }
-            // A move to where the stage was at the start counted as one to undo, and with Z moved too
-            // and no FocusDirection neither stage went back, so relative Z stacks walked away
-            state.xyMoved = !state.hasInitialXY || event.x != state.initialX || event.y != state.initialY;
             state.xyKnown = true;
             state.x = event.x;
             state.y = event.y;
@@ -718,6 +721,7 @@ namespace scopeone::core::internal
         }
         if (needsFocus(event, state))
         {
+            state.givenZ = state.givenZ || event.hasZ;
             const double target = focusTarget(event, state);
             if (!state.zKnown || state.z != target)
             {
