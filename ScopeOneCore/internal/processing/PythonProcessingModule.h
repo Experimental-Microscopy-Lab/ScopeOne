@@ -7,6 +7,17 @@
 
 namespace scopeone::core::internal
 {
+    // Older scripts included the prefix in their ids. Their recipes and registrations must agree.
+    inline QString pythonModuleId(const QString& id)
+    {
+        if (id == QStringLiteral("example.python.offset") || id == QStringLiteral("example.python.landing")
+            || id == QStringLiteral("example.python.frequency_filter"))
+        {
+            return QStringLiteral("python.") + id.section(QLatin1Char('.'), -1);
+        }
+        return id.startsWith(QStringLiteral("python.")) ? id : QStringLiteral("python.") + id;
+    }
+
     struct PythonScriptModule
     {
         QString scriptPath;

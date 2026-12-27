@@ -394,9 +394,11 @@ namespace scopeone::core::internal
 
 namespace scopeone::core::internal
 {
-    SCOPEONE_REGISTER_PROCESSING_MODULE(
+    SCOPEONE_REGISTER_PROCESSING_MODULE_ON(
         FrequencyDomainFilterModule,
         "scopeone",
+        CPU,
+        nullptr,
         QStringLiteral("scopeone.frequency_filter"),
         QStringLiteral("Frequency Domain Filter"),
         1,
@@ -410,6 +412,6 @@ namespace scopeone::core::internal
                    "output_mode", {1, 2}),
          shownWhen(choiceParameter("filter_kind", "Filter kind", 0, {"Smooth", "Hard"}),
                    "output_mode", {1, 2}),
-         shownWhen(choiceParameter("fft", "FFT", 1, {"OpenCV", "pocketfft"}),
-                   "output_mode", {2})})
+         cpuOnly(shownWhen(choiceParameter("fft", "FFT", 1, {"OpenCV", "pocketfft"}),
+                           "output_mode", {2}))})
 }

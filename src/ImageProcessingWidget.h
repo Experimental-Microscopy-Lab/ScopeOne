@@ -43,6 +43,7 @@ namespace scopeone::ui
             const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session);
 
     private:
+        bool eventFilter(QObject* watched, QEvent* event) override;
         void onAddModuleClicked();
         void onTargetChanged();
         void onCustomPipelineToggled(bool enabled);

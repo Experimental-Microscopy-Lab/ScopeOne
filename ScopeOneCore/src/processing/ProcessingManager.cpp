@@ -36,43 +36,6 @@ namespace scopeone::core::internal
     ProcessingResult ProcessingPipelineRuntime::processValue(const ProcessingValue& input,
                                                               int processingBitDepth)
     {
-        return processRange(input,
-                            processingBitDepth,
-                            0,
-                            (std::numeric_limits<int>::max)());
-    }
-
-    // Runs runtime modules from a specific pipeline position
-    ProcessingResult ProcessingPipelineRuntime::processFrom(int startModuleIndex,
-                                                            const ImageFrame& input,
-                                                            int processingBitDepth)
-    {
-        return processRange(ProcessingValue{input},
-                            processingBitDepth,
-                            startModuleIndex,
-                            (std::numeric_limits<int>::max)());
-    }
-
-    // Runs runtime modules through a specific pipeline position
-    ProcessingResult ProcessingPipelineRuntime::processThrough(int endModuleIndex,
-                                                               const ImageFrame& input,
-                                                               int processingBitDepth)
-    {
-        const int endModuleIndexExclusive = endModuleIndex >= (std::numeric_limits<int>::max)() - 1
-                                                ? (std::numeric_limits<int>::max)()
-                                                : qMax(0, endModuleIndex + 1);
-        return processRange(ProcessingValue{input},
-                            processingBitDepth,
-                            0,
-                            endModuleIndexExclusive);
-    }
-
-    // Runs a runtime pipeline segment and returns its frame or error
-    ProcessingResult ProcessingPipelineRuntime::processRange(const ProcessingValue& input,
-                                                             int processingBitDepth,
-                                                             int startModuleIndex,
-                                                             int endModuleIndexExclusive)
-    {
         if (std::holds_alternative<ImageFrame>(input)
             && !std::get<ImageFrame>(input).isValid())
         {
@@ -82,11 +45,9 @@ namespace scopeone::core::internal
         ProcessingValue currentValue(input);
         ImageFrame displayFrame;
         QVariantList measurements;
-        const int startIndex = std::clamp(startModuleIndex, 0, static_cast<int>(m_modules.size()));
-        const int endIndex = std::clamp(endModuleIndexExclusive, startIndex, static_cast<int>(m_modules.size()));
-        for (int moduleIndex = startIndex; moduleIndex < endIndex; ++moduleIndex)
+        for (const auto& owned : m_modules)
         {
-            ProcessingModule* module = m_modules[static_cast<size_t>(moduleIndex)].get();
+            ProcessingModule* module = owned.get();
             if (!module->isEnabled())
             {
                 continue;
@@ -397,63 +358,24 @@ namespace scopeone::core::internal
         }
     }
 
-    // Runs one frame through the runtime pipeline for its source
-    ImageFrame ProcessingManager::processFrame(const ImageFrame& frame)
+    // Runs one frame through the runtime pipeline for its source, as the live processing would
+    ProcessingResult ProcessingManager::processFrame(const ImageFrame& frame)
     {
         if (!frame.isValid())
         {
-            return frame;
+            return ProcessingResult(ImageFrame{}, QStringLiteral("Invalid processing input"));
         }
 
         const ImageFrame normalizedFrame = normalizedFrameSource(frame);
-        return frameFromResult(
-            offlinePipelineForCamera(getCameraKey(normalizedFrame))->process(normalizedFrame,
-                                                                              m_processingBitDepth.load()));
-    }
-
-    // Continues one frame through the runtime pipeline for its source
-    ImageFrame ProcessingManager::processFrameFrom(int startModuleIndex, const ImageFrame& frame)
-    {
-        if (!frame.isValid())
-        {
-            return frame;
-        }
-
-        const ImageFrame normalizedFrame = normalizedFrameSource(frame);
-        return frameFromResult(
-            offlinePipelineForCamera(getCameraKey(normalizedFrame))->processFrom(startModuleIndex,
-                                                                                  normalizedFrame,
-                                                                                  m_processingBitDepth.load()));
-    }
-
-    // Runs one frame through a runtime pipeline stage for its source
-    ImageFrame ProcessingManager::processFrameThrough(int endModuleIndex, const ImageFrame& frame)
-    {
-        if (!frame.isValid())
-        {
-            return frame;
-        }
-
-        const ImageFrame normalizedFrame = normalizedFrameSource(frame);
-        return frameFromResult(
-            offlinePipelineForCamera(getCameraKey(normalizedFrame))->processThrough(endModuleIndex,
-                                                                                     normalizedFrame,
-                                                                                     m_processingBitDepth.load()));
-    }
-
-    // Converts a processing result into the existing frame API
-    ImageFrame ProcessingManager::frameFromResult(ProcessingResult result)
-    {
+        ProcessingResult result = offlinePipelineForCamera(getCameraKey(normalizedFrame))
+                                      ->process(normalizedFrame, m_processingBitDepth.load());
         if (!result.succeeded())
         {
             emit processingError(result.error.isEmpty()
                                      ? QStringLiteral("Processing pipeline returned no output")
                                      : result.error);
-            return {};
         }
-        return result.hasImage()
-                   ? std::get<ImageFrame>(std::move(result.value))
-                   : std::move(result.frame);
+        return result;
     }
 
     // Splits the measurements of a pipeline result into one signal per module

@@ -858,7 +858,9 @@ namespace scopeone::core
         };
         const auto number = [&integer](const QVariant& value)
         {
-            return integer(value) || value.metaType().id() == QMetaType::Double;
+            // CUDA modules return floats, which recipes read back as JSON numbers.
+            return integer(value) || value.metaType().id() == QMetaType::Double
+                || value.metaType().id() == QMetaType::Float;
         };
         if (integer(actual) && integer(expected))
         {
@@ -5311,37 +5313,9 @@ namespace scopeone::core
         return action.done(true);
     }
 
-    // Run one frame through the runtime pipeline synchronously
-    ImageFrame ScopeOneCore::processFrame(const ImageFrame& frame) const
+    ProcessingResult ScopeOneCore::processFrame(const ImageFrame& frame) const
     {
-        if (!frame.isValid())
-        {
-            return frame;
-        }
-
         return m_managers->processingManager->processFrame(frame);
-    }
-
-    // Continue processing one frame from a pipeline module index
-    ImageFrame ScopeOneCore::processFrameFrom(int startModuleIndex, const ImageFrame& frame) const
-    {
-        if (!frame.isValid())
-        {
-            return frame;
-        }
-
-        return m_managers->processingManager->processFrameFrom(startModuleIndex, frame);
-    }
-
-    // Process one frame through a pipeline module index
-    ImageFrame ScopeOneCore::processFrameThrough(int endModuleIndex, const ImageFrame& frame) const
-    {
-        if (!frame.isValid())
-        {
-            return frame;
-        }
-
-        return m_managers->processingManager->processFrameThrough(endModuleIndex, frame);
     }
 
     // Lists every registered processing module type

@@ -43,6 +43,7 @@ namespace scopeone::core
         // Shown only while the choice parameter shownWithKey has one of shownWithValues
         QString shownWithKey;
         QList<int> shownWithValues;
+        bool cpuOnly{false};
     };
 
     struct ProcessingModuleDescriptor
