@@ -1136,6 +1136,12 @@ class ScopeOne:
         response = self._request({"type": "cancel_skill"})
         return dict(response.get("status", {}))
 
+    def halt(self, reason: str = "") -> str:
+        """Stop everything and turn the light off. Only the operator can reset the halt, in ScopeOne.
+        Returns the reason ScopeOne keeps."""
+        response = self._request({"type": "halt", "reason": reason})
+        return str(response.get("haltReason", ""))
+
     def processing_state(self) -> dict:
         response = self._request({"type": "processing_modules"})
         return {

@@ -37,7 +37,6 @@ namespace
     {
         ReadOnly,
         StateChanging,
-        Confirmed,
         Destructive
     };
 
@@ -231,7 +230,7 @@ namespace
                          QStringLiteral("Absolute path to a cfg file"))}
                 }),
                 {QStringLiteral("configPath")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("unload_config"),
                 QStringLiteral("Unload the current configuration and report cleanup failures"),
@@ -273,7 +272,7 @@ namespace
                      inputProperty(QStringLiteral("string"), QStringLiteral("Preset name"))}
                 }),
                 {QStringLiteral("group"), QStringLiteral("config")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("start_preview"),
                 QStringLiteral("Start live camera preview"),
@@ -282,7 +281,7 @@ namespace
                      inputProperty(QStringLiteral("string"), QStringLiteral("Camera ID or All"), QStringLiteral("All"))}
                 }),
                 {},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("stop_preview"),
                 QStringLiteral("Stop live camera preview"),
@@ -291,7 +290,7 @@ namespace
                      inputProperty(QStringLiteral("string"), QStringLiteral("Camera ID or All"), QStringLiteral("All"))}
                 }),
                 {},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("image_windows"),
                 QStringLiteral("List independent image windows and the active window")),
@@ -349,7 +348,7 @@ namespace
                      inputProperty(QStringLiteral("string"), QStringLiteral("Output base name"))}
                 })),
                 {QStringLiteral("saveDir"), QStringLiteral("baseName")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("list_layers"),
                 QStringLiteral("List image layers and their current display state")),
@@ -700,7 +699,7 @@ namespace
                      inputProperty(QStringLiteral("string"), QStringLiteral("Property value"))}
                 }),
                 {QStringLiteral("device"), QStringLiteral("property"), QStringLiteral("value")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("read_exposure"),
                 QStringLiteral("Read camera exposure in milliseconds. All also answers the exposure of each camera"),
@@ -724,7 +723,7 @@ namespace
                          0.0)}
                 }),
                 {QStringLiteral("exposureMs")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("get_roi"),
                 QStringLiteral("Read the current camera ROI"),
@@ -750,7 +749,7 @@ namespace
                 }),
                 {QStringLiteral("camera"), QStringLiteral("x"), QStringLiteral("y"),
                  QStringLiteral("width"), QStringLiteral("height")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("set_half_roi"),
                 QStringLiteral("Set a centered ROI with half the current camera width and height"),
@@ -759,7 +758,7 @@ namespace
                      inputProperty(QStringLiteral("string"), QStringLiteral("Camera ID"))}
                 }),
                 {QStringLiteral("camera")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("clear_roi"),
                 QStringLiteral("Restore one camera or all cameras to their full sensor area"),
@@ -771,7 +770,7 @@ namespace
                          QStringLiteral("All"))}
                 }),
                 {},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("xy_stage_devices"),
                 QStringLiteral("List loaded XY stage devices")),
@@ -819,7 +818,7 @@ namespace
                      inputProperty(QStringLiteral("number"), QStringLiteral("Relative Y distance in device units"))}
                 }),
                 {QStringLiteral("dx"), QStringLiteral("dy")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("move_z_relative"),
                 QStringLiteral("Move a Z stage by a relative offset"),
@@ -833,7 +832,7 @@ namespace
                      inputProperty(QStringLiteral("number"), QStringLiteral("Relative Z distance in device units"))}
                 }),
                 {QStringLiteral("dz")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("move_xy_to"),
                 QStringLiteral("Move an XY stage to an absolute position"),
@@ -849,7 +848,7 @@ namespace
                      inputProperty(QStringLiteral("number"), QStringLiteral("Absolute Y position in device units"))}
                 }),
                 {QStringLiteral("x"), QStringLiteral("y")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("move_z_to"),
                 QStringLiteral("Move a Z stage to an absolute position"),
@@ -863,7 +862,7 @@ namespace
                      inputProperty(QStringLiteral("number"), QStringLiteral("Absolute Z position in device units"))}
                 }),
                 {QStringLiteral("z")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("start_stage_mosaic"),
                 QStringLiteral("Start asynchronous XY stage mosaic acquisition"),
@@ -903,7 +902,7 @@ namespace
                                    QStringLiteral("Default directory for saving the resulting Gallery session"))}
                 }),
                 {QStringLiteral("cameraId"), QStringLiteral("xyStageId")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("stage_mosaic_status"),
                 QStringLiteral("Read current or last XY stage mosaic status")),
@@ -921,7 +920,8 @@ namespace
                 QStringLiteral(
                     "Run a skill and return its status with the result when it ends. autofocus sweeps a Z stage coarse then fine and "
                     "moves to the sharpest z. calibrate_stage moves the XY stage in x and y, with a step it finds itself, and "
-                    "writes the camera to stage transform and the pixel size from the image shift into the cfg. center "
+                    "writes the camera to stage transform and the pixel size from the image shift into the cfg, which needs configure "
+                    "access. center "
                     "moves the XY stage so that a pixel of the frame comes to the image centre, after "
                     "calibrate_stage. auto_exposure sets the exposure so the bright end of the frame reaches a "
                     "fraction of full scale. correct_drift moves the XY stage back to the reference frame of the "
@@ -934,7 +934,7 @@ namespace
                      inputProperty(QStringLiteral("object"), QStringLiteral("Skill parameters as listed by skills"))}
                 }),
                 {QStringLiteral("skill"), QStringLiteral("parameters")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("skill_status"),
                 QStringLiteral("Read current or last skill status and result")),
@@ -943,6 +943,17 @@ namespace
                 QStringLiteral("Cancel the running skill"),
                 {},
                 {},
+                ToolAccess::Destructive),
+            makeTool(
+                QStringLiteral("halt"),
+                QStringLiteral("Stop everything at once when something is wrong: previews, recording, experiment, "
+                               "skill and mosaic end, the light goes off and the stages stay where they are. Only "
+                               "the operator can reset it"),
+                inputProperties({
+                    {QStringLiteral("reason"),
+                     inputProperty(QStringLiteral("string"), QStringLiteral("What is wrong, for the operator"))}
+                }),
+                {QStringLiteral("reason")},
                 ToolAccess::Destructive),
             makeTool(
                 QStringLiteral("episode_directory"),
@@ -957,7 +968,7 @@ namespace
                      inputProperty(QStringLiteral("string"), QStringLiteral("Absolute folder path, or empty"))}
                 }),
                 {QStringLiteral("directory")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("processing_modules"),
                 QStringLiteral("Read processing bit depth, real-time state, and pipeline modules")),
@@ -993,7 +1004,7 @@ namespace
                      inputProperty(QStringLiteral("string"), QStringLiteral("Path of the .py file"))}
                 }),
                 {QStringLiteral("path")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("remove_python_script"),
                 QStringLiteral("Forget a Python script and its processing modules; fails while a pipeline uses one"),
@@ -1062,7 +1073,7 @@ namespace
                      arrayProperty(QStringLiteral("Trigger objects"), QStringLiteral("object"))}
                 }),
                 {QStringLiteral("triggers")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("experiment_document"),
                 QStringLiteral("Read the current experiment document")),
@@ -1084,7 +1095,7 @@ namespace
                      inputProperty(QStringLiteral("object"), QStringLiteral("Experiment document"))}
                 }),
                 {QStringLiteral("filePath"), QStringLiteral("document")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("load_experiment"),
                 QStringLiteral("Load an experiment document from disk and replace the current document"),
@@ -1098,7 +1109,8 @@ namespace
                 QStringLiteral("start_experiment"),
                 QStringLiteral("Start an experiment and return at once. The document needs only the fields that "
                                "differ from a new one, for example a time-lapse of 40 frames 30 s apart is "
-                               "{\"plan\": {\"framesPerBurst\": 40, \"mdaIntervalMs\": 30000}}. Look at its "
+                               "{\"plan\": {\"framesPerBurst\": 40, \"mdaIntervalMs\": 30000, \"streamToDisk\": false}}, which keeps "
+                               "the frames in memory; to write them to files give a saveDir instead. Look at its "
                                "frames during the run with latest_raw_frame. When the end is not known, plan more "
                                "frames than needed and cancel: the files of a canceled run hold the frames taken"),
                 inputProperties({
@@ -1106,7 +1118,7 @@ namespace
                      inputProperty(QStringLiteral("object"), QStringLiteral("Experiment document"))}
                 }),
                 {QStringLiteral("document")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("experiment_status"),
                 QStringLiteral("Read experiment execution status and output manifest"),
@@ -1156,7 +1168,7 @@ namespace
                                  1.0)}
                 }),
                 {QStringLiteral("hooks")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("hook_reply"),
                 QStringLiteral(
@@ -1193,7 +1205,7 @@ namespace
                                    QStringLiteral("All"))}
                 }),
                 {},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("record"),
                 QStringLiteral("Run a blocking in-memory recording and retain the resulting session"),
@@ -1222,7 +1234,7 @@ namespace
                                    QStringLiteral("string"))}
                 }),
                 {QStringLiteral("frames")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("session_info"),
                 QStringLiteral("Read camera and frame counts for a retained recording session"),
@@ -1313,7 +1325,7 @@ namespace
                      inputProperty(QStringLiteral("string"), QStringLiteral("Optional frame camera ID"))}
                 })),
                 {QStringLiteral("saveDir"), QStringLiteral("baseName")},
-                ToolAccess::Confirmed),
+                ToolAccess::StateChanging),
             makeTool(
                 QStringLiteral("session_save"),
                 QStringLiteral("Save a retained recording session to disk"),
@@ -1326,7 +1338,7 @@ namespace
                      inputProperty(QStringLiteral("string"), QStringLiteral("Output base name"))}
                 })),
                 {QStringLiteral("sessionId"), QStringLiteral("saveDir"), QStringLiteral("baseName")},
-                ToolAccess::Confirmed)
+                ToolAccess::StateChanging)
         };
         return specs;
     }
@@ -1351,7 +1363,7 @@ namespace
         annotations.insert(QStringLiteral("readOnlyHint"), spec.access == ToolAccess::ReadOnly);
         annotations.insert(QStringLiteral("destructiveHint"), spec.access == ToolAccess::Destructive);
         annotations.insert(QStringLiteral("openWorldHint"),
-                           spec.access == ToolAccess::Confirmed || spec.access == ToolAccess::Destructive);
+                           spec.access != ToolAccess::ReadOnly);
 
         QJsonObject tool;
         tool.insert(QStringLiteral("name"), spec.name);
@@ -1979,9 +1991,10 @@ namespace
                     "ScopeOne must be running. Observe state before acting. The operator sets what this "
                     "connection may do (observe, acquire or configure, in status as apiAccess); a refused "
                     "request names the access it needs. Core halts everything when the light budget of the "
-                    "configuration is used up, no request comes for its watchdog time or the operator halts it; "
-                    "the halted event says why. A halt holds until the operator resets it in ScopeOne: until "
-                    "then every request that acquires is refused, and status gives the reason as haltReason."));
+                    "configuration is used up, no request comes for its watchdog time, or the operator or the halt "
+                    "tool halts it; the halted event says why. A halt holds until the operator resets it in "
+                    "ScopeOne: until then a request that starts or moves something is refused, while saving "
+                    "what was taken is not, and status gives the reason as haltReason."));
             return jsonRpcResponse(id, result);
         }
 

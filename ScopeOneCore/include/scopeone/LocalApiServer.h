@@ -58,6 +58,8 @@ namespace scopeone::core
         void handleSocketDisconnected(QLocalSocket* socket);
         void restartWatchdog();
         void checkWatchdog();
+        QSet<QString> runningActivities() const;
+        void dropEndedActivities();
         void sendResponse(QLocalSocket* socket, const QJsonObject& response);
         void logRequest(const QString& origin, const QJsonObject& request, const QJsonObject& response);
         QJsonObject updateSubscription(QLocalSocket* socket, const QJsonObject& request);
@@ -73,6 +75,9 @@ namespace scopeone::core
                                  QJsonObject response,
                                  const QJsonValue& requestId);
         bool processAsyncRequest(const QJsonObject& request, const ResponseCallback& finish);
+        ImageFrame requestedFrame(const QJsonObject& request, QString& layerKey, QString& errorMessage) const;
+        void sendFramePreview(QJsonObject response, const ImageFrame& frame, int sidePx,
+                              const ResponseCallback& finish);
         ExperimentDocument createExperimentDocument();
         QJsonObject experimentStatusResponse(const QString& type,
                                              const QString& experimentId) const;
@@ -89,9 +94,10 @@ namespace scopeone::core
         Access m_access{Access::Acquire};
         // Stops what a client started once no request came for the ScopeOneWatchdog seconds of the cfg
         QTimer* m_watchdog{nullptr};
-        // A request that needs Acquire or more came since the watchdog last ran out
-        bool m_watchdogArmed{false};
-        int m_requestsInFlight{0};
+        // What the clients started and the lights they switched on, which the watchdog stops
+        QSet<QString> m_clientActivities;
+        // The requests of each connection that wait for their answer
+        QHash<QLocalSocket*, int> m_requestsInFlight;
         QHash<QLocalSocket*, QByteArray> m_readBuffers;
         // The events each subscribed socket receives
         QHash<QLocalSocket*, QSet<QString>> m_subscriptions;
