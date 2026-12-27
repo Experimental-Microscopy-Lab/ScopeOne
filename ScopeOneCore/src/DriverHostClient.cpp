@@ -26,6 +26,7 @@
 #include <QMutexLocker>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSharedMemory>
 #include <QThread>
@@ -38,6 +39,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -1681,11 +1683,23 @@ namespace scopeone::core::internal
             return true;
         }
 
+        auto exposing(const QString& cameraId)
+        {
+            QMutexLocker locker(&m_stateMutex);
+            m_exposingCamera = cameraId.trimmed();
+            return qScopeGuard([this]()
+            {
+                QMutexLocker locker(&m_stateMutex);
+                m_exposingCamera.clear();
+            });
+        }
+
         bool snap(const QString& cameraId,
                   ImageFrame& frame,
                   int timeoutMs) override
         {
             QMutexLocker requestLocker(&m_requestMutex);
+            const auto exposed = exposing(cameraId);
             bool ok = false;
             DriverHostTransport* const worker = m_worker;
             runOnWorker([worker, &ok, &frame, cameraId, timeoutMs]()
@@ -1707,6 +1721,7 @@ namespace scopeone::core::internal
                           const std::function<bool()>& canceled) override
         {
             QMutexLocker requestLocker(&m_requestMutex);
+            const auto exposed = exposing(cameraId);
             bool ok = false;
             DriverHostTransport* const worker = m_worker;
             const QString id = cameraId.trimmed();
@@ -1961,7 +1976,18 @@ namespace scopeone::core::internal
                      QString* errorMessage,
                      int timeoutMs = kControlRequestTimeoutMs) const
         {
-            QMutexLocker requestLocker(&m_requestMutex);
+            // A request to the camera that takes a sequence waited for its end, on the thread that
+            // takes the halt
+            while (!m_requestMutex.tryLock(10))
+            {
+                QMutexLocker locker(&m_stateMutex);
+                if (!deviceId.isEmpty() && deviceId.trimmed() == m_exposingCamera)
+                {
+                    if (errorMessage) *errorMessage = QStringLiteral("The camera is taking images: %1").arg(deviceId);
+                    return false;
+                }
+            }
+            const std::unique_lock requestLocker(m_requestMutex, std::adopt_lock);
             QJsonObject request = fields;
             request.insert(driverhost::kMessageTypeField, type);
             if (!deviceId.isEmpty())
@@ -2132,6 +2158,8 @@ namespace scopeone::core::internal
         QList<SignalSourceDescriptor> m_signalSources;
         QList<DaqDeviceDescriptor> m_daqDevices;
         mutable QMutex m_stateMutex;
+        // The camera that takes a frame or a sequence, which holds the request mutex until its end
+        QString m_exposingCamera;
         QSet<QString> m_runningCameras;
         QHash<QString, QJsonObject> m_propertyDetails;
         QHash<QString, QString> m_propertyValues;

@@ -11,6 +11,7 @@
 #include <QDebug>
 #include <QMetaObject>
 #include <functional>
+#include <QScopeGuard>
 #include <future>
 #include <QSet>
 #include <QThread>
@@ -426,6 +427,13 @@ namespace scopeone::core::internal
         const QString target = cameraIdOrAll.trimmed();
         if (target.compare(QStringLiteral("All"), Qt::CaseInsensitive) != 0)
         {
+            // The camera answers only after its sequence, and reading its exposure from the thread
+            // that takes the halt held the halt back until then
+            if (const std::optional<double> exposing = exposingMs(target))
+            {
+                exposureMs = *exposing;
+                return true;
+            }
             Camera* provider = cameraForDevice(target);
             return provider && provider->getExposure(target, exposureMs);
         }
@@ -437,9 +445,8 @@ namespace scopeone::core::internal
             {
                 continue;
             }
-            Camera* provider = cameraForDevice(device.deviceId);
             double deviceExposureMs = 0.0;
-            if (!provider || !provider->getExposure(device.deviceId, deviceExposureMs))
+            if (!getExposure(device.deviceId, deviceExposureMs))
             {
                 return false;
             }
@@ -475,7 +482,7 @@ namespace scopeone::core::internal
 
     bool HardwareRuntime::runHalted() const
     {
-        return t_run && t_run->halts != m_halts.load();
+        return t_run && halted(*t_run);
     }
 
     bool HardwareRuntime::refusedByHalt(QString* errorMessage) const
@@ -562,6 +569,7 @@ namespace scopeone::core::internal
                       errorMessage, [&](QString* errorMessage)
     {
         const QString target = cameraIdOrAll.trimmed();
+        if (refusedWhileExposing(target, errorMessage)) return false;
         if (target.compare(QStringLiteral("All"), Qt::CaseInsensitive) != 0)
         {
             Camera* provider = cameraForDevice(target);
@@ -604,7 +612,7 @@ namespace scopeone::core::internal
                                          bool fromCache)
     {
         Device* provider = propertyDeviceForDevice(cameraId);
-        return provider ? provider->getProperty(cameraId, name, fromCache) : QString{};
+        return provider ? provider->getProperty(cameraId, name, fromCache || exposingMs(cameraId)) : QString{};
     }
 
     bool HardwareRuntime::setProperty(const QString& cameraId,
@@ -617,6 +625,7 @@ namespace scopeone::core::internal
                        {QStringLiteral("value"), value}},
                       errorMessage, [&](QString* errorMessage)
         {
+            if (refusedWhileExposing(cameraId, errorMessage)) return false;
             Device* provider = propertyDeviceForDevice(cameraId);
             return checkPropertyLimit(cameraId, name, value, errorMessage)
                 && provider && provider->setProperty(cameraId, name, value, errorMessage);
@@ -672,12 +681,14 @@ namespace scopeone::core::internal
                                  int width,
                                  int height)
     {
+        if (refusedWhileExposing(cameraId, nullptr)) return false;
         Camera* provider = cameraForDevice(cameraId);
         return provider && provider->setROI(cameraId, x, y, width, height);
     }
 
     bool HardwareRuntime::clearROI(const QString& cameraId)
     {
+        if (refusedWhileExposing(cameraId, nullptr)) return false;
         Camera* provider = cameraForDevice(cameraId);
         return provider && provider->clearROI(cameraId);
     }
@@ -692,14 +703,62 @@ namespace scopeone::core::internal
         return provider && provider->getROI(cameraId, x, y, width, height);
     }
 
+    // Notes the cameras as exposing and gives their exposures, read here as a channel preset or
+    // another client may have set them
+    QHash<QString, double> HardwareRuntime::beginExposing(const QStringList& cameraIds)
+    {
+        QHash<QString, double> exposuresMs;
+        for (const QString& cameraId : cameraIds)
+        {
+            double exposureMs = 0.0;
+            getExposure(cameraId, exposureMs);
+            exposuresMs.insert(cameraId, exposureMs);
+        }
+        QMutexLocker locker(&m_exposingMutex);
+        m_exposing.insert(exposuresMs);
+        return exposuresMs;
+    }
+
+    void HardwareRuntime::endExposing(const QStringList& cameraIds)
+    {
+        QMutexLocker locker(&m_exposingMutex);
+        for (const QString& cameraId : cameraIds)
+        {
+            m_exposing.remove(cameraId);
+        }
+    }
+
+    std::optional<double> HardwareRuntime::exposingMs(const QString& cameraIdOrAll) const
+    {
+        const QString target = cameraIdOrAll.trimmed();
+        QMutexLocker locker(&m_exposingMutex);
+        const auto it = target.compare(QStringLiteral("All"), Qt::CaseInsensitive) == 0
+            ? m_exposing.cbegin()
+            : m_exposing.constFind(target);
+        return it == m_exposing.cend() ? std::nullopt : std::optional(it.value());
+    }
+
+    // A setting of a camera that takes images waited for the end of its sequence, and a halt behind it
+    bool HardwareRuntime::refusedWhileExposing(const QString& cameraIdOrAll, QString* errorMessage) const
+    {
+        if (!exposingMs(cameraIdOrAll)) return false;
+        if (errorMessage) *errorMessage = QStringLiteral("The camera is taking images: %1").arg(cameraIdOrAll);
+        return true;
+    }
+
     // Each camera opened and closed the shared shutter itself, so the first to finish closed it while
     // another was still exposing. The timeout follows the exposure, as a fixed one failed long ones.
     bool HardwareRuntime::snap(const QStringList& cameraIds,
-                               double exposureMs,
                                QMap<QString, ImageFrame>& frames,
+                               QHash<QString, double>& exposuresMs,
                                QString* errorMessage)
     {
         if (refusedByHalt(errorMessage)) return false;
+        exposuresMs = beginExposing(cameraIds);
+        const auto ended = qScopeGuard([this, &cameraIds]() { endExposing(cameraIds); });
+        const double exposureMs = exposuresMs.isEmpty()
+            ? 0.0
+            : *std::max_element(exposuresMs.cbegin(), exposuresMs.cend());
         const int timeoutMs = static_cast<int>((std::max)(1500.0, exposureMs * 4.0 + 500.0));
         // A shutter that failed to open still gave an image, of the dark sample, and one that failed
         // to close left the sample lit, and both passed as a good snap
@@ -741,11 +800,15 @@ namespace scopeone::core::internal
     bool HardwareRuntime::snapSequence(const QString& cameraId,
                                        int count,
                                        std::vector<ImageFrame>& frames,
-                                       int timeoutMs,
+                                       QHash<QString, double>& exposuresMs,
                                        const std::function<bool()>& canceled)
     {
         Camera* provider = cameraForDevice(cameraId);
         if (!provider || refusedByHalt(nullptr)) return false;
+        exposuresMs = beginExposing({cameraId});
+        const auto ended = qScopeGuard([this, &cameraId]() { endExposing({cameraId}); });
+        // The wait for each image, as pymmcore-plus bounds it
+        const int timeoutMs = static_cast<int>((std::max)(5000.0, exposuresMs.value(cameraId) * 5.0));
         const bool openShutter = m_autoShutter && !anyCameraRunning() && !defaultShutter().isEmpty();
         if (openShutter && !setDefaultShutterOpen(true)) return false;
         const bool ok = provider->snapSequence(cameraId, count, frames, timeoutMs, canceled);

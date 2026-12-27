@@ -373,6 +373,8 @@ namespace scopeone::core
     SCOPEONE_CORE_EXPORT QString documentMarkupRoleName(DocumentMarkupRole role);
 
     SCOPEONE_CORE_EXPORT bool validateExperimentPlan(const ExperimentPlan& plan, QString* errorMessage = nullptr);
+    // Whether two recipes process the same way
+    SCOPEONE_CORE_EXPORT bool processingRecipesEqual(const ProcessingRecipe& left, const ProcessingRecipe& right);
     SCOPEONE_CORE_EXPORT bool validateExperimentDocument(const ExperimentDocument& document,
                                                          QString* errorMessage = nullptr);
     // The layers of presentation that hold an image and the markups on them, which is the

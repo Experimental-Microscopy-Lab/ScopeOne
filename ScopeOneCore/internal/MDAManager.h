@@ -21,6 +21,8 @@ namespace scopeone::core::internal
     {
         AcquisitionEvent event;
         QMap<QString, ImageFrame> frames;
+        // The exposure each camera had for its frame, also when the event names none
+        QHash<QString, double> exposuresMs;
         quint64 startedTimestampNs{0};
         quint64 completedTimestampNs{0};
         bool succeeded{false};

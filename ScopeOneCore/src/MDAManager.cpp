@@ -18,12 +18,6 @@ namespace scopeone::core::internal
     {
         // Tries of the autofocus before an event goes on without it, as max_retries of useq-schema
         constexpr int kAutofocusTries = 3;
-
-        // The wait for each image of a camera sequence, as pymmcore-plus bounds it
-        int frameTimeoutMs(double exposureMs)
-        {
-            return static_cast<int>((std::max)(5000.0, exposureMs * 5.0));
-        }
     }
 
     // Creates the MDA manager and registers queued signal types
@@ -314,7 +308,7 @@ namespace scopeone::core::internal
                 }
                 output.succeeded = ready
                     && openShutter(state, &errorMessage)
-                    && m_hardwareRuntime->snap(event.cameraIds, event.exposureMs, output.frames, &errorMessage);
+                    && m_hardwareRuntime->snap(event.cameraIds, output.frames, output.exposuresMs, &errorMessage);
                 if (event.closeShutterAfter)
                 {
                     output.succeeded = closeShutter(state, output.succeeded ? &errorMessage : nullptr)
@@ -333,11 +327,7 @@ namespace scopeone::core::internal
             {
                 for (auto frame = output.frames.cbegin(); frame != output.frames.cend(); ++frame)
                 {
-                    double exposureMs = output.event.exposureMs;
-                    if (exposureMs > 0.0 || m_hardwareRuntime->getExposure(frame.key(), exposureMs))
-                    {
-                        state.lightExposureS += exposureMs / 1000.0;
-                    }
+                    state.lightExposureS += output.exposuresMs.value(frame.key()) / 1000.0;
                 }
                 emit eventFinished(output);
                 if (!output.succeeded)
@@ -715,6 +705,9 @@ namespace scopeone::core::internal
             {
                 return false;
             }
+            // A move to where the stage was at the start counted as one to undo, and with Z moved too
+            // and no FocusDirection neither stage went back, so relative Z stacks walked away
+            state.xyMoved = !state.hasInitialXY || event.x != state.initialX || event.y != state.initialY;
             state.xyKnown = true;
             state.x = event.x;
             state.y = event.y;
@@ -870,8 +863,15 @@ namespace scopeone::core::internal
         // began before Core had counted the first one
         int longest = static_cast<int>(events.size()) - first;
         double exposureMs = head.exposureMs;
-        if (const std::optional<double> budget = m_hardwareRuntime->lightBudgetS();
-            budget && (exposureMs > 0.0 || m_hardwareRuntime->getExposure(head.cameraIds.first(), exposureMs)))
+        const std::optional<double> budget = m_hardwareRuntime->lightBudgetS();
+        // A preset may set the exposure, which is known only once it is applied, so the first image
+        // of a channel is taken alone. The block was cut by the exposure before the preset.
+        if (budget && exposureMs <= 0.0 && !head.channelPreset.isEmpty()
+            && (state.channelGroup != head.channelGroup || state.channelPreset != head.channelPreset))
+        {
+            return 1;
+        }
+        if (budget && (exposureMs > 0.0 || m_hardwareRuntime->getExposure(head.cameraIds.first(), exposureMs)))
         {
             const double usedS = std::max(state.lightExposureS, m_hardwareRuntime->lightExposureS());
             const double images = std::ceil((*budget - usedS) * 1000.0 / exposureMs);
@@ -1022,8 +1022,9 @@ namespace scopeone::core::internal
         }
 
         std::vector<ImageFrame> frames;
+        QHash<QString, double> exposuresMs;
         const quint64 startedNs = timestampNs();
-        const bool captured = m_hardwareRuntime->snapSequence(cameraId, count, frames, frameTimeoutMs(head.exposureMs),
+        const bool captured = m_hardwareRuntime->snapSequence(cameraId, count, frames, exposuresMs,
                                                                 [this]() { return m_cancelRequested.load(); })
             && static_cast<int>(frames.size()) == count
             && std::all_of(frames.begin(), frames.end(), [](const ImageFrame& frame) { return frame.isValid(); });
@@ -1048,6 +1049,7 @@ namespace scopeone::core::internal
         {
             MDAOutput output;
             output.event = events.at(first + index);
+            output.exposuresMs = exposuresMs;
             if (needsFocus(output.event, state))
             {
                 output.event.focusZUm = focusTarget(output.event, state);

@@ -2194,7 +2194,7 @@ namespace scopeone::core::internal
             {
                 if (it.value().isValid())
                 {
-                    emit mdaFrameExposed(it.key().isEmpty() ? m_mdaState.cameraId : it.key(), output.event.exposureMs);
+                    emit mdaFrameExposed(it.key(), output.exposuresMs.value(it.key()));
                 }
             }
             if (current())

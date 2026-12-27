@@ -492,7 +492,6 @@ namespace scopeone::core
         QString haltReason() const { return m_haltReason; }
         void resetHalt();
         // Whether a preview, recording, experiment, skill or mosaic runs, which halt stops
-        bool isAcquiring() const;
         // The seconds of camera exposure since the configuration loaded, counted while its cfg sets
         // ScopeOneLightBudget. Core halts when they reach the budget.
         double lightExposureS() const;
@@ -962,6 +961,7 @@ namespace scopeone::core
         void failSnap(const QString& snapId, const QString& errorMessage);
         // Ends the snaps that wait for a preview that has stopped
         void failSnapsWithoutPreview();
+        void haltDevices();
         void handleSignalTimeSeries(const TimeSeriesChunk& chunk);
         void handleTimestampedSignalEvents(const TimestampedEventChunk& chunk);
         void publishScanFrames(const QString& sourceId,
@@ -1030,6 +1030,8 @@ namespace scopeone::core
             QHash<QString, ImageFrame> frames;
         };
         QList<PendingSnap> m_pendingSnaps;
+        // The cameras without a preview take the image of a snap, also after its client gave it up
+        bool m_snapExposing{false};
         QString m_loadedConfigPath;
         QString m_loadedConfigSha256;
         QString m_configurationError;

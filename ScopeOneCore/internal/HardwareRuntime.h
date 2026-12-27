@@ -122,6 +122,7 @@ namespace scopeone::core::internal
         Run currentRun() const;
         // Whether a halt has ended the run of this thread
         bool runHalted() const;
+        bool halted(const Run& run) const { return run.halts != m_halts.load(); }
         // Ends the runs and keeps what lightsOff switches off
         void halt();
         // Switches the light sources off and closes the shutter that lights the sample
@@ -162,15 +163,16 @@ namespace scopeone::core::internal
                     int& height);
         // Takes one image with every camera at once, with the shutter open around all of them. The
         // frames of the cameras that succeeded are given also when another failed.
+        // The exposures are those the cameras had, whoever set them.
         bool snap(const QStringList& cameraIds,
-                  double exposureMs,
                   QMap<QString, ImageFrame>& frames,
+                  QHash<QString, double>& exposuresMs,
                   QString* errorMessage = nullptr);
         bool supportsSequence(const QString& cameraId) const;
         bool snapSequence(const QString& cameraId,
                           int count,
                           std::vector<ImageFrame>& frames,
-                          int timeoutMs,
+                          QHash<QString, double>& exposuresMs,
                           const std::function<bool()>& canceled);
         void setFrameDeliveryPaused(const QStringList& cameraIds, bool paused);
         // Enabling hands over the last preTriggerCount frames of each camera's pre-trigger buffer
@@ -362,6 +364,13 @@ namespace scopeone::core::internal
         ActionLogger m_actionLogger;
         // Refuses a write of a run that a halt has ended
         bool refusedByHalt(QString* errorMessage) const;
+        // The cameras that take images now, with their exposures
+        mutable QMutex m_exposingMutex;
+        QHash<QString, double> m_exposing;
+        QHash<QString, double> beginExposing(const QStringList& cameraIds);
+        void endExposing(const QStringList& cameraIds);
+        std::optional<double> exposingMs(const QString& cameraIdOrAll) const;
+        bool refusedWhileExposing(const QString& cameraIdOrAll, QString* errorMessage) const;
         std::atomic<quint64> m_halts{0};
         QMutex m_haltLightsMutex;
         std::vector<LightSourceLine> m_haltLights;

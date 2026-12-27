@@ -498,47 +498,6 @@ namespace
         plan.metadataFileName = recordingMetadataFileName(plan.baseName);
     }
 
-    bool processingStepsEqual(const QList<scopeone::core::ProcessingModuleRecipe>& left,
-                              const QList<scopeone::core::ProcessingModuleRecipe>& right)
-    {
-        if (left.size() != right.size())
-        {
-            return false;
-        }
-        for (qsizetype index = 0; index < left.size(); ++index)
-        {
-            const auto& leftModule = left.at(index);
-            const auto& rightModule = right.at(index);
-            if (leftModule.moduleId != rightModule.moduleId
-                || leftModule.schemaVersion != rightModule.schemaVersion
-                || leftModule.parameters != rightModule.parameters
-                || leftModule.enabled != rightModule.enabled)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    bool processingRecipesEqual(const scopeone::core::ProcessingRecipe& left,
-                                const scopeone::core::ProcessingRecipe& right)
-    {
-        if (left.bitDepth != right.bitDepth
-            || !processingStepsEqual(left.modules, right.modules)
-            || left.cameraPipelines.keys() != right.cameraPipelines.keys())
-        {
-            return false;
-        }
-        for (auto it = left.cameraPipelines.constBegin(); it != left.cameraPipelines.constEnd(); ++it)
-        {
-            if (!processingStepsEqual(it.value(), right.cameraPipelines.value(it.key())))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
     template <typename Operation>
     // Apply camera changes while active previews are temporarily stopped
     bool withSuspendedPreviews(scopeone::core::ScopeOneCore* core, const QStringList& cameraIds, Operation&& operation)
@@ -1285,6 +1244,8 @@ namespace scopeone::core
         };
 
         HardwareRuntime* hardwareRuntime{nullptr};
+        // The load of a configuration, which a halt ends as well
+        HardwareRuntime::Run loadRun;
         RecordingManager* recordingManager{nullptr};
         ProcessingManager* processingManager{nullptr};
         std::unique_ptr<internal::ProcessingModuleRegistry> processingModuleRegistry;
@@ -2310,6 +2271,7 @@ namespace scopeone::core
         m_configurationState = ConfigurationState::Loading;
         m_configurationOperationRunning = true;
         clearConfigurationRuntime(true, false);
+        m_managers->loadRun = m_managers->hardwareRuntime->newRun({});
         stopDriverHosts([this, path]() { startConfigurationLoadTask(path); }, true);
         return true;
     }
@@ -2359,6 +2321,12 @@ namespace scopeone::core
                 {
                     startup->deleteLater();
                     m_configurationOperationRunning = false;
+                    // A halt during the load found no devices to switch, and the light that the
+                    // startup settings turned on stayed on
+                    if (m_managers->hardwareRuntime->halted(m_managers->loadRun))
+                    {
+                        haltDevices();
+                    }
                     m_managers->hardwareRuntime->setLightExposureS(0.0);
                     logConfigurationLoaded(result);
                     logDeviceLoad(result, true, {});
@@ -2368,7 +2336,11 @@ namespace scopeone::core
                 });
                 HardwareRuntime* const runtime = m_managers->hardwareRuntime;
                 startup->setFuture(QtConcurrent::run(m_hardwareThreadPool.get(),
-                                                     [runtime]() { runtime->applyStartupSettings(); }));
+                                                     [runtime, run = m_managers->loadRun]()
+                                                     {
+                                                         const HardwareRuntime::RunContext runContext(run);
+                                                         runtime->applyStartupSettings();
+                                                     }));
             }
             else
             {
@@ -4009,19 +3981,13 @@ namespace scopeone::core
     void ScopeOneCore::halt(const QString& reason)
     {
         qWarning().noquote() << reason;
-        logAction(QStringLiteral("core"), QStringLiteral("halt"), {{QStringLiteral("reason"), reason}}, true);
-        m_haltReason = reason;
-        // The light went off behind the queued stage moves, and not at all while one was pending. The
-        // devices are not there to switch while a configuration is loaded.
-        m_managers->hardwareRuntime->halt();
-        if (!m_configurationOperationRunning)
+        // A halt that a client asked for is logged with the client by the Local API
+        if (!ActionScope::active())
         {
-            m_lightsOffThreadPool->start([this]()
-            {
-                m_managers->hardwareRuntime->lightsOff();
-                emit deviceStateChanged();
-            });
+            logAction(QStringLiteral("core"), QStringLiteral("halt"), {{QStringLiteral("reason"), reason}}, true);
         }
+        m_haltReason = reason;
+        haltDevices();
         {
             // The halt is the one entry of the action log, not each stop it makes
             const ActionScope scope;
@@ -4041,17 +4007,27 @@ namespace scopeone::core
         emit halted(reason);
     }
 
+    // Ends the runs of the devices and turns the light off. The light went off behind the queued stage
+    // moves, and not at all while one was pending. The devices are not there to switch while a
+    // configuration is loaded, and the end of the load comes here again.
+    void ScopeOneCore::haltDevices()
+    {
+        m_managers->hardwareRuntime->halt();
+        if (!m_configurationOperationRunning)
+        {
+            m_lightsOffThreadPool->start([this]()
+            {
+                m_managers->hardwareRuntime->lightsOff();
+                emit deviceStateChanged();
+            });
+        }
+    }
+
     void ScopeOneCore::resetHalt()
     {
         logAction(QStringLiteral("core"), QStringLiteral("reset_halt"), {{QStringLiteral("reason"), m_haltReason}}, true);
         m_haltReason.clear();
         emit haltReset();
-    }
-
-    bool ScopeOneCore::isAcquiring() const
-    {
-        return !runningPreviewCameraIds().isEmpty() || !activeExperimentId().isEmpty() || isRecording()
-               || isSkillRunning() || isStageMosaicRunning();
     }
 
     double ScopeOneCore::lightExposureS() const
@@ -7052,6 +7028,18 @@ namespace scopeone::core
             if (errorMessage) *errorMessage = QStringLiteral("An experiment is taking the images of the cameras");
             return {};
         }
+        const QStringList runningCameraIds = runningPreviewCameraIds();
+        QStringList stoppedCameraIds;
+        for (const QString& cameraId : cameraIds)
+        {
+            if (!runningCameraIds.contains(cameraId)) stoppedCameraIds.append(cameraId);
+        }
+        // A second snap waited for the first one and still exposed after its client had given up
+        if (m_snapExposing && !stoppedCameraIds.isEmpty())
+        {
+            if (errorMessage) *errorMessage = QStringLiteral("Another snap is being taken");
+            return {};
+        }
         const quint64 askedNs = timestampNs();
         PendingSnap pending;
         pending.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -7062,15 +7050,9 @@ namespace scopeone::core
             + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_hhmmss_zzz"));
         plan.streamToDisk = false;
         pending.plan = plan;
-        const QStringList runningCameraIds = runningPreviewCameraIds();
-        QStringList stoppedCameraIds;
         for (const QString& cameraId : cameraIds)
         {
-            if (!runningCameraIds.contains(cameraId))
-            {
-                stoppedCameraIds.append(cameraId);
-                continue;
-            }
+            if (stoppedCameraIds.contains(cameraId)) continue;
             // A driver stamps the start or the end of the exposure; a frame stamped one exposure
             // after the call was exposed after it either way
             double exposureMs = 0.0;
@@ -7081,38 +7063,36 @@ namespace scopeone::core
         // The cameras that are not running take one frame together off the GUI thread, as an MDA event does
         if (!stoppedCameraIds.isEmpty())
         {
-            QHash<QString, double> exposuresMs;
-            double longestMs = 0.0;
-            for (const QString& cameraId : stoppedCameraIds)
-            {
-                double exposureMs = 0.0;
-                m_managers->hardwareRuntime->getExposure(cameraId, exposureMs);
-                exposuresMs.insert(cameraId, exposureMs);
-                longestMs = (std::max)(longestMs, exposureMs);
-            }
-            m_snapThreadPool->start([this, snapId = pending.id, stoppedCameraIds, exposuresMs, longestMs,
+            m_snapExposing = true;
+            m_snapThreadPool->start([this, snapId = pending.id, stoppedCameraIds,
                                      run = m_managers->hardwareRuntime->currentRun()]()
             {
                 const HardwareRuntime::RunContext runContext(run);
                 QMap<QString, ImageFrame> frames;
+                QHash<QString, double> exposuresMs;
                 QString error;
-                const bool ok = m_managers->hardwareRuntime->snap(stoppedCameraIds, longestMs, frames, &error);
+                const bool ok = m_managers->hardwareRuntime->snap(stoppedCameraIds, frames, exposuresMs, &error);
                 QMetaObject::invokeMethod(this, [this, snapId, ok, frames, error, exposuresMs]()
                 {
+                    m_snapExposing = false;
+                    // Handed over before they count, as a snap that used up the light budget was
+                    // ended by its own halt and its frame lost
+                    if (ok)
+                    {
+                        for (const ImageFrame& frame : frames)
+                        {
+                            addSnapFrame(snapId, frame);
+                        }
+                    }
+                    else
+                    {
+                        failSnap(snapId, error.isEmpty() ? QStringLiteral("Failed to snap") : error);
+                    }
                     // The frame of a camera that is not running comes past framesAcquired, and
                     // snaps lit the sample without counting against the light budget
                     for (auto it = frames.cbegin(); it != frames.cend(); ++it)
                     {
                         addLightExposure(it.key(), 1, exposuresMs.value(it.key()));
-                    }
-                    if (!ok)
-                    {
-                        failSnap(snapId, error.isEmpty() ? QStringLiteral("Failed to snap") : error);
-                        return;
-                    }
-                    for (const ImageFrame& frame : frames)
-                    {
-                        addSnapFrame(snapId, frame);
                     }
                 }, Qt::QueuedConnection);
             });
