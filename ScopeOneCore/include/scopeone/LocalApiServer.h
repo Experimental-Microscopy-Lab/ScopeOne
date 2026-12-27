@@ -59,7 +59,9 @@ namespace scopeone::core
         void restartWatchdog();
         void checkWatchdog();
         void registerClientStart(const QJsonObject& request, const QStringList& previewing);
-        void registerClientLight(const QString& device, const QString& property, const QString& value);
+        bool isLightOn(const ScopeOneCore::LightSource& source) const;
+        QHash<QString, bool> requestedLights(const QJsonObject& request) const;
+        void registerClientLights(const QHash<QString, bool>& before, const QHash<QString, bool>& after);
         void dropEndedStarts();
         bool clientStartsRun() const;
         void sendResponse(QLocalSocket* socket, const QJsonObject& response);

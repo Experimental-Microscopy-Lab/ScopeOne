@@ -1683,11 +1683,13 @@ namespace scopeone::core
             }
             else
             {
+                const QHash<QString, bool> lights = requestedLights(request);
                 const bool async = processAsyncRequest(request, finish);
                 if (!async)
                 {
                     response = processRequest(request);
                 }
+                registerClientLights(lights, requestedLights(request));
                 // Any request armed the watchdog, which then halted what the operator started. A request
                 // that starts something is answered with success, or later when what it started ends.
                 if (async ? !*answered : response.value(QStringLiteral("ok")).toBool())
@@ -1794,39 +1796,56 @@ namespace scopeone::core
         {
             m_clientSkill = true;
         }
-        else if (type == QStringLiteral("set_property"))
+    }
+
+    bool LocalApiServer::isLightOn(const ScopeOneCore::LightSource& source) const
+    {
+        return m_scopeonecore->getPropertyValue(source.enableDevice, source.enableProperty, true) != source.offValue;
+    }
+
+    // The lights that a set_property or a set_config request can switch, and whether each is on
+    QHash<QString, bool> LocalApiServer::requestedLights(const QJsonObject& request) const
+    {
+        const QString type = request.value(QStringLiteral("type")).toString().trimmed();
+        QList<ConfigSetting> settings;
+        if (type == QStringLiteral("set_property"))
         {
-            registerClientLight(request.value(QStringLiteral("device")).toString().trimmed(),
-                                request.value(QStringLiteral("property")).toString().trimmed(),
-                                request.value(QStringLiteral("value")).toString());
+            settings.append({request.value(QStringLiteral("device")).toString().trimmed(),
+                             request.value(QStringLiteral("property")).toString().trimmed(), {}});
         }
         else if (type == QStringLiteral("set_config"))
         {
-            for (const auto& setting : m_scopeonecore->configPresetSettings(
-                     request.value(QStringLiteral("group")).toString().trimmed(),
-                     request.value(QStringLiteral("config")).toString().trimmed()))
-            {
-                registerClientLight(setting.device, setting.property, setting.value);
-            }
+            settings = m_scopeonecore->configPresetSettings(request.value(QStringLiteral("group")).toString().trimmed(),
+                                                            request.value(QStringLiteral("config")).toString().trimmed());
         }
-    }
-
-    // A light belongs to the clients from when one switches it on until one switches it off
-    void LocalApiServer::registerClientLight(const QString& device, const QString& property, const QString& value)
-    {
+        QHash<QString, bool> lights;
         for (const auto& source : m_scopeonecore->lightSources())
         {
-            if (source.enableProperty.isEmpty() || source.enableDevice != device || source.enableProperty != property)
+            if (!source.enableProperty.isEmpty()
+                && std::any_of(settings.cbegin(), settings.cend(), [&source](const auto& setting)
+                {
+                    return setting.device == source.enableDevice && setting.property == source.enableProperty;
+                }))
             {
-                continue;
+                lights.insert(source.name, isLightOn(source));
             }
-            if (value == source.offValue)
+        }
+        return lights;
+    }
+
+    // A light belongs to the clients from when one switches it on until one switches it off. A preset
+    // that failed halfway had switched its light on, and only a request that succeeded was noted.
+    void LocalApiServer::registerClientLights(const QHash<QString, bool>& before, const QHash<QString, bool>& after)
+    {
+        for (auto it = after.cbegin(); it != after.cend(); ++it)
+        {
+            if (!it.value())
             {
-                m_clientLights.remove(source.name);
+                m_clientLights.remove(it.key());
             }
-            else
+            else if (!before.value(it.key()))
             {
-                m_clientLights.insert(source.name);
+                m_clientLights.insert(it.key());
             }
         }
     }
@@ -1860,8 +1879,7 @@ namespace scopeone::core
         }
         for (const auto& source : m_scopeonecore->lightSources())
         {
-            if (m_clientLights.contains(source.name)
-                && m_scopeonecore->getPropertyValue(source.enableDevice, source.enableProperty, true) != source.offValue)
+            if (m_clientLights.contains(source.name) && isLightOn(source))
             {
                 return true;
             }
