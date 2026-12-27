@@ -136,17 +136,6 @@ namespace scopeone::core
             return LocalApiServer::Access::Observe;
         }
 
-        // calibrate_stage writes the pixel size and the transform into the cfg, which Acquire did not
-        // allow set_camera_pixel_size to do
-        LocalApiServer::Access requiredAccess(const QJsonObject& request)
-        {
-            const QString type = request.value(QStringLiteral("type")).toString().trimmed();
-            return type == QStringLiteral("run_skill")
-                    && request.value(QStringLiteral("skill")).toString().trimmed() == QStringLiteral("calibrate_stage")
-                ? LocalApiServer::Access::Configure
-                : requiredAccess(type);
-        }
-
         // Encodes one JSON object with a little endian size prefix
         QByteArray encodeMessage(const QJsonObject& message)
         {
@@ -657,6 +646,8 @@ namespace scopeone::core
             scopeone::core::ExperimentDocument defaults;
             defaults.plan.experimentId = QUuid::createUuid().toString(QUuid::WithoutBraces);
             defaults.plan.cameraIds = core->cameraIds();
+            // An empty recipe here cleared the pipeline of the operator
+            defaults.plan.processing = core->processingRecipe();
             QJsonObject base = scopeone::core::experimentDocumentToJson(defaults);
             // The false of the default hid that the client gave none, and positions with a Z then had
             // their slices at the bare offsets instead of around it
@@ -666,6 +657,28 @@ namespace scopeone::core
             return scopeone::core::experimentDocumentFromJson(
                 mergedJson(base, value.toObject()),
                 document, &errorMessage);
+        }
+
+        // calibrate_stage writes the pixel size and the transform into the cfg, which Acquire did not
+        // allow set_camera_pixel_size to do, and start_experiment replaced the processing with that of its
+        // document
+        LocalApiServer::Access requiredAccess(scopeone::core::ScopeOneCore* core, const QJsonObject& request)
+        {
+            const QString type = request.value(QStringLiteral("type")).toString().trimmed();
+            if (type == QStringLiteral("run_skill")
+                && request.value(QStringLiteral("skill")).toString().trimmed() == QStringLiteral("calibrate_stage"))
+            {
+                return LocalApiServer::Access::Configure;
+            }
+            scopeone::core::ExperimentDocument document;
+            QString error;
+            if (type == QStringLiteral("start_experiment")
+                && experimentDocumentFromRequest(core, request, document, error)
+                && !scopeone::core::processingRecipesEqual(core->processingRecipe(), document.plan.processing))
+            {
+                return LocalApiServer::Access::Configure;
+            }
+            return requiredAccess(type);
         }
 
         // Reads a string field or returns the requested default value
@@ -1364,11 +1377,11 @@ namespace scopeone::core
         connect(m_watchdog, &QTimer::timeout, this, &LocalApiServer::checkWatchdog);
         // Queued, as a preview stops for a moment while a setting of its camera changes
         connect(core, &scopeone::core::ScopeOneCore::previewStateChanged,
-                this, &LocalApiServer::dropEndedActivities, Qt::QueuedConnection);
+                this, &LocalApiServer::dropEndedStarts, Qt::QueuedConnection);
         connect(core, &scopeone::core::ScopeOneCore::skillFinished,
-                this, &LocalApiServer::dropEndedActivities, Qt::QueuedConnection);
-        connect(core, &scopeone::core::ScopeOneCore::deviceStateChanged,
-                this, &LocalApiServer::dropEndedActivities, Qt::QueuedConnection);
+                this, &LocalApiServer::dropEndedStarts, Qt::QueuedConnection);
+        connect(core, &scopeone::core::ScopeOneCore::stageMosaicFinished,
+                this, &LocalApiServer::dropEndedStarts, Qt::QueuedConnection);
         connect(core, &scopeone::core::ScopeOneCore::recordingSessionSaveFinished,
                 this, [this](const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session)
                 {
@@ -1577,15 +1590,20 @@ namespace scopeone::core
 
             const QJsonValue requestId = request.value(QStringLiteral("requestId"));
             const QString requestType = request.value(QStringLiteral("type")).toString().trimmed();
-            const LocalApiServer::Access needed = requiredAccess(request);
-            const QSet<QString> before = needed == Access::Observe ? QSet<QString>{} : runningActivities();
+            const LocalApiServer::Access needed = requiredAccess(m_scopeonecore, request);
+            const QStringList previewing = requestType == QStringLiteral("start_preview")
+                ? m_scopeonecore->runningPreviewCameraIds()
+                : QStringList{};
             ++m_requestsInFlight[socket];
             restartWatchdog();
             // Every client logged as api, so with two agents connected the log did not tell which one acted
             const QString clientName = m_clientNames.value(socket);
             const QString origin = clientName.isEmpty() ? QStringLiteral("api") : QStringLiteral("api:") + clientName;
-            const ResponseCallback finish = [this, guardedSocket, request, requestId, origin](QJsonObject response)
+            const auto answered = std::make_shared<bool>(false);
+            const ResponseCallback finish = [this, guardedSocket, request, requestId, origin, answered](
+                QJsonObject response)
             {
+                *answered = true;
                 const auto inFlight = m_requestsInFlight.find(guardedSocket);
                 if (inFlight != m_requestsInFlight.end())
                 {
@@ -1652,6 +1670,8 @@ namespace scopeone::core
                      && requestType != QStringLiteral("version")
                      && requestType != QStringLiteral("capabilities")
                      && requestType != QStringLiteral("status")
+                     // Refused here, a halt during a load was lost
+                     && requestType != QStringLiteral("halt")
                      && requestType != QStringLiteral("state_snapshot")
                      && requestType != QStringLiteral("frame_mapping_info")
                      && requestType != QStringLiteral("action_log")
@@ -1668,11 +1688,11 @@ namespace scopeone::core
                 {
                     response = processRequest(request);
                 }
-                // Any request armed the watchdog, which then halted what the operator started. It
-                // watches what this request started and the lights it switched on.
-                if (needed != Access::Observe)
+                // Any request armed the watchdog, which then halted what the operator started. A request
+                // that starts something is answered with success, or later when what it started ends.
+                if (async ? !*answered : response.value(QStringLiteral("ok")).toBool())
                 {
-                    m_clientActivities += runningActivities() - before;
+                    registerClientStart(request, previewing);
                 }
                 if (async)
                 {
@@ -1729,54 +1749,124 @@ namespace scopeone::core
             return;
         }
         // A light that a client left on without a preview was not watched, as nothing acquired
-        dropEndedActivities();
-        if (!m_clientActivities.isEmpty())
+        const bool run = clientStartsRun();
+        // An experiment or a skill of the operator gives back at its end the preview or the light of a
+        // client that it stopped
+        if (!run && (!m_clientPreviews.isEmpty() || !m_clientLights.isEmpty())
+            && (!m_scopeonecore->activeExperimentId().isEmpty() || m_scopeonecore->isSkillRunning()))
         {
-            m_clientActivities.clear();
+            restartWatchdog();
+            return;
+        }
+        m_clientPreviews.clear();
+        m_clientLights.clear();
+        m_clientExperimentId.clear();
+        m_clientSkill = false;
+        m_clientMosaic = false;
+        if (run)
+        {
             m_scopeonecore->halt(QStringLiteral("No Local API request came for %1 s, the ScopeOneWatchdog of the "
                                                 "configuration")
                                      .arg(m_watchdog->interval() / 1000.0));
         }
     }
 
-    // What runs now and the lights that are on, each under a name of its own
-    QSet<QString> LocalApiServer::runningActivities() const
+    // Notes what a request that succeeded has started. previewing are the cameras that ran before it.
+    void LocalApiServer::registerClientStart(const QJsonObject& request, const QStringList& previewing)
     {
-        QSet<QString> activities;
-        for (const QString& cameraId : m_scopeonecore->runningPreviewCameraIds())
+        const QString type = request.value(QStringLiteral("type")).toString().trimmed();
+        if (type == QStringLiteral("start_preview"))
         {
-            activities.insert(QStringLiteral("preview ") + cameraId);
+            for (const QString& cameraId : m_scopeonecore->runningPreviewCameraIds())
+            {
+                if (!previewing.contains(cameraId)) m_clientPreviews.insert(cameraId);
+            }
         }
-        if (const QString experimentId = m_scopeonecore->activeExperimentId(); !experimentId.isEmpty())
+        else if (type == QStringLiteral("start_experiment") || type == QStringLiteral("record"))
         {
-            activities.insert(QStringLiteral("experiment ") + experimentId);
+            m_clientExperimentId = m_scopeonecore->activeExperimentId();
         }
-        if (m_scopeonecore->isSkillRunning())
+        else if (type == QStringLiteral("start_stage_mosaic"))
         {
-            activities.insert(QStringLiteral("skill"));
+            m_clientMosaic = true;
         }
-        if (m_scopeonecore->isStageMosaicRunning())
+        else if (type == QStringLiteral("run_skill"))
         {
-            activities.insert(QStringLiteral("mosaic"));
+            m_clientSkill = true;
+        }
+        else if (type == QStringLiteral("set_property"))
+        {
+            registerClientLight(request.value(QStringLiteral("device")).toString().trimmed(),
+                                request.value(QStringLiteral("property")).toString().trimmed(),
+                                request.value(QStringLiteral("value")).toString());
+        }
+        else if (type == QStringLiteral("set_config"))
+        {
+            for (const auto& setting : m_scopeonecore->configPresetSettings(
+                     request.value(QStringLiteral("group")).toString().trimmed(),
+                     request.value(QStringLiteral("config")).toString().trimmed()))
+            {
+                registerClientLight(setting.device, setting.property, setting.value);
+            }
+        }
+    }
+
+    // A light belongs to the clients from when one switches it on until one switches it off
+    void LocalApiServer::registerClientLight(const QString& device, const QString& property, const QString& value)
+    {
+        for (const auto& source : m_scopeonecore->lightSources())
+        {
+            if (source.enableProperty.isEmpty() || source.enableDevice != device || source.enableProperty != property)
+            {
+                continue;
+            }
+            if (value == source.offValue)
+            {
+                m_clientLights.remove(source.name);
+            }
+            else
+            {
+                m_clientLights.insert(source.name);
+            }
+        }
+    }
+
+    // What a client started and has ended, so that the operator starting the same is not taken for it.
+    // An experiment stops the previews and starts them again at its end, and they were no longer
+    // watched after it.
+    void LocalApiServer::dropEndedStarts()
+    {
+        m_clientSkill = m_clientSkill && m_scopeonecore->isSkillRunning();
+        m_clientMosaic = m_clientMosaic && m_scopeonecore->isStageMosaicRunning();
+        if (m_scopeonecore->activeExperimentId().isEmpty())
+        {
+            const QStringList running = m_scopeonecore->runningPreviewCameraIds();
+            m_clientPreviews &= QSet<QString>(running.cbegin(), running.cend());
+        }
+    }
+
+    // Whether something that a client started runs now, or a light that it switched on is on
+    bool LocalApiServer::clientStartsRun() const
+    {
+        if (m_clientSkill || m_clientMosaic
+            || (!m_clientExperimentId.isEmpty() && m_clientExperimentId == m_scopeonecore->activeExperimentId()))
+        {
+            return true;
+        }
+        const QStringList running = m_scopeonecore->runningPreviewCameraIds();
+        if (m_clientPreviews.intersects(QSet<QString>(running.cbegin(), running.cend())))
+        {
+            return true;
         }
         for (const auto& source : m_scopeonecore->lightSources())
         {
-            if (!source.enableProperty.isEmpty()
+            if (m_clientLights.contains(source.name)
                 && m_scopeonecore->getPropertyValue(source.enableDevice, source.enableProperty, true) != source.offValue)
             {
-                activities.insert(QStringLiteral("light ") + source.name);
+                return true;
             }
         }
-        return activities;
-    }
-
-    // What a client started and has ended, so that the operator starting the same is not taken for it
-    void LocalApiServer::dropEndedActivities()
-    {
-        if (!m_clientActivities.isEmpty())
-        {
-            m_clientActivities &= runningActivities();
-        }
+        return false;
     }
 
     // Cleans up socket state after disconnect
@@ -2880,6 +2970,10 @@ namespace scopeone::core
         if (response.contains(QStringLiteral("position")))
         {
             parameters.insert(QStringLiteral("position"), response.value(QStringLiteral("position")));
+        }
+        if (type == QStringLiteral("halt"))
+        {
+            parameters.insert(QStringLiteral("reason"), response.value(QStringLiteral("haltReason")));
         }
         m_scopeonecore->logAction(origin,
                                   type,

@@ -58,8 +58,10 @@ namespace scopeone::core
         void handleSocketDisconnected(QLocalSocket* socket);
         void restartWatchdog();
         void checkWatchdog();
-        QSet<QString> runningActivities() const;
-        void dropEndedActivities();
+        void registerClientStart(const QJsonObject& request, const QStringList& previewing);
+        void registerClientLight(const QString& device, const QString& property, const QString& value);
+        void dropEndedStarts();
+        bool clientStartsRun() const;
         void sendResponse(QLocalSocket* socket, const QJsonObject& response);
         void logRequest(const QString& origin, const QJsonObject& request, const QJsonObject& response);
         QJsonObject updateSubscription(QLocalSocket* socket, const QJsonObject& request);
@@ -95,7 +97,11 @@ namespace scopeone::core
         // Stops what a client started once no request came for the ScopeOneWatchdog seconds of the cfg
         QTimer* m_watchdog{nullptr};
         // What the clients started and the lights they switched on, which the watchdog stops
-        QSet<QString> m_clientActivities;
+        QSet<QString> m_clientPreviews;
+        QSet<QString> m_clientLights;
+        QString m_clientExperimentId;
+        bool m_clientSkill{false};
+        bool m_clientMosaic{false};
         // The requests of each connection that wait for their answer
         QHash<QLocalSocket*, int> m_requestsInFlight;
         QHash<QLocalSocket*, QByteArray> m_readBuffers;
