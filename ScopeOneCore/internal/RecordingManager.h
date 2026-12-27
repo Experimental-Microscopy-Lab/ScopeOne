@@ -3,6 +3,7 @@
 #include "scopeone/ScopeOneCore.h"
 #include "internal/MDAManager.h"
 #include <QElapsedTimer>
+#include <QFuture>
 #include <QHash>
 #include <QPointF>
 #include <QSet>
@@ -10,7 +11,6 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <atomic>
-#include <optional>
 #include <utility>
 #include <functional>
 #include <memory>
@@ -56,9 +56,6 @@ namespace scopeone::core::internal
                    const QHash<QString, double>& cameraPixelSizesUm,
                    const QHash<QString, CameraSettings>& cameraSettings);
         void stop();
-        // A running sequence stops and leaves the stages and the channel where they are; the recording
-        // stops with stop
-        void haltSequence();
         // Holds a running sequence before its next event; the start times of the later events move
         // by the time the pause lasted
         void setPaused(bool paused);
@@ -183,7 +180,6 @@ namespace scopeone::core::internal
             bool usingMda{false};
             QString cameraId;
             quint64 frameIndex{0};
-            int burstsRemaining{0};
             ExperimentPlan plan;
             AcquisitionEvent lastEvent{};
             bool hasLastEvent{false};
@@ -192,13 +188,11 @@ namespace scopeone::core::internal
             qint64 eventsDone{0};
             // Events of each time point of the running burst that have not finished yet
             QHash<int, int> eventsLeftPerTimePoint;
-            // The hook taken when the recording started, for all of its bursts
-            MDAHook hook;
-            // The start times of the events of every burst count from here
-            MDAManager::Clock::time_point origin;
+            // How long after the end of a burst the next one starts
+            qint64 burstWaitMs{0};
             // How the recording ends once the running sequence has stopped
             std::optional<std::pair<ExperimentRunState, QString>> pendingFinish;
-            // From the start of a burst until its end signal arrives. The worker stops running before
+            // From the start of the bursts until their end signal arrives. The worker stops running before
             // its last queued outputs arrive, so a stop that read isRunning ended the recording and
             // dropped them.
             bool sequenceRunning{false};
@@ -209,6 +203,7 @@ namespace scopeone::core::internal
                               ExperimentPlan& plan,
                               QString& errorMessage) const;
         void resetCaptureState(const ExperimentPlan& plan);
+        QFuture<std::optional<QPointF>> readStartXY(const ExperimentPlan& plan);
         void resetSessionState(const ExperimentPlan& plan,
                                const QJsonObject& deviceProperties,
                                const QHash<QString, double>& cameraPixelSizesUm,
@@ -250,8 +245,8 @@ namespace scopeone::core::internal
 
         void ingestFrame(const FramePacket& packet);
         void handleMdaOutput(const MDAOutput& output);
-        bool startMdaCapture(QString* errorMessage = nullptr);
-        bool startMdaRun(QString* errorMessage = nullptr);
+        bool startMdaCapture();
+        void beginMdaBurst(int burst, const QHash<int, int>& eventsPerTimePoint);
 
         bool allCamerasReachedTarget() const;
         void advanceBurstStateIfNeeded();
@@ -264,9 +259,6 @@ namespace scopeone::core::internal
 
         std::shared_ptr<RecordingSessionData> m_activeSession;
         QHash<QPair<QString, int>, ImageFrame> m_positionFrames;
-        // The XY stage position when the recording started, written with the frames whose event
-        // does not move the stage, as Micro-Manager records the stage position of every image
-        std::optional<QPointF> m_startXY;
         WriterState m_writerState;
         CaptureState m_captureState;
         MdaState m_mdaState;

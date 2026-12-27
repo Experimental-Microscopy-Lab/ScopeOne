@@ -91,7 +91,8 @@ capability the device lacks is answered with `ok` false.
 | | `SetROI` | `x`, `y`, `width`, `height` | `x`, `y`, `width`, `height` |
 | | `ClearROI`, `GetROI` | | `x`, `y`, `width`, `height` |
 | | `Snap` | `timeoutMs`, default 1500 | `frameIndex` |
-| | `SnapSequence` | `count`, `timeoutMs`; the images wait in the host | |
+| | `SnapSequence` | `count`, `timeoutMs`; the images wait in the host | `count`, the images taken, also when `ok` is false |
+| | `CancelSequence` | carries the `requestId` of the running `SnapSequence` and stops it; not answered itself | |
 | | `SendSequenceFrames` | `first`, `count`; writes these images of the last sequence to the frame ring, as it holds fewer than a sequence can have | |
 | `Properties` | `ListProperties` | | `properties` |
 | | `GetProperty` | `name`, `fromCache` | `value`, `propertyType`, `readOnly`, `preInit`, `allowedValues`, `hasLimits`, `lowerLimit`, `upperLimit` |

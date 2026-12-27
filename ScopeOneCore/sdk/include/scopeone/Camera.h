@@ -67,16 +67,19 @@ namespace scopeone::core
             return false;
         }
         // Takes count images in one sequence acquisition of the camera. timeoutMs bounds the wait
-        // for each image, and frames keeps the images taken when the sequence fails.
+        // for each image, and frames keeps the images taken when the sequence fails. The sequence
+        // stops once canceled, which is called while it waits for images, returns true.
         virtual bool snapSequence(const QString& cameraId,
                                   int count,
                                   std::vector<ImageFrame>& frames,
-                                  int timeoutMs = 10000)
+                                  int timeoutMs,
+                                  const std::function<bool()>& canceled)
         {
             (void)cameraId;
             (void)count;
             (void)frames;
             (void)timeoutMs;
+            (void)canceled;
             return false;
         }
         // The binning factor, 1 for full resolution and 2 for 2x2, as GetBinning in Micro-Manager.

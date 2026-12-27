@@ -49,24 +49,19 @@ namespace scopeone::core::internal
 
         bool isRunning() const { return m_running.load(); }
 
+        // The events of one burst, built on the acquisition thread, as those of a large plan take long
+        using BurstEvents = std::function<QList<AcquisitionEvent>(int burst, QString* errorMessage)>;
+
         void setHardwareRuntime(HardwareRuntime* hardwareRuntime);
-        // Without a hook the events run without hook points
+        // Without a hook the events run without hook points.
         // run names the sequence in the action log, which records each of its device writes.
-        // The start times of the events count from origin, which is kept over the bursts of an
-        // experiment.
-        // With moreBursts the state at the start and the focus corrections are kept for the next
-        // burst and nothing is put back after a burst that completes, as Micro-Manager restores
-        // once at the end of the acquisition. Each burst read the focus again, so a relative stack
-        // followed the last plane of the burst before.
-        bool start(const QList<AcquisitionEvent>& events, MDAHook hook, const QString& run,
-                   Clock::time_point origin, bool moreBursts);
-        // Puts back the state kept for a next burst that will not run
-        void restoreKeptState();
-        // The time paused since the last call, by which the next burst starts later
-        Clock::duration takePausedTime();
+        // All bursts are one run with one clock: the start times of their events count from the start,
+        // the state at the start and the focus corrections hold for every burst, and the hardware is
+        // put back once at the end, as in Micro-Manager. A burst run on its own, with the wait outside
+        // the run, was neither paused nor halted nor canceled between two bursts.
+        bool start(int burstCount, BurstEvents burstEvents, MDAHook hook, const QString& run);
+        // After a halt the stages and the channel stay where the sequence stopped them
         void requestCancel();
-        // Cancels and leaves the stages and the channel where the sequence stopped them, for a halt
-        void requestHalt();
         void cancelAndWait();
         // As in pymmcore-plus a pause holds before the next event and the start times move by the
         // time it lasted. An event or a hardware sequence that runs finishes first.
@@ -74,6 +69,10 @@ namespace scopeone::core::internal
         bool isPaused() const { return m_paused.load(); }
 
     signals:
+        // The events of each time point of the burst, sent when its first event is due
+        void burstStarted(int burst, const QHash<int, int>& eventsPerTimePoint);
+        // The next burst starts after waitMs
+        void burstFinished(qint64 waitMs);
         void eventFinished(const scopeone::core::internal::MDAOutput& output);
         // A hook reply skipped the event of the output, which takes no images
         void eventSkipped(const scopeone::core::internal::MDAOutput& output);
@@ -91,6 +90,8 @@ namespace scopeone::core::internal
             QString channelGroup;
             QString channelPreset;
             bool channelChanged{false};
+            // The light the sample got up to the images this run has taken, as Core counts them later
+            double lightExposureS{0.0};
             bool exposureKnown{false};
             double exposureMs{0.0};
             QStringList exposureCameras;
@@ -104,6 +105,9 @@ namespace scopeone::core::internal
             double initialY{0.0};
             bool hasInitialZ{false};
             double initialZ{0.0};
+            // Whether the sequence moved the stage, which then goes back at the end
+            bool xyMoved{false};
+            bool zMoved{false};
             // Events without Z of their own take their offsets from the focus at the start
             bool usesOffsets{false};
             // Distance the autofocus moved the focus at each position, which every later Z of the
@@ -151,8 +155,8 @@ namespace scopeone::core::internal
         double focusReference(const AcquisitionEvent& event, const SequenceState& state) const;
 
         void runAutofocus(const AcquisitionEvent& event, SequenceState& state);
-        bool openShutter(const AcquisitionEvent& event, SequenceState& state, QString* errorMessage);
-        bool closeShutter(const AcquisitionEvent& event, SequenceState& state, QString* errorMessage);
+        bool openShutter(SequenceState& state, QString* errorMessage);
+        bool closeShutter(SequenceState& state, QString* errorMessage);
 
         bool captureInitialState(const QList<AcquisitionEvent>& events, bool hooked, SequenceState& state,
                                  QString* errorMessage);
@@ -164,31 +168,30 @@ namespace scopeone::core::internal
         void restoreStages(const SequenceState& state);
         bool setupEvent(const AcquisitionEvent& event, SequenceState& state, QString* errorMessage);
         bool applyChannel(const AcquisitionEvent& event, SequenceState& state, QString* errorMessage);
-        bool captureCameras(const AcquisitionEvent& event,
-                            MDAOutput& output,
-                            QString* errorMessage);
         bool setExposure(const QStringList& cameraIds,
                          double exposureMs,
                          QString* errorMessage);
         bool moveXY(double x, double y, QString* errorMessage);
         bool moveZ(double z, QString* errorMessage);
-        // Waits until the start time of the event and while the sequence is paused. False when
-        // the sequence was canceled meanwhile.
-        bool waitForEvent(const AcquisitionEvent& event);
-        void runSequence(QList<AcquisitionEvent> events, const MDAHook& hook);
+        bool canceled() const;
+        // Waits until the start time of the event and while the sequence is paused, with the shutter
+        // closed. False when the sequence was canceled meanwhile or the shutter did not close.
+        bool waitForEvent(const AcquisitionEvent& event, SequenceState& state, QString* errorMessage);
+        void runBursts(int burstCount, const BurstEvents& burstEvents, const MDAHook& hook);
+        using EndSignal = void (MDAManager::*)();
+        // False when the burst ended the sequence, with an error or with the signal of the end
+        bool runBurst(const QList<AcquisitionEvent>& events, const MDAHook& hook, SequenceState& state,
+                      EndSignal* end, QString* errorMessage);
 
         HardwareRuntime* m_hardwareRuntime{nullptr};
         QThreadPool m_threadPool;
         std::atomic<bool> m_running{false};
         std::atomic<bool> m_cancelRequested{false};
-        std::atomic<bool> m_halted{false};
         std::atomic<bool> m_paused{false};
-        // The clock of the start times, moved by each pause and by a reset of the clock
+        // Where the start times of all bursts count from, moved by each pause
+        Clock::time_point m_start;
+        // The same for the running burst, also moved by a reset of the clock
         Clock::time_point m_origin;
-        Clock::duration m_pausedTime{};
-        bool m_moreBursts{false};
-        SequenceState m_state;
-        bool m_stateKept{false};
     };
 }
 

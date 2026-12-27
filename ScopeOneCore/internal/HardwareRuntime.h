@@ -4,6 +4,8 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QList>
+#include <QMap>
+#include <QMutex>
 #include <QReadWriteLock>
 #include <QString>
 
@@ -93,23 +95,37 @@ namespace scopeone::core::internal
     public:
         explicit HardwareRuntime(QObject* parent = nullptr);
 
-        // Names the run of Core itself, an experiment, a skill or a mosaic, that the device writes made on
-        // this thread belong to. Core logs the requests of clients and of the window, while the moves and
-        // settings of its own runs went to no log, so each write made inside a run is passed to the action
-        // logger with the run.
+        // A run of Core itself, an experiment, a skill or a mosaic, and the halts before it began. A
+        // command that waits for another thread is a run without a name.
+        struct Run
+        {
+            QString name;
+            quint64 halts{0};
+        };
+        // Makes the device writes of this thread belong to a run. Core logs the requests of clients and
+        // of the window, while the moves and settings of its own runs went to no log, so each write made
+        // inside a named run is passed to the action logger with the run. A halt ends every run that
+        // began before it: from then on the runtime refuses its moves, settings and exposures.
         class RunContext
         {
         public:
-            explicit RunContext(const QString& run);
+            explicit RunContext(const Run& run);
             ~RunContext();
             RunContext(const RunContext&) = delete;
             RunContext& operator=(const RunContext&) = delete;
 
         private:
-            QString m_previous;
+            std::optional<Run> m_previous;
         };
-        // The run of this thread, empty outside one
-        static QString currentRun();
+        Run newRun(const QString& name) const { return {name, m_halts.load()}; }
+        // The run of this thread, or a new one without a name outside a run
+        Run currentRun() const;
+        // Whether a halt has ended the run of this thread
+        bool runHalted() const;
+        // Ends the runs and keeps what lightsOff switches off
+        void halt();
+        // Switches the light sources off and closes the shutter that lights the sample
+        void lightsOff();
         using ActionLogger = std::function<void(const QString& operation, const QJsonObject& parameters,
                                                 bool success, const QString& error)>;
         void setActionLogger(ActionLogger logger) { m_actionLogger = std::move(logger); }
@@ -144,14 +160,18 @@ namespace scopeone::core::internal
                     int& y,
                     int& width,
                     int& height);
-        bool snap(const QString& cameraId,
-                  ImageFrame& frame,
-                  int timeoutMs = 1500);
+        // Takes one image with every camera at once, with the shutter open around all of them. The
+        // frames of the cameras that succeeded are given also when another failed.
+        bool snap(const QStringList& cameraIds,
+                  double exposureMs,
+                  QMap<QString, ImageFrame>& frames,
+                  QString* errorMessage = nullptr);
         bool supportsSequence(const QString& cameraId) const;
         bool snapSequence(const QString& cameraId,
                           int count,
                           std::vector<ImageFrame>& frames,
-                          int timeoutMs = 10000);
+                          int timeoutMs,
+                          const std::function<bool()>& canceled);
         void setFrameDeliveryPaused(const QStringList& cameraIds, bool paused);
         // Enabling hands over the last preTriggerCount frames of each camera's pre-trigger buffer
         bool setRecordingFrameDeliveryEnabled(const QStringList& cameraIds,
@@ -211,6 +231,11 @@ namespace scopeone::core::internal
         QString currentConfig(const QString& groupName) const;
         std::vector<scopeone::core::ConfigSetting> configSettings(
             const QString& groupName, const QString& configName) const;
+        // The shutter that the preset selects, empty when it leaves the shutter as it is
+        QString configShutter(const QString& groupName, const QString& configName) const;
+        // The settings of the preset that are device properties, without the roles it assigns
+        std::vector<scopeone::core::ConfigSetting> configProperties(
+            const QString& groupName, const QString& configName) const;
         // The presets of every provider, merged by name
         bool setConfig(const QString& groupName,
                        const QString& configName,
@@ -267,6 +292,9 @@ namespace scopeone::core::internal
         // stage position is refused as a whole when a value leaves its range.
         QList<HardwareConfiguration::Limit> limits() const;
         std::optional<double> lightBudgetS() const { return m_lightBudgetS; }
+        // The exposure the sample got since the cfg was loaded
+        double lightExposureS() const { return m_lightExposureS.load(); }
+        void setLightExposureS(double seconds) { m_lightExposureS.store(seconds); }
         std::optional<double> watchdogS() const { return m_watchdogS; }
         bool checkLimit(const QString& device, const QString& property, double value,
                         QString* errorMessage) const;
@@ -332,6 +360,12 @@ namespace scopeone::core::internal
         template <typename Write>
         bool logged(const QString& operation, const QJsonObject& parameters, QString* errorMessage, Write write);
         ActionLogger m_actionLogger;
+        // Refuses a write of a run that a halt has ended
+        bool refusedByHalt(QString* errorMessage) const;
+        std::atomic<quint64> m_halts{0};
+        QMutex m_haltLightsMutex;
+        std::vector<LightSourceLine> m_haltLights;
+        std::atomic<double> m_lightExposureS{0.0};
         // Takes the roles and the limits of the cfg
         void applyRoles(const HardwareConfiguration& document);
         std::optional<HardwareConfiguration::Limit> limit(const QString& device, const QString& property) const;

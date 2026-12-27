@@ -607,10 +607,11 @@ namespace scopeone::core::internal
     bool MicroManagerProvider::snapSequence(const QString& cameraId,
                                             int count,
                                             std::vector<scopeone::core::ImageFrame>& frames,
-                                            int timeoutMs)
+                                            int timeoutMs,
+                                            const std::function<bool()>& canceled)
     {
         const CameraRef provider = camera(cameraId);
-        return provider && provider->snapSequence(cameraId.trimmed(), count, frames, timeoutMs);
+        return provider && provider->snapSequence(cameraId.trimmed(), count, frames, timeoutMs, canceled);
     }
 
     bool MicroManagerProvider::getXYPosition(const QString& deviceId,
@@ -748,6 +749,21 @@ namespace scopeone::core::internal
         {
             return toQStringList(m_core->getAvailableConfigs(name8(groupName).c_str()));
         });
+    }
+
+    bool MicroManagerProvider::isRole(const scopeone::core::ConfigSetting& setting) const
+    {
+        return setting.device == QLatin1String(MM::g_Keyword_CoreDevice);
+    }
+
+    QString MicroManagerProvider::configRole(const QString& groupName, const QString& configName,
+                                             const QString& role) const
+    {
+        for (const scopeone::core::ConfigSetting& setting : configSettings(groupName, configName))
+        {
+            if (isRole(setting) && setting.property == role) return setting.value;
+        }
+        return {};
     }
 
     std::vector<scopeone::core::ConfigSetting> MicroManagerProvider::configSettings(

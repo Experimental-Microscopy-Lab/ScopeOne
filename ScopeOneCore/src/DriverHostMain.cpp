@@ -237,6 +237,8 @@ namespace scopeone::core::internal
         bool initializeRuntime();
         QString lastError() const { return m_lastError; }
         void publishHello();
+        // Called on the thread of the connection while the runtime thread takes the sequence
+        void cancelSequence(quint64 requestId) { m_canceledSequence.store(requestId); }
         void handleRequest(quint64 connectionId,
                            quint64 requestId,
                            const QString& type,
@@ -359,6 +361,7 @@ namespace scopeone::core::internal
         quint64 m_nextStreamIndex{0};
         // The images of the last sequence of each camera, until SendSequenceFrames has written them
         QHash<QString, std::vector<ImageFrame>> m_sequences;
+        std::atomic<quint64> m_canceledSequence{0};
         std::atomic_bool m_acceptFrames{false};
         std::atomic_bool m_acceptStreams{false};
     };
@@ -1401,15 +1404,16 @@ namespace scopeone::core::internal
                 std::vector<ImageFrame> frames;
                 const int count = message.value(QStringLiteral("count")).toInt();
                 const int timeoutMs = (std::max)(1, message.value(QStringLiteral("timeoutMs")).toInt(10000));
-                if (!m_camera->snapSequence(deviceId, count, frames, timeoutMs)
-                    || static_cast<int>(frames.size()) != count)
+                const bool ok = m_camera->snapSequence(deviceId, count, frames, timeoutMs, [this, requestId]()
                 {
-                    reply(makeErrorResponse(type, requestId,
-                                            QStringLiteral("Driver failed to capture an image sequence")));
-                    return;
-                }
+                    return m_canceledSequence.load() == requestId;
+                }) && static_cast<int>(frames.size()) == count;
+                QJsonObject response = ok
+                    ? makeResponse(type, requestId, true)
+                    : makeErrorResponse(type, requestId, QStringLiteral("Driver failed to capture an image sequence"));
+                response.insert(QStringLiteral("count"), static_cast<int>(frames.size()));
                 m_sequences.insert(deviceId, std::move(frames));
-                reply(makeResponse(type, requestId, true));
+                reply(response);
                 return;
             }
             const int first = message.value(QStringLiteral("first")).toInt();
@@ -1936,9 +1940,20 @@ namespace scopeone::core::internal
             auto* connection = new ControlConnection(connectionId, socket, this);
             m_connections.insert(connectionId, connection);
 
-            connect(connection, &ControlConnection::requestReceived,
-                    m_runtime, &DriverRuntime::handleRequest,
-                    Qt::QueuedConnection);
+            connect(connection, &ControlConnection::requestReceived, this,
+                    [runtime = m_runtime](quint64 connectionId, quint64 requestId, const QString& type,
+                                          const QJsonObject& message)
+                    {
+                        if (type == driverhost::kCommandCancelSequence)
+                        {
+                            runtime->cancelSequence(requestId);
+                            return;
+                        }
+                        QMetaObject::invokeMethod(runtime, [runtime, connectionId, requestId, type, message]()
+                        {
+                            runtime->handleRequest(connectionId, requestId, type, message);
+                        }, Qt::QueuedConnection);
+                    });
             connect(connection, &ControlConnection::connectionClosed,
                     this, &DriverHost::onConnectionClosed);
 

@@ -11,6 +11,7 @@
 #include <QDebug>
 #include <QMetaObject>
 #include <functional>
+#include <future>
 #include <QSet>
 #include <QThread>
 #include <QFileInfo>
@@ -21,7 +22,10 @@ namespace scopeone::core::internal
 {
     namespace
     {
-        thread_local QString t_run;
+        thread_local std::optional<HardwareRuntime::Run> t_run;
+
+        // The writes of a named run go to the action log
+        bool inNamedRun() { return t_run && !t_run->name.isEmpty(); }
 
         bool sameSettings(const std::vector<scopeone::core::ConfigSetting>& a,
                           const std::vector<scopeone::core::ConfigSetting>& b)
@@ -453,7 +457,7 @@ namespace scopeone::core::internal
         return found;
     }
 
-    HardwareRuntime::RunContext::RunContext(const QString& run)
+    HardwareRuntime::RunContext::RunContext(const Run& run)
         : m_previous(t_run)
     {
         t_run = run;
@@ -464,24 +468,90 @@ namespace scopeone::core::internal
         t_run = m_previous;
     }
 
-    QString HardwareRuntime::currentRun()
+    HardwareRuntime::Run HardwareRuntime::currentRun() const
     {
-        return t_run;
+        return t_run ? *t_run : newRun({});
+    }
+
+    bool HardwareRuntime::runHalted() const
+    {
+        return t_run && t_run->halts != m_halts.load();
+    }
+
+    bool HardwareRuntime::refusedByHalt(QString* errorMessage) const
+    {
+        if (!runHalted()) return false;
+        if (errorMessage) *errorMessage = QStringLiteral("ScopeOne halted");
+        return true;
+    }
+
+    void HardwareRuntime::halt()
+    {
+        {
+            QMutexLocker locker(&m_haltLightsMutex);
+            m_haltLights = lightSources();
+        }
+        ++m_halts;
+    }
+
+    void HardwareRuntime::lightsOff()
+    {
+        std::vector<LightSourceLine> lights;
+        {
+            QMutexLocker locker(&m_haltLightsMutex);
+            lights = m_haltLights;
+        }
+        const auto report = [this](const QString& name, bool ok, const QString& error)
+        {
+            if (ok) return;
+            qCritical().noquote() << QStringLiteral("The halt could not turn off %1: %2").arg(name, error);
+            if (m_actionLogger)
+            {
+                m_actionLogger(QStringLiteral("halt_light_off"), {{QStringLiteral("name"), name}}, false, error);
+            }
+        };
+        for (const LightSourceLine& light : lights)
+        {
+            if (light.enableProperty.isEmpty()) continue;
+            QString error;
+            Device* provider = propertyDeviceForDevice(light.enableDevice);
+            const bool ok = provider
+                && provider->setProperty(light.enableDevice, light.enableProperty, light.offValue, &error);
+            report(light.name, ok, error);
+        }
+        const QString shutter = defaultShutter();
+        if (!shutter.isEmpty())
+        {
+            QString error;
+            const bool ok = setDefaultShutterOpen(false, &error);
+            report(shutter, ok, error);
+        }
     }
 
     template <typename Write>
     bool HardwareRuntime::logged(const QString& operation, const QJsonObject& parameters, QString* errorMessage,
                                  Write write)
     {
-        if (t_run.isEmpty() || !m_actionLogger)
+        // Each run looked at the halt on its own, and what it put back at its end moved the stages and
+        // switched the light on again after the halt
+        if (refusedByHalt(errorMessage))
         {
-            return write(errorMessage);
+            return false;
         }
         QString error;
         const bool ok = write(errorMessage ? errorMessage : &error);
-        QJsonObject entry = parameters;
-        entry.insert(QStringLiteral("run"), t_run);
-        m_actionLogger(operation, entry, ok, ok ? QString() : (errorMessage ? *errorMessage : error));
+        // A preset that was being set when the halt came switched its light on after the halt had
+        // turned it off
+        if (runHalted())
+        {
+            lightsOff();
+        }
+        if (inNamedRun() && m_actionLogger)
+        {
+            QJsonObject entry = parameters;
+            entry.insert(QStringLiteral("run"), t_run->name);
+            m_actionLogger(operation, entry, ok, ok ? QString() : (errorMessage ? *errorMessage : error));
+        }
         return ok;
     }
 
@@ -622,19 +692,44 @@ namespace scopeone::core::internal
         return provider && provider->getROI(cameraId, x, y, width, height);
     }
 
-    bool HardwareRuntime::snap(const QString& cameraId,
-                               ImageFrame& frame,
-                               int timeoutMs)
+    // Each camera opened and closed the shared shutter itself, so the first to finish closed it while
+    // another was still exposing. The timeout follows the exposure, as a fixed one failed long ones.
+    bool HardwareRuntime::snap(const QStringList& cameraIds,
+                               double exposureMs,
+                               QMap<QString, ImageFrame>& frames,
+                               QString* errorMessage)
     {
-        Camera* provider = cameraForDevice(cameraId);
-        if (!provider) return false;
+        if (refusedByHalt(errorMessage)) return false;
+        const int timeoutMs = static_cast<int>((std::max)(1500.0, exposureMs * 4.0 + 500.0));
         // A shutter that failed to open still gave an image, of the dark sample, and one that failed
         // to close left the sample lit, and both passed as a good snap
         // A rig without a shutter has nothing to open, and every snap on it failed
         const bool openShutter = m_autoShutter && !anyCameraRunning() && !defaultShutter().isEmpty();
-        if (openShutter && !setDefaultShutterOpen(true)) return false;
-        const bool ok = provider->snap(cameraId, frame, timeoutMs);
-        return (!openShutter || setDefaultShutterOpen(false)) && ok;
+        if (openShutter && !setDefaultShutterOpen(true, errorMessage)) return false;
+        std::vector<std::pair<QString, std::future<ImageFrame>>> captures;
+        for (const QString& cameraId : cameraIds)
+        {
+            captures.emplace_back(cameraId, std::async(std::launch::async, [this, cameraId, timeoutMs]()
+            {
+                ImageFrame frame;
+                Camera* provider = cameraForDevice(cameraId);
+                return provider && provider->snap(cameraId, frame, timeoutMs) ? frame : ImageFrame{};
+            }));
+        }
+        bool ok = true;
+        for (auto& [cameraId, capture] : captures)
+        {
+            ImageFrame frame = capture.get();
+            if (!frame.isValid())
+            {
+                if (errorMessage && ok) *errorMessage = QStringLiteral("Failed to capture frame from camera: %1").arg(cameraId);
+                ok = false;
+                continue;
+            }
+            frame.cameraId = cameraId;
+            frames.insert(cameraId, std::move(frame));
+        }
+        return (!openShutter || setDefaultShutterOpen(false, ok ? errorMessage : nullptr)) && ok;
     }
 
     bool HardwareRuntime::supportsSequence(const QString& cameraId) const
@@ -646,13 +741,14 @@ namespace scopeone::core::internal
     bool HardwareRuntime::snapSequence(const QString& cameraId,
                                        int count,
                                        std::vector<ImageFrame>& frames,
-                                       int timeoutMs)
+                                       int timeoutMs,
+                                       const std::function<bool()>& canceled)
     {
         Camera* provider = cameraForDevice(cameraId);
-        if (!provider) return false;
+        if (!provider || refusedByHalt(nullptr)) return false;
         const bool openShutter = m_autoShutter && !anyCameraRunning() && !defaultShutter().isEmpty();
         if (openShutter && !setDefaultShutterOpen(true)) return false;
-        const bool ok = provider->snapSequence(cameraId, count, frames, timeoutMs);
+        const bool ok = provider->snapSequence(cameraId, count, frames, timeoutMs, canceled);
         return (!openShutter || setDefaultShutterOpen(false)) && ok;
     }
 
@@ -879,7 +975,7 @@ namespace scopeone::core::internal
                                     });
             double x = 0.0;
             double y = 0.0;
-            if (ok && !t_run.isEmpty() && getXYPosition(deviceId, x, y))
+            if (ok && inNamedRun() && getXYPosition(deviceId, x, y))
             {
                 parameters.insert(QStringLiteral("position"), QJsonObject{{QStringLiteral("x"), x}, {QStringLiteral("y"), y}});
             }
@@ -909,7 +1005,7 @@ namespace scopeone::core::internal
                                         return provider.setRelativeZPosition(deviceId, dz, errorMessage);
                                     });
             double z = 0.0;
-            if (ok && !t_run.isEmpty() && getZPosition(deviceId, z))
+            if (ok && inNamedRun() && getZPosition(deviceId, z))
             {
                 parameters.insert(QStringLiteral("position"), QJsonObject{{QStringLiteral("z"), z}});
             }
@@ -1106,6 +1202,21 @@ namespace scopeone::core::internal
             }
         }
         return settings;
+    }
+
+    // Only Micro-Manager assigns roles in a preset, as settings of its core device, which is no device
+    // of ScopeOne
+    std::vector<scopeone::core::ConfigSetting> HardwareRuntime::configProperties(
+        const QString& groupName, const QString& configName) const
+    {
+        std::vector<scopeone::core::ConfigSetting> settings = configSettings(groupName, configName);
+        std::erase_if(settings, [this](const ConfigSetting& setting) { return m_microManager->isRole(setting); });
+        return settings;
+    }
+
+    QString HardwareRuntime::configShutter(const QString& groupName, const QString& configName) const
+    {
+        return m_microManager->configRole(groupName.trimmed(), configName, QStringLiteral("Shutter"));
     }
 
     // The first preset of the group that both parts match. The ScopeOne values come from the cache
@@ -1616,9 +1727,13 @@ namespace scopeone::core::internal
 
     bool HardwareRuntime::setDefaultShutterOpen(bool open, QString* errorMessage)
     {
+        if (open && refusedByHalt(errorMessage)) return false;
         QString shutter;
-        return forward(configuredShutter(&shutter), "No shutter lights the cameras", errorMessage,
+        const bool ok = forward(configuredShutter(&shutter), "No shutter lights the cameras", errorMessage,
                        [&](Shutter& provider) { return provider.setShutterOpen(shutter, open, errorMessage); });
+        // The halt may have closed the shutter just before this opened it
+        if (open && runHalted()) lightsOff();
+        return ok;
     }
 
     QString HardwareRuntime::defaultShutter() const

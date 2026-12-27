@@ -139,11 +139,11 @@ namespace scopeone::core::internal
         {
         public:
             Context(ScopeOneCore* core, std::shared_ptr<SkillManager::Shared> shared, Episode* episode,
-                    const QString& skill)
+                    const HardwareRuntime::Run& skillRun)
                 : m_core(core),
                   m_shared(std::move(shared)),
                   m_episode(episode),
-                  m_run(QStringLiteral("skill %1").arg(skill))
+                  m_run(skillRun)
             {
             }
 
@@ -349,7 +349,7 @@ namespace scopeone::core::internal
             ScopeOneCore* m_core;
             std::shared_ptr<SkillManager::Shared> m_shared;
             Episode* m_episode;
-            QString m_run;
+            HardwareRuntime::Run m_run;
             QList<std::function<void(ScopeOneCore*)>> m_abortActions;
             QList<std::function<void(ScopeOneCore*)>> m_finishActions;
             int m_frameTimeoutMs{kFrameMarginMs};
@@ -911,9 +911,10 @@ namespace scopeone::core::internal
         }
     }
 
-    SkillManager::SkillManager(ScopeOneCore* core, QObject* parent)
+    SkillManager::SkillManager(ScopeOneCore* core, HardwareRuntime* hardwareRuntime, QObject* parent)
         : QObject(parent),
           m_core(core),
+          m_hardwareRuntime(hardwareRuntime),
           m_shared(std::make_shared<Shared>())
     {
         const std::shared_ptr<Shared> shared = m_shared;
@@ -1040,10 +1041,11 @@ namespace scopeone::core::internal
         m_status.skill = name;
         m_status.message = QStringLiteral("Running %1").arg(name);
         m_status.episode = episode ? episode->folder() : QString();
-        m_thread = std::thread([this, shared = m_shared, run = skill->run, name, parameters, episode]()
+        m_thread = std::thread([this, shared = m_shared, run = skill->run, name, parameters, episode,
+                                skillRun = m_hardwareRuntime->newRun(QStringLiteral("skill %1").arg(name))]()
         {
             const quint64 startNs = timestampNs();
-            Context context(m_core, shared, episode.get(), name);
+            Context context(m_core, shared, episode.get(), skillRun);
             ScopeOneCore::SkillStatus status;
             status.skill = name;
             status.episode = episode ? episode->folder() : QString();
@@ -1059,8 +1061,8 @@ namespace scopeone::core::internal
                                              : ScopeOneCore::SkillState::Failed;
                 status.message = stop.message;
             }
-            // An OpenCV or ONNX Runtime error leaving the thread would end the process, for example
-            // frames that changed size between two steps or a model file that does not load
+            // An OpenCV error leaving the thread would end the process, for example frames that changed
+            // size between two steps
             catch (const std::exception& error)
             {
                 status.state = ScopeOneCore::SkillState::Failed;
@@ -1083,12 +1085,13 @@ namespace scopeone::core::internal
                                  {QStringLiteral("clock"), QStringLiteral("nanoseconds since the Unix epoch, system clock")}});
             }
             QMetaObject::invokeMethod(this, [this, status, abortActions = context.abortActions(),
-                                             finishActions = context.finishActions(), name]()
+                                             finishActions = context.finishActions(), skillRun]()
             {
                 m_thread.join();
                 {
-                    // What a skill puts back is logged under its run, as its own moves are
-                    const HardwareRuntime::RunContext runContext(QStringLiteral("skill %1").arg(name));
+                    // What a skill puts back is logged under its run, as its own moves are, and a halt
+                    // refuses it as well
+                    const HardwareRuntime::RunContext runContext(skillRun);
                     const ScopeOneCore::ActionScope scope;
                     for (const auto& action : status.state == ScopeOneCore::SkillState::Completed
                                                   ? finishActions : abortActions)

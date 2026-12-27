@@ -9,6 +9,8 @@
 
 namespace scopeone::core::internal
 {
+    class HardwareRuntime;
+
     // Runs one skill at a time on its own thread. A skill is sequential code that observes frames
     // and moves stages through a context, which posts every Core call to Core's thread and waits.
     class SkillManager : public QObject
@@ -16,7 +18,7 @@ namespace scopeone::core::internal
         Q_OBJECT
 
     public:
-        explicit SkillManager(ScopeOneCore* core, QObject* parent = nullptr);
+        SkillManager(ScopeOneCore* core, HardwareRuntime* hardwareRuntime, QObject* parent = nullptr);
 
         static QJsonArray skills();
         // The caller checks that no other acquisition runs
@@ -39,6 +41,7 @@ namespace scopeone::core::internal
 
     private:
         ScopeOneCore* m_core{nullptr};
+        HardwareRuntime* m_hardwareRuntime{nullptr};
         std::shared_ptr<Shared> m_shared;
         std::thread m_thread;
         QString m_cameraId;

@@ -81,7 +81,8 @@ namespace scopeone::core::internal
         bool snapSequence(const QString& cameraId,
                           int count,
                           std::vector<ImageFrame>& frames,
-                          int timeoutMs) override;
+                          int timeoutMs,
+                          const std::function<bool()>& canceled) override;
 
         QStringList listProperties(const QString& deviceId) override;
         QString getProperty(const QString& deviceId, const QString& name, bool fromCache) override;

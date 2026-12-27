@@ -60,6 +60,8 @@ namespace scopeone::core
         // The device properties that the preset sets, read from the hardware when the
         // acquisition starts and stored with the images. Not part of the experiment document.
         std::vector<ConfigSetting> presetSettings;
+        // The shutter that the preset selects, read with the settings. Empty when it selects none.
+        QString shutter;
         // Camera that takes this channel. Empty uses every camera of the plan. The other
         // cameras leave the planes of the channel empty.
         QString cameraId;
@@ -219,9 +221,8 @@ namespace scopeone::core
         // The part of z that is the relative Z position and the offset of the channel, so that the
         // autofocus focuses at z - zSliceUm, the focus position of the position. Derived from the plan.
         double zSliceUm{0.0};
-        // The shutter is opened before this event and closed after it. Derived from the plan
-        // when the events are built, so it is not part of the experiment document.
-        bool openShutterBefore{false};
+        // The shutter is closed after this event. Derived from the plan when the events are built,
+        // so it is not part of the experiment document.
         bool closeShutterAfter{false};
         // The autofocus runs before this event
         bool autofocusBefore{false};

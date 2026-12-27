@@ -404,7 +404,8 @@ namespace scopeone::core::internal
         bool snapSequence(const QString& cameraId,
                           int count,
                           std::vector<ImageFrame>& frames,
-                          int timeoutMs)
+                          int timeoutMs,
+                          const std::function<bool()>& canceled)
         {
             constexpr int kImagesPerPart = 16;
             auto it = m_readers.find(cameraId);
@@ -422,16 +423,18 @@ namespace scopeone::core::internal
             // timeoutMs bounds each image, so the whole sequence may take count times as long. Waiting
             // one timeout for all of it gave up on long sequences while the camera still exposed.
             const qint64 waitMs = static_cast<qint64>(count) * timeoutMs + kControlRequestTimeoutMs;
-            if (!sendRequest(request, response, static_cast<int>(std::min<qint64>(waitMs, INT_MAX)), nullptr)
-                || !responseSucceeded(response, nullptr))
+            frames.clear();
+            if (!sendRequest(request, response, static_cast<int>(std::min<qint64>(waitMs, INT_MAX)), nullptr, canceled))
             {
                 return false;
             }
-            frames.clear();
-            frames.reserve(static_cast<std::size_t>(count));
-            for (int first = 0; first < count; first += kImagesPerPart)
+            const bool complete = responseSucceeded(response, nullptr);
+            // The images of a sequence that stopped early lit the sample too
+            const int taken = response.value(QStringLiteral("count")).toInt();
+            frames.reserve(static_cast<std::size_t>(taken));
+            for (int first = 0; first < taken; first += kImagesPerPart)
             {
-                const int partCount = (std::min)(kImagesPerPart, count - first);
+                const int partCount = (std::min)(kImagesPerPart, taken - first);
                 QJsonObject part{{driverhost::kMessageTypeField, driverhost::kCommandSendSequenceFrames},
                                  {driverhost::kDeviceIdField, cameraId},
                                  {QStringLiteral("first"), first},
@@ -446,7 +449,7 @@ namespace scopeone::core::internal
                 }
                 frames.insert(frames.end(), partFrames.cbegin(), partFrames.cend());
             }
-            return true;
+            return complete;
         }
 
         // Starts a signal source or a DAQ session and attaches the ring DriverHost made for it
@@ -503,7 +506,8 @@ namespace scopeone::core::internal
         bool sendRequest(QJsonObject request,
                          QJsonObject& response,
                          int timeoutMs,
-                         QString* errorMessage)
+                         QString* errorMessage,
+                         const std::function<bool()>& canceled = {})
         {
             if (!m_socket
                 || m_socket->state() != QLocalSocket::ConnectedState
@@ -541,6 +545,18 @@ namespace scopeone::core::internal
             m_socket->write(driverhost::encodeMessage(request));
             m_socket->flush();
             timer.start((std::max)(1, timeoutMs));
+            // The cancel goes past the running request, which the DriverHost answers only at its end
+            QTimer cancelTimer;
+            connect(&cancelTimer, &QTimer::timeout, &loop, [&]()
+            {
+                if (!canceled()) return;
+                cancelTimer.stop();
+                QJsonObject cancel = driverhost::makeEnvelope(driverhost::kMessageKindRequest,
+                                                              driverhost::kCommandCancelSequence, m_waitingRequestId);
+                m_socket->write(driverhost::encodeMessage(cancel));
+                m_socket->flush();
+            });
+            if (canceled) cancelTimer.start(10);
             loop.exec();
 
             if (m_waitingResponse.isEmpty())
@@ -1687,15 +1703,16 @@ namespace scopeone::core::internal
         bool snapSequence(const QString& cameraId,
                           int count,
                           std::vector<ImageFrame>& frames,
-                          int timeoutMs) override
+                          int timeoutMs,
+                          const std::function<bool()>& canceled) override
         {
             QMutexLocker requestLocker(&m_requestMutex);
             bool ok = false;
             DriverHostTransport* const worker = m_worker;
             const QString id = cameraId.trimmed();
-            runOnWorker([worker, &ok, &frames, id, count, timeoutMs]()
+            runOnWorker([worker, &ok, &frames, id, count, timeoutMs, &canceled]()
             {
-                ok = worker->snapSequence(id, count, frames, (std::max)(1, timeoutMs));
+                ok = worker->snapSequence(id, count, frames, (std::max)(1, timeoutMs), canceled);
             });
             return ok;
         }

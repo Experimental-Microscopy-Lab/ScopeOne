@@ -1,5 +1,6 @@
 #pragma once
 
+#include "internal/HardwareRuntime.h"
 #include "scopeone/ScopeOneCore.h"
 
 #include <QObject>
@@ -12,7 +13,7 @@ namespace scopeone::core::internal
         Q_OBJECT
 
     public:
-        explicit StageMosaicManager(ScopeOneCore* core, QObject* parent = nullptr);
+        StageMosaicManager(ScopeOneCore* core, HardwareRuntime* hardwareRuntime, QObject* parent = nullptr);
         ~StageMosaicManager() override;
 
         // checkOrigin gets the position the tiles start from, read once here
@@ -50,6 +51,9 @@ namespace scopeone::core::internal
         void finish(bool success, bool canceled, const QString& message);
 
         ScopeOneCore* m_core{nullptr};
+        HardwareRuntime* m_hardwareRuntime{nullptr};
+        // The mosaic as a run of the devices, which a halt ends
+        HardwareRuntime::Run m_run;
         ScopeOneCore::StageMosaicPlan m_plan;
         std::unique_ptr<Storage> m_storage;
         ImageFrame m_referenceFrame;

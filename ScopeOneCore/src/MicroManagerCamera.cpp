@@ -689,7 +689,8 @@ namespace scopeone::core::internal
     bool MicroManagerCamera::snapSequence(const QString& cameraId,
                                           int count,
                                           std::vector<ImageFrame>& frames,
-                                          int timeoutMs)
+                                          int timeoutMs,
+                                          const std::function<bool()>& canceled)
     {
         frames.clear();
         if (!matches(cameraId) || count < 1)
@@ -736,6 +737,12 @@ namespace scopeone::core::internal
             frames.reserve(static_cast<std::size_t>(count));
             while (static_cast<int>(frames.size()) < count)
             {
+                // The camera went on to the last image of the sequence after a cancel or a halt
+                if (canceled())
+                {
+                    stop();
+                    return false;
+                }
                 if (m_core->getRemainingImageCount() > 0)
                 {
                     if (!popFrame())

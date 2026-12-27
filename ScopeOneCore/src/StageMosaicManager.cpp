@@ -31,9 +31,11 @@ namespace scopeone::core::internal
         double minOffsetYUm{0.0};
     };
 
-    StageMosaicManager::StageMosaicManager(ScopeOneCore* core, QObject* parent)
+    StageMosaicManager::StageMosaicManager(ScopeOneCore* core, HardwareRuntime* hardwareRuntime,
+                                           QObject* parent)
         : QObject(parent),
           m_core(core),
+          m_hardwareRuntime(hardwareRuntime),
           m_storage(std::make_unique<Storage>())
     {
         connect(core, &ScopeOneCore::newRawFrameReady,
@@ -102,6 +104,7 @@ namespace scopeone::core::internal
             return false;
         }
 
+        m_run = m_hardwareRuntime->newRun(QStringLiteral("stage mosaic"));
         m_plan = normalized;
         m_currentTile = 0;
         m_frameWaitSerial = 0;
@@ -154,7 +157,7 @@ namespace scopeone::core::internal
         {
             // The tile moves belong to the mosaic, and the device layer logs them under its name
             const ScopeOneCore::ActionScope scope;
-            const HardwareRuntime::RunContext runContext(QStringLiteral("stage mosaic"));
+            const HardwareRuntime::RunContext runContext(m_run);
             m_pendingMoveCommandId = m_core->moveXYTo(m_plan.xyStageId, x, y);
         }
         if (m_pendingMoveCommandId == 0)
@@ -406,7 +409,7 @@ namespace scopeone::core::internal
 
         {
             const ScopeOneCore::ActionScope scope;
-            const HardwareRuntime::RunContext runContext(QStringLiteral("stage mosaic"));
+            const HardwareRuntime::RunContext runContext(m_run);
             if (m_plan.returnToStart)
             {
                 m_core->moveXYTo(m_plan.xyStageId, m_originX, m_originY);

@@ -66,6 +66,10 @@ namespace scopeone::core::internal
         void applyShutdownPreset();
         // The device MMCore holds for a role, which presets may change
         QString role(const QString& role) const;
+        // Whether a setting of a preset assigns a role
+        bool isRole(const scopeone::core::ConfigSetting& setting) const;
+        // The device a preset gives a role, empty when it leaves the role as it is
+        QString configRole(const QString& groupName, const QString& configName, const QString& role) const;
         // Takes the roles after a load. MMCore loads the cfg without the role lines that name
         // ScopeOne devices and gives those roles to a device it loads, so they are cleared.
         void applyRoles(const HardwareConfiguration& document);
@@ -129,7 +133,8 @@ namespace scopeone::core::internal
         bool snapSequence(const QString& cameraId,
                           int count,
                           std::vector<scopeone::core::ImageFrame>& frames,
-                          int timeoutMs) override;
+                          int timeoutMs,
+                          const std::function<bool()>& canceled) override;
         bool getXYPosition(const QString& deviceId,
                            double& x,
                            double& y,

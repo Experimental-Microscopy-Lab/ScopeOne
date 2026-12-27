@@ -484,8 +484,9 @@ namespace scopeone::core
         // Stops what exposes or moves the sample, the previews, recording, experiment, skill and
         // mosaic, and turns the light sources off. The reason goes to the log, the action log and halted.
         // The halt latches, as a protective stop of a robot does: the Local API refuses what acquires
-        // until the operator resets it, and the reset starts nothing again. A halted experiment leaves
-        // the stages and the channel where it stopped them.
+        // until the operator resets it, and the reset starts nothing again. The runtime of the devices
+        // refuses what a run that began before the halt still sends, so every run leaves the stages and
+        // the channel where it stopped them.
         void halt(const QString& reason);
         // The reason of the halt until the operator resets it, empty when not halted
         QString haltReason() const { return m_haltReason; }
@@ -494,7 +495,7 @@ namespace scopeone::core
         bool isAcquiring() const;
         // The seconds of camera exposure since the configuration loaded, counted while its cfg sets
         // ScopeOneLightBudget. Core halts when they reach the budget.
-        double lightExposureS() const { return m_lightExposureS; }
+        double lightExposureS() const;
         std::optional<double> lightBudgetS() const;
         // The ScopeOneWatchdog seconds of the cfg, which the Local API applies to its clients
         std::optional<double> watchdogS() const;
@@ -688,6 +689,8 @@ namespace scopeone::core
         // camera that is not running. The session arrives with snapFinished. The format and the
         // save fields of plan apply to it. Returns the session id, empty on failure.
         QString snap(const QStringList& cameraIds, ExperimentPlan plan, QString* errorMessage = nullptr);
+        // Ends a snap that nobody waits for any more
+        void cancelSnap(const QString& snapId);
         // Both store the layers and markups of the image scene with the session before saving it,
         // when the scene shows that session
         bool saveRecordingSession(const std::shared_ptr<RecordingSessionData>& session);
@@ -714,7 +717,9 @@ namespace scopeone::core
         void stageMoveFinished(quint64 commandId,
                                const QString& deviceLabel,
                                bool success,
-                               const QString& errorMessage);
+                               const QString& errorMessage,
+                               // Where a relative move ended
+                               const QJsonObject& position);
         void newRawFrameReady(const ImageFrame& frame);
         void rawFramesAcquired(const QString& cameraId, quint64 frameCount);
         void previewRawFrameReady(const ImageFrame& frame);
@@ -953,7 +958,10 @@ namespace scopeone::core
                               const QString& name,
                               DocumentLayerKind kind);
         void handleIncomingRawFrame(const ImageFrame& frame);
-        void addSnapFrame(const QString& snapId, const ImageFrame& frame, const QString& errorMessage = {});
+        void addSnapFrame(const QString& snapId, const ImageFrame& frame);
+        void failSnap(const QString& snapId, const QString& errorMessage);
+        // Ends the snaps that wait for a preview that has stopped
+        void failSnapsWithoutPreview();
         void handleSignalTimeSeries(const TimeSeriesChunk& chunk);
         void handleTimestampedSignalEvents(const TimestampedEventChunk& chunk);
         void publishScanFrames(const QString& sourceId,
@@ -1035,6 +1043,9 @@ namespace scopeone::core
         QHash<QString, HistogramStats> m_latestHistogramStats;
         std::unique_ptr<QThreadPool> m_histogramThreadPool;
         std::unique_ptr<QThreadPool> m_hardwareThreadPool;
+        // Takes the images of a snap, and turns the lights off for a halt without waiting for a move
+        std::unique_ptr<QThreadPool> m_snapThreadPool;
+        std::unique_ptr<QThreadPool> m_lightsOffThreadPool;
         std::unique_ptr<QThreadPool> m_sessionFrameThreadPool;
         std::unique_ptr<QThreadPool> m_offlineProcessingThreadPool;
         QString m_activeHistogramLayerKey;
@@ -1059,11 +1070,9 @@ namespace scopeone::core
         };
         ConfigurationState m_configurationState{ConfigurationState::Unloaded};
         bool m_configurationOperationRunning{false};
-        double m_lightExposureS{0.0};
         QString m_haltReason;
         // The copy of the cfg in the log folder, taken when its load starts
         QString m_configurationSnapshot;
-        quint64 m_haltCount{0};
         int m_pendingStageCommands{0};
         quint64 m_nextStageCommandId{0};
         quint64 m_nextSessionFrameRequestId{0};

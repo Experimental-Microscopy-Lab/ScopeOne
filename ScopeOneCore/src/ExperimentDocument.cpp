@@ -3820,20 +3820,6 @@ namespace scopeone::core
 
     namespace
     {
-        // The Core,Shutter setting of the preset of a channel, empty when it sets none
-        QString channelShutter(const ExperimentPlan& plan, int channelIndex)
-        {
-            if (plan.channels.empty()) return {};
-            for (const ConfigSetting& setting : plan.channels.at(static_cast<size_t>(channelIndex)).presetSettings)
-            {
-                if (setting.device == QStringLiteral("Core") && setting.property == QStringLiteral("Shutter"))
-                {
-                    return setting.value;
-                }
-            }
-            return {};
-        }
-
         // Marks the events between which the shutter stays open. As in Micro-Manager and useq-schema
         // it stays open from one event to the next only when every axis that changes between them is
         // one that keeps it open, and closes for a new position, time point or burst, before the
@@ -3846,7 +3832,6 @@ namespace scopeone::core
             {
                 return;
             }
-            events.first().openShutterBefore = true;
             for (qsizetype index = 1; index < events.size(); ++index)
             {
                 const AcquisitionEvent& previous = events.at(index - 1);
@@ -3857,12 +3842,12 @@ namespace scopeone::core
                     && (next.zIndex == previous.zIndex || plan.keepShutterOpenSlices)
                     && (next.channelIndex == previous.channelIndex
                         || (plan.keepShutterOpenChannels
-                            && channelShutter(plan, next.channelIndex) == channelShutter(plan, previous.channelIndex)))
+                            && plan.channels.at(static_cast<size_t>(next.channelIndex)).shutter
+                                == plan.channels.at(static_cast<size_t>(previous.channelIndex)).shutter))
                     && !next.autofocusBefore;
                 if (!keepOpen)
                 {
                     events[index - 1].closeShutterAfter = true;
-                    events[index].openShutterBefore = true;
                 }
             }
             events.last().closeShutterAfter = true;
