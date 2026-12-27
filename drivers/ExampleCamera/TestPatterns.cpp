@@ -1,8 +1,5 @@
 #include "TestPatterns.h"
 
-#include <QDateTime>
-#include <QDebug>
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -103,8 +100,7 @@ namespace example_camera
                 QStringLiteral("iSCAT Landing"),
                 QStringLiteral("Brownian Particles"),
                 QStringLiteral("3D Beads"),
-                QStringLiteral("USAF Target"),
-                QStringLiteral("Dividing Cells")};
+                QStringLiteral("USAF Target")};
     }
 
     QString testPatternName(TestPattern pattern)
@@ -133,7 +129,6 @@ namespace example_camera
         layOutBrownian();
         layOutBeads3D();
         layOutUsafTarget();
-        layOutNuclei();
     }
 
     void TestPatterns::render(TestPattern pattern,
@@ -161,11 +156,6 @@ namespace example_camera
         if (pattern == TestPattern::Beads3D)
         {
             renderBeads3D(focusUm, stageXUm, stageYUm, roiX, roiY, roiWidth, roiHeight, intensities);
-            return;
-        }
-        if (pattern == TestPattern::DividingCells)
-        {
-            renderNuclei(focusUm, stageXUm, stageYUm, roiX, roiY, roiWidth, roiHeight, intensities);
             return;
         }
         if (pattern == TestPattern::UsafTarget)
@@ -233,7 +223,6 @@ namespace example_camera
                 case TestPattern::BrownianParticles:
                 case TestPattern::Beads3D:
                 case TestPattern::UsafTarget:
-                case TestPattern::DividingCells:
                     break;
                 }
                 intensities[static_cast<std::size_t>(y) * roiWidth + x] = intensity;
@@ -737,197 +726,6 @@ namespace example_camera
         for (double& intensity : intensities)
         {
             intensity = kBackground * (1.0 - intensity);
-        }
-    }
-}
-
-namespace example_camera
-{
-    namespace
-    {
-        // A nucleus of a cultured mammalian cell, 10 um across, in a monolayer about 25 um from one
-        // nucleus to the next
-        constexpr double kNucleusRadiusUm = 5.0;
-        constexpr double kNucleusSpacingUm = 25.0;
-        // Mitosis as a nucleus stained for DNA shows it: in prometaphase and metaphase the chromatin
-        // condenses into a plate 10 um long and 3 um wide, in anaphase the two sets of chromosomes move
-        // apart at about 1.5 um/min each, and in telophase they decondense into two daughter nuclei of half
-        // the area. The DNA, and so the light, stays the same throughout.
-        constexpr double kPrometaphaseMin = 10.0;
-        constexpr double kAnaphaseMin = 4.0;
-        constexpr double kTelophaseMin = 6.0;
-        constexpr double kPlateHalfLengthUm = 5.0;
-        constexpr double kPlateHalfWidthUm = 1.5;
-        constexpr double kAnaphaseSeparationUm = 12.0;
-        constexpr double kDaughterSeparationUm = 14.0;
-    }
-
-    // Lays out nuclei on a jittered grid over 3 x 3 fields of view and picks none, one or two of them,
-    // each with a moment 2 to 10 minutes after the start at which it divides, all anew at every start, so
-    // that a watcher of the fields is tried on a scene it has not seen. What was picked goes to the log.
-    void TestPatterns::layOutNuclei()
-    {
-        std::random_device device;
-        std::mt19937 chance(device());
-        std::uniform_real_distribution<double> unit(0.0, 1.0);
-        const double pixelUm = pixelSizeUm();
-        const double halfWidthUm = 1.5 * m_sensorWidth * pixelUm;
-        const double halfHeightUm = 1.5 * m_sensorHeight * pixelUm;
-        for (double y = -halfHeightUm; y < halfHeightUm; y += kNucleusSpacingUm)
-        {
-            for (double x = -halfWidthUm; x < halfWidthUm; x += kNucleusSpacingUm)
-            {
-                m_nuclei.push_back({x + kNucleusSpacingUm * (0.5 + 0.4 * (unit(chance) - 0.5)),
-                                    y + kNucleusSpacingUm * (0.5 + 0.4 * (unit(chance) - 0.5)),
-                                    2.0 * (unit(chance) - 0.5),
-                                    0.7 + 0.3 * unit(chance)});
-            }
-        }
-
-        // The image centre is the position the stage moves to, so the view at the zero of the stage shows
-        // the sample from -width/2 to width/2, and the fields beside it are one view further. A nucleus
-        // that divides lies far enough inside its field for both daughters to stay in it.
-        const double fieldWidthUm = m_sensorWidth * pixelUm;
-        const double fieldHeightUm = m_sensorHeight * pixelUm;
-        std::vector<std::size_t> inside;
-        for (std::size_t index = 0; index < m_nuclei.size(); ++index)
-        {
-            const double x = m_nuclei[index].x - fieldWidthUm * std::round(m_nuclei[index].x / fieldWidthUm);
-            const double y = m_nuclei[index].y - fieldHeightUm * std::round(m_nuclei[index].y / fieldHeightUm);
-            if (std::abs(m_nuclei[index].x) < 1.5 * fieldWidthUm && std::abs(m_nuclei[index].y) < 1.5 * fieldHeightUm
-                && std::abs(x) < 0.5 * fieldWidthUm - kDaughterSeparationUm
-                && std::abs(y) < 0.5 * fieldHeightUm - kDaughterSeparationUm)
-            {
-                inside.push_back(index);
-            }
-        }
-        std::shuffle(inside.begin(), inside.end(), chance);
-        const int count = std::uniform_int_distribution<int>(0, 2)(chance);
-        const auto now = std::chrono::steady_clock::now();
-        const QDateTime wallNow = QDateTime::currentDateTimeUtc();
-        for (int index = 0; index < count; ++index)
-        {
-            const double startMin = std::uniform_real_distribution<double>(2.0, 10.0)(chance);
-            const qint64 startMs = static_cast<qint64>(startMin * 60000.0);
-            m_divisions.push_back({inside[static_cast<std::size_t>(index)], kPi * unit(chance),
-                                   now + std::chrono::milliseconds(startMs)});
-            const Nucleus& n = m_nuclei[inside[static_cast<std::size_t>(index)]];
-            qInfo().noquote() << QStringLiteral("Dividing Cells: the nucleus at x %1 um, y %2 um, in the field at "
-                                                "x %3 um, y %4 um, enters prometaphase at %5")
-                                     .arg(n.x, 0, 'f', 1).arg(n.y, 0, 'f', 1)
-                                     .arg(fieldWidthUm * std::round(n.x / fieldWidthUm), 0, 'f', 1)
-                                     .arg(fieldHeightUm * std::round(n.y / fieldHeightUm), 0, 'f', 1)
-                                     .arg(wallNow.addMSecs(startMs).toString(Qt::ISODateWithMs));
-        }
-        if (count == 0)
-        {
-            qInfo().noquote() << QStringLiteral("Dividing Cells: no nucleus divides");
-        }
-    }
-
-    // The nuclei seen at a focus and a stage position. Each is an ellipse of even brightness, seen through
-    // the spot of the beads at its defocus, so its edge falls off as an error function over the width of the
-    // spot. The brightness is the light of the nucleus over its area, so a condensed plate is brighter.
-    void TestPatterns::renderNuclei(double focusUm, double stageXUm, double stageYUm, int roiX, int roiY,
-                                    int roiWidth, int roiHeight, std::vector<double>& intensities) const
-    {
-        std::fill(intensities.begin(), intensities.end(), 4.0);
-        const double pixelUm = pixelSizeUm();
-        // In micrometers from the zero of the stage: centre, half axes, angle of the first axis and the light
-        struct Ellipse
-        {
-            double x;
-            double y;
-            double z;
-            double a;
-            double b;
-            double angle;
-            double light;
-        };
-        std::vector<Ellipse> ellipses;
-        ellipses.reserve(m_nuclei.size() + m_divisions.size());
-        const auto now = std::chrono::steady_clock::now();
-        for (std::size_t index = 0; index < m_nuclei.size(); ++index)
-        {
-            const Nucleus& n = m_nuclei[index];
-            const double light = n.brightness * kNucleusRadiusUm * kNucleusRadiusUm;
-            const auto division = std::find_if(m_divisions.cbegin(), m_divisions.cend(),
-                                               [index](const Division& d) { return d.nucleus == index; });
-            const double minutes = division == m_divisions.cend()
-                                       ? -1.0
-                                       : std::chrono::duration<double, std::ratio<60>>(now - division->start).count();
-            if (minutes < 0.0)
-            {
-                ellipses.push_back({n.x, n.y, n.z, kNucleusRadiusUm, kNucleusRadiusUm, 0.0, light});
-                continue;
-            }
-            // The plate lies across the spindle, and the halves move along it
-            const double plateAngle = division->angle + kPi / 2.0;
-            const double ux = std::cos(division->angle);
-            const double uy = std::sin(division->angle);
-            if (minutes < kPrometaphaseMin)
-            {
-                const double s = minutes / kPrometaphaseMin;
-                ellipses.push_back({n.x, n.y, n.z,
-                                    kNucleusRadiusUm + s * (kPlateHalfLengthUm - kNucleusRadiusUm),
-                                    kNucleusRadiusUm + s * (kPlateHalfWidthUm - kNucleusRadiusUm),
-                                    plateAngle, light});
-                continue;
-            }
-            double separation = 0.0;
-            double halfLength = kPlateHalfLengthUm;
-            double halfWidth = kPlateHalfWidthUm / 2.0;
-            if (minutes < kPrometaphaseMin + kAnaphaseMin)
-            {
-                separation = kAnaphaseSeparationUm * (minutes - kPrometaphaseMin) / kAnaphaseMin;
-            }
-            else
-            {
-                const double s = std::min(1.0, (minutes - kPrometaphaseMin - kAnaphaseMin) / kTelophaseMin);
-                const double daughterRadius = kNucleusRadiusUm / std::sqrt(2.0);
-                separation = kAnaphaseSeparationUm + s * (kDaughterSeparationUm - kAnaphaseSeparationUm);
-                halfLength = kPlateHalfLengthUm + s * (daughterRadius - kPlateHalfLengthUm);
-                halfWidth += s * (daughterRadius - halfWidth);
-            }
-            for (const double side : {-0.5, 0.5})
-            {
-                ellipses.push_back({n.x + side * separation * ux, n.y + side * separation * uy, n.z,
-                                    halfLength, halfWidth, plateAngle, light / 2.0});
-            }
-        }
-
-        for (const Ellipse& e : ellipses)
-        {
-            const double defocus = (e.z - focusUm) / kRayleighRangeUm;
-            const double sigmaUm = kFocusSigma * pixelUm * std::sqrt(1.0 + defocus * defocus);
-            const double level = 60.0 * e.light / (e.a * e.b);
-            // The ellipse on the sensor; moving the stage by +x um moves the image by -x / pixelSizeUm
-            const double centerX = (e.x - stageXUm) / pixelUm + 0.5 * m_sensorWidth;
-            const double centerY = (e.y - stageYUm) / pixelUm + 0.5 * m_sensorHeight;
-            const int radius = static_cast<int>(std::ceil((std::max(e.a, e.b) + 3.0 * sigmaUm) / pixelUm));
-            const int minX = std::max(roiX, static_cast<int>(std::floor(centerX)) - radius);
-            const int maxX = std::min(roiX + roiWidth - 1, static_cast<int>(std::floor(centerX)) + radius);
-            const int minY = std::max(roiY, static_cast<int>(std::floor(centerY)) - radius);
-            const int maxY = std::min(roiY + roiHeight - 1, static_cast<int>(std::floor(centerY)) + radius);
-            const double c = std::cos(e.angle);
-            const double s = std::sin(e.angle);
-            for (int y = minY; y <= maxY; ++y)
-            {
-                for (int x = minX; x <= maxX; ++x)
-                {
-                    const double dx = (x + 0.5 - centerX) * pixelUm;
-                    const double dy = (y + 0.5 - centerY) * pixelUm;
-                    const double u = c * dx + s * dy;
-                    const double v = -s * dx + c * dy;
-                    const double distance = std::hypot(u, v);
-                    // The distance to the edge along the ray from the centre
-                    const double edge = distance > 0.0
-                        ? distance * (1.0 - 1.0 / std::hypot(u / e.a, v / e.b) )
-                        : -std::min(e.a, e.b);
-                    intensities[static_cast<std::size_t>(y - roiY) * roiWidth + x - roiX]
-                        += level * 0.5 * std::erfc(edge / (std::sqrt(2.0) * sigmaUm));
-                }
-            }
         }
     }
 }

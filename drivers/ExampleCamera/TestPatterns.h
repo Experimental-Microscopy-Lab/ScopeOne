@@ -4,7 +4,6 @@
 #include <QStringList>
 #include <QtGlobal>
 
-#include <chrono>
 #include <vector>
 
 namespace example_camera
@@ -19,8 +18,7 @@ namespace example_camera
         IscatLanding,
         BrownianParticles,
         Beads3D,
-        UsafTarget,
-        DividingCells
+        UsafTarget
     };
 
     QStringList testPatternNames();
@@ -55,7 +53,6 @@ namespace example_camera
         void layOutBrownian();
         void layOutBeads3D();
         void layOutUsafTarget();
-        void layOutNuclei();
         void renderLanding(quint64 frameIndex, int roiX, int roiY, int roiWidth, int roiHeight,
                            std::vector<double>& intensities) const;
         void renderBrownian(quint64 frameIndex, int roiX, int roiY, int roiWidth, int roiHeight,
@@ -64,8 +61,6 @@ namespace example_camera
                            int roiWidth, int roiHeight, std::vector<double>& intensities) const;
         void renderUsafTarget(double focusUm, double stageXUm, double stageYUm, int roiX, int roiY,
                               int roiWidth, int roiHeight, std::vector<double>& intensities) const;
-        void renderNuclei(double focusUm, double stageXUm, double stageYUm, int roiX, int roiY,
-                          int roiWidth, int roiHeight, std::vector<double>& intensities) const;
 
         struct Landing
         {
@@ -103,23 +98,5 @@ namespace example_camera
             double bottom;
         };
         std::vector<Bar> m_usafBars;
-        // Cell nuclei in micrometers from the zero of the stage, some of which divide once
-        struct Nucleus
-        {
-            double x;
-            double y;
-            double z;
-            double brightness;
-        };
-        std::vector<Nucleus> m_nuclei;
-        struct Division
-        {
-            std::size_t nucleus;
-            // The spindle axis, the direction the halves move apart, in radians
-            double angle;
-            // When the nucleus enters prometaphase
-            std::chrono::steady_clock::time_point start;
-        };
-        std::vector<Division> m_divisions;
     };
 }
