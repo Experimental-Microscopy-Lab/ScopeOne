@@ -4060,7 +4060,9 @@ namespace scopeone::core
         // A snap is no acquisition that runs, and snaps lit the sample past the budget without a halt.
         if (exposureS >= *budget && m_haltReason.isEmpty())
         {
-            halt(QStringLiteral("The sample got %1 s of exposure, the light budget of the configuration is %2 s")
+            // The exposure counts on after the reset of the halt, and only a load starts it again
+            halt(QStringLiteral("The sample got %1 s of exposure and the light budget of %2 s is used up; "
+                                "load the configuration again to go on")
                      .arg(exposureS, 0, 'f', 1)
                      .arg(*budget, 0, 'f', 1));
         }
@@ -6839,6 +6841,7 @@ namespace scopeone::core
             return false;
         }
         m_managers->recordingManager->setPaused(paused);
+        emit experimentPausedChanged(paused);
         return action.done(true);
     }
 

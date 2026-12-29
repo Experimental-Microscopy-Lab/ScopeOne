@@ -159,6 +159,10 @@ namespace scopeone::ui
         QProgressBar* m_progressBar{nullptr};
         QLabel* m_failureLabel{nullptr};
         QElapsedTimer m_runTimer;
+        // Runs while the recording is paused; the pauses before it add up in m_pausedMs
+        QElapsedTimer m_pauseTimer;
+        qint64 m_pausedMs{0};
+        QString m_phaseText;
         double m_summaryExposureMs{0.0};
         qint64 m_summaryExposureAtMs{0};
         QTimer* m_storageStatusTimer{nullptr};

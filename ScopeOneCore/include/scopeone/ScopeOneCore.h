@@ -763,6 +763,7 @@ namespace scopeone::core
         void skillFinished(const scopeone::core::ScopeOneCore::SkillStatus& status);
         void halted(const QString& reason);
         void haltReset();
+        void experimentPausedChanged(bool paused);
         void processingError(const QString& errorMessage);
         // The measurements a processing module made on one frame of a camera
         void measurementsReady(const QString& cameraId,

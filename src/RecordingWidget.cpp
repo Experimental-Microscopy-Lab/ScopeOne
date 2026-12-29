@@ -303,9 +303,25 @@ namespace scopeone::ui
                 QSignalBlocker blocker(m_pauseButton);
                 m_pauseButton->setChecked(!paused);
                 QMessageBox::warning(this, tr("Recording"), error);
-                return;
             }
+        });
+        // Also for a pause of an API client. The status kept saying that it records, and the pause
+        // counted as time the images take, which made the time left grow after it.
+        connect(m_scopeonecore, &scopeone::core::ScopeOneCore::experimentPausedChanged, this, [this](bool paused)
+        {
+            if (paused && !m_pauseTimer.isValid())
+            {
+                m_pauseTimer.start();
+            }
+            else if (!paused && m_pauseTimer.isValid())
+            {
+                m_pausedMs += m_pauseTimer.elapsed();
+                m_pauseTimer.invalidate();
+            }
+            QSignalBlocker blocker(m_pauseButton);
+            m_pauseButton->setChecked(paused);
             m_pauseButton->setText(paused ? "Resume" : "Pause");
+            m_statusLabel->setText(paused ? QStringLiteral("Paused") : m_phaseText);
         });
         connect(m_burstModeCheck, &QCheckBox::toggled, this, [this]() { updateUiState(); });
         connect(m_detectorCombo, &QComboBox::currentTextChanged, this, [this]() { updateUiState(); });
@@ -384,7 +400,12 @@ namespace scopeone::ui
                        bool hasZ,
                        double z)
                 {
-                    m_statusLabel->setText(formatStatusText(phase, waitRemainingMs));
+                    const bool progressVisible = phase != scopeone::core::kRecordingPhaseIdle
+                        && phase != scopeone::core::kRecordingPhaseStopped;
+                    m_phaseText = formatStatusText(phase, waitRemainingMs);
+                    // The image under way when the pause began still arrives during it
+                    m_statusLabel->setText(progressVisible && m_pauseTimer.isValid() ? QStringLiteral("Paused")
+                                                                                     : m_phaseText);
                     const QString mdaStatus = formatMdaStatusText(phase,
                                                                  mdaTimeIndex,
                                                                  mdaTimeCount,
@@ -400,8 +421,6 @@ namespace scopeone::ui
                     m_mdaStatusLabel->setText(mdaStatus);
                     m_mdaStatusLabel->setVisible(!mdaStatus.isEmpty());
                     m_frameCountLabel->setText(formatFramesText(frameCurrent, frameTarget));
-                    const bool progressVisible = phase != scopeone::core::kRecordingPhaseIdle
-                        && phase != scopeone::core::kRecordingPhaseStopped;
                     m_frameCountLabel->setVisible(progressVisible);
                     // Overall progress over all bursts, with a rough estimate of the time left
                     if (progressVisible && frameTarget > 0)
@@ -414,10 +433,13 @@ namespace scopeone::ui
                         m_progressBar->setRange(0, static_cast<int>((std::min<qint64>)(total, 2000000000)));
                         m_progressBar->setValue(static_cast<int>((std::min<qint64>)(done, 2000000000)));
                         QString format = QStringLiteral("%p%");
-                        if (done > 0 && done < total && m_runTimer.isValid() && m_runTimer.elapsed() > 2000)
+                        const qint64 runMs = m_runTimer.isValid()
+                            ? m_runTimer.elapsed() - m_pausedMs - (m_pauseTimer.isValid() ? m_pauseTimer.elapsed() : 0)
+                            : 0;
+                        if (done > 0 && done < total && runMs > 2000)
                         {
                             format += QStringLiteral(" · about %1 left")
-                                          .arg(formatDuration(static_cast<double>(m_runTimer.elapsed())
+                                          .arg(formatDuration(static_cast<double>(runMs)
                                                               / static_cast<double>(done)
                                                               * static_cast<double>(total - done)));
                         }
@@ -436,6 +458,8 @@ namespace scopeone::ui
                 [this](bool recording)
                 {
                     m_isRecording = recording;
+                    m_pausedMs = 0;
+                    m_pauseTimer.invalidate();
                     if (recording)
                     {
                         m_runTimer.start();
