@@ -48,3 +48,7 @@ again for each size. `napari_mm_plugin.py` times the live view of the napari-mic
 
 The size of the image area changes the draw time on a 4K display: on the test machine ScopeOne's
 preview drew at about 100 frames per second with its side panels hidden and about 255 with them shown.
+
+In `latency_display.png` the bars are the median of 3 runs, the dots each run's median, and the whiskers
+the 5th-95th percentile of the middle run. Both windows were maximized; ScopeOne's image area was about
+2100 px wide and napari's about 3200 px.

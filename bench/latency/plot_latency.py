@@ -84,10 +84,7 @@ for ax in axes[::-1]:
     for h, l in zip(*ax.get_legend_handles_labels()):
         handles.setdefault(l, h)
 fig.legend(handles.values(), handles.keys(), loc="upper center", ncol=4, frameon=False, fontsize=10)
-fig.text(0.01, 0.01, "Bars: median of 3 runs (dots: each run's median); whiskers: 5th–95th percentile of the middle run. "
-         "Both windows maximized; ScopeOne's image area was about 2100 px wide, napari's about 3200 px.",
-         fontsize=8, color=MUTED)
-fig.tight_layout(rect=(0, 0.04, 1, 0.92))
+fig.tight_layout(rect=(0, 0, 1, 0.92))
 OUT.mkdir(exist_ok=True)
 fig.savefig(OUT / "latency_display.png", dpi=170)
 print(OUT / "latency_display.png")
