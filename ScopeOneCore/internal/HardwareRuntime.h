@@ -347,6 +347,8 @@ namespace scopeone::core::internal
         bool unloadDevices(QString* errorMessage = nullptr);
         QList<HardwareDeviceDescriptor> devices() const { return m_registry.devices(); }
         static QString microManagerVersion();
+        static bool hasMicroManagerAdapters(const QString& directory);
+        static QString installedMicroManagerDirectory();
         void clear();
         bool registerProvider(const DevicePtr& provider);
         void unregisterProvider(const QString& providerId);

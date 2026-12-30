@@ -1,4 +1,5 @@
 #include "SettingsDialog.h"
+#include "scopeone/ScopeOneCore.h"
 
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -154,23 +155,13 @@ namespace scopeone::ui
                 this, [this]()
                 {
                     const QString directoryPath = this->microManagerDirectory();
-                    if (!directoryPath.isEmpty())
+                    if (!directoryPath.isEmpty() && !scopeone::core::ScopeOneCore::hasDeviceAdapters(directoryPath))
                     {
-                        QDir directory(directoryPath);
-#ifdef Q_OS_WIN
-                        const QStringList adapterFilters{QStringLiteral("mmgr_dal_*.dll")};
-#else
-                        const QStringList adapterFilters{QStringLiteral("libmmgr_dal_*")};
-#endif
-                        if (!directory.exists()
-                            || directory.entryList(adapterFilters, QDir::Files).isEmpty())
-                        {
-                            QMessageBox::warning(
-                                this,
-                                QStringLiteral("Invalid Micro-Manager Directory"),
-                                QStringLiteral("Select a directory containing Micro-Manager device adapters."));
-                            return;
-                        }
+                        QMessageBox::warning(
+                            this,
+                            QStringLiteral("Invalid Micro-Manager Directory"),
+                            QStringLiteral("Select a directory containing Micro-Manager device adapters."));
+                        return;
                     }
                     accept();
                 });

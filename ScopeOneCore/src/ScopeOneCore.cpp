@@ -65,25 +65,6 @@ namespace
     // The Python scripts the user added, in the settings beside the interpreter of the Settings dialog
     const QString kPythonScriptsKey = QStringLiteral("Python/Scripts");
 
-    // Detect the standard 64 bit Micro-Manager installation
-    QString detectedMicroManagerDirectory()
-    {
-#ifdef Q_OS_WIN
-        const QString programFiles = qEnvironmentVariable("ProgramFiles");
-        if (programFiles.isEmpty())
-        {
-            return {};
-        }
-        const QDir directory(QDir(programFiles).filePath(QStringLiteral("Micro-Manager-2.0")));
-        if (directory.exists()
-            && !directory.entryList({QStringLiteral("mmgr_dal_*.dll")}, QDir::Files).isEmpty())
-        {
-            return QDir::cleanPath(directory.absolutePath());
-        }
-#endif
-        return {};
-    }
-
     struct ImageOpenTask
     {
         QString filePath;
@@ -1801,7 +1782,7 @@ namespace scopeone::core
         const QString adapterDirectoryKey = QStringLiteral("Hardware/MicroManagerDirectory");
         const QString adapterDirectory = settings.contains(adapterDirectoryKey)
                                              ? settings.value(adapterDirectoryKey).toString().trimmed()
-                                             : detectedMicroManagerDirectory();
+                                             : HardwareRuntime::installedMicroManagerDirectory();
         if (!setAdditionalDeviceAdapterSearchPaths(
                 adapterDirectory.isEmpty() ? QStringList{} : QStringList{adapterDirectory}))
         {
@@ -1958,6 +1939,11 @@ namespace scopeone::core
     QStringList ScopeOneCore::additionalDeviceAdapterSearchPaths() const
     {
         return m_managers->hardwareRuntime->deviceAdapterSearchPaths();
+    }
+
+    bool ScopeOneCore::hasDeviceAdapters(const QString& directory)
+    {
+        return HardwareRuntime::hasMicroManagerAdapters(directory);
     }
 
     // Set external device adapter directories for subsequent configuration loads

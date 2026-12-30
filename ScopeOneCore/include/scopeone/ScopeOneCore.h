@@ -380,6 +380,8 @@ namespace scopeone::core
         QString loadedConfigurationSha256() const { return m_loadedConfigSha256; }
         QStringList additionalDeviceAdapterSearchPaths() const;
         bool setAdditionalDeviceAdapterSearchPaths(const QStringList& paths);
+        // Whether a directory holds device adapters that this computer can load
+        static bool hasDeviceAdapters(const QString& directory);
 
         QStringList cameraIds() const { return m_cameraIds; }
         QString configuredCamera() const;
