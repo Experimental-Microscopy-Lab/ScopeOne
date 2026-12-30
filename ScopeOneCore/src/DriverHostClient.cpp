@@ -95,6 +95,7 @@ namespace scopeone::core::internal
     {
     public:
         using PreviewHandler = std::function<void(const QString&, bool)>;
+        using PropertyHandler = std::function<void(const QString&, const QString&, const QString&)>;
 
         // Where the chunks and states of the signal sources and DAQ devices go, on the transport thread
         struct StreamHandlers
@@ -110,11 +111,13 @@ namespace scopeone::core::internal
                             QStringList arguments,
                             QString hostKey,
                             PreviewHandler previewHandler,
+                            PropertyHandler propertyHandler,
                             StreamHandlers streamHandlers)
             : m_providerId(std::move(providerId))
               , m_arguments(std::move(arguments))
               , m_hostKey(std::move(hostKey))
               , m_previewHandler(std::move(previewHandler))
+              , m_propertyHandler(std::move(propertyHandler))
               , m_streamHandlers(std::move(streamHandlers))
         {
         }
@@ -901,6 +904,11 @@ namespace scopeone::core::internal
                 else m_runningCameras.remove(deviceId);
                 if (m_previewHandler) m_previewHandler(deviceId, running);
             }
+            else if (type == driverhost::kEventPropertyChanged)
+            {
+                m_propertyHandler(deviceId, event.value(QStringLiteral("name")).toString(),
+                                  event.value(QStringLiteral("value")).toString());
+            }
             else if (type == driverhost::kEventStreamAvailable)
             {
                 drainStream(event.value(driverhost::kStreamIdField).toString());
@@ -1116,6 +1124,7 @@ namespace scopeone::core::internal
         // Set and read on the transport thread only
         CameraFrameDelivery* m_delivery{nullptr};
         PreviewHandler m_previewHandler;
+        PropertyHandler m_propertyHandler;
         StreamHandlers m_streamHandlers;
         QHash<QString, std::shared_ptr<StreamReader>> m_streams;
         QSet<QString> m_activeSignals;
@@ -1204,6 +1213,7 @@ namespace scopeone::core::internal
                                    public Shutter,
                                    public Autofocus,
                                    public StateDevice,
+                                   public PropertyNotifier,
                                    public SignalSource,
                                    public Daq,
                                    public CameraFrameSource
@@ -1251,6 +1261,18 @@ namespace scopeone::core::internal
                          sink = m_previewStateSink;
                      }
                      if (sink) sink(anyRunning);
+                 },
+                 [this](const QString& deviceId, const QString& name, const QString& value)
+                 {
+                     clearPropertyDetails();
+                     {
+                         QMutexLocker locker(&m_stateMutex);
+                         m_binnings.clear();
+                         m_gains.clear();
+                         ++m_binningGeneration;
+                         m_propertyValues.insert(deviceId.trimmed() + QLatin1Char('\n') + name, value);
+                     }
+                     reportProperty(deviceId, name, value);
                  },
                  streamHandlers());
             m_worker->moveToThread(&m_workerThread);
@@ -1375,6 +1397,22 @@ namespace scopeone::core::internal
         {
             QMutexLocker locker(&m_sinkMutex);
             m_previewStateSink = std::move(sink);
+        }
+
+        void setPropertySink(PropertySink sink) override
+        {
+            QMutexLocker locker(&m_sinkMutex);
+            m_propertySink = std::move(sink);
+        }
+
+        void reportProperty(const QString& deviceId, const QString& name, const QString& value)
+        {
+            PropertySink sink;
+            {
+                QMutexLocker locker(&m_sinkMutex);
+                sink = m_propertySink;
+            }
+            if (sink) sink(deviceId, name, value);
         }
 
         bool startPreview(const QString& cameraId) override
@@ -1582,6 +1620,7 @@ namespace scopeone::core::internal
             QJsonObject response;
             clearPropertyDetails();
             const bool ok = request(driverhost::kCommandSetProperty, deviceId, fields, response, errorMessage);
+            QList<QPair<QString, QString>> changed;
             QMutexLocker locker(&m_stateMutex);
             m_binnings.clear();
             m_gains.clear();
@@ -1595,9 +1634,14 @@ namespace scopeone::core::internal
                 const QJsonObject values = response.value(QStringLiteral("values")).toObject();
                 for (auto it = values.begin(); it != values.end(); ++it)
                 {
-                    m_propertyValues.insert(prefix + it.key(), it.value().toString());
+                    QString& known = m_propertyValues[prefix + it.key()];
+                    if (!known.isNull() && known != it.value().toString()) changed.append({it.key(), it.value().toString()});
+                    known = it.value().toString();
                 }
             }
+            locker.unlock();
+            // The other properties that the write changed
+            for (const auto& [property, newValue] : std::as_const(changed)) reportProperty(deviceId, property, newValue);
             return ok;
         }
 
@@ -2150,6 +2194,7 @@ namespace scopeone::core::internal
         mutable QMutex m_requestMutex;
         mutable QMutex m_sinkMutex;
         PreviewStateSink m_previewStateSink;
+        PropertySink m_propertySink;
         TimeSeriesSink m_timeSeriesSink;
         TimestampedEventSink m_timestampedEventSink;
         SignalSource::StateSink m_signalStateSink;

@@ -3,6 +3,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <functional>
 #include <vector>
 
 #include "scopeone/scopeone_sdk_export.h"
@@ -122,5 +123,17 @@ namespace scopeone::core
                               long state,
                               QString* errorMessage = nullptr) = 0;
         virtual QString stateLabel(const QString& deviceId, long state) const = 0;
+    };
+
+    // A device whose properties also change without setProperty, such as a filter wheel turned by
+    // hand. It calls the sink with the new value, on any thread.
+    class SCOPEONE_SDK_EXPORT PropertyNotifier
+    {
+    public:
+        using PropertySink = std::function<void(const QString& deviceId, const QString& name, const QString& value)>;
+
+        virtual ~PropertyNotifier();
+
+        virtual void setPropertySink(PropertySink sink) = 0;
     };
 }

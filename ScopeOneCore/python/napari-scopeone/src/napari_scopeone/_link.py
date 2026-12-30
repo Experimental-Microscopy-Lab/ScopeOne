@@ -10,7 +10,10 @@ from scopeone.client import RecordingSession
 
 from ._layers import layer_data
 
-_EVENTS = ["preview_state", "config_loaded", "config_unloaded", "experiment_state"]
+_EVENTS = [
+    "preview_state", "config_loaded", "config_unloaded", "experiment_state",
+    "exposure_changed", "config_group_changed", "image_snapped",
+]
 
 
 @thread_worker
@@ -64,8 +67,9 @@ def _follow_connection(scope, drawn):
 
 @thread_worker
 def snap(camera: str):
-    with ScopeOne() as scope, scope.snap(camera) as session:
-        return [layer_data(session.to_xarray())]
+    """Take one frame, which comes back as image_snapped like every other snap."""
+    with ScopeOne() as scope:
+        scope.snap(camera)
 
 
 @thread_worker

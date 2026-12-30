@@ -90,6 +90,10 @@ namespace scopeone::core::internal
             {
                 frameSource->setFrameDelivery(nullptr);
             }
+            if (auto* notifier = dynamic_cast<PropertyNotifier*>(provider.get()))
+            {
+                notifier->setPropertySink({});
+            }
         }
     }
 
@@ -523,7 +527,9 @@ namespace scopeone::core::internal
             QString error;
             Device* provider = propertyDeviceForDevice(light.enableDevice);
             const bool ok = provider
-                && provider->setProperty(light.enableDevice, light.enableProperty, light.offValue, &error);
+                && reported({{light.enableDevice, light.enableProperty, light.offValue}},
+                            [&] { return provider->setProperty(light.enableDevice, light.enableProperty,
+                                                               light.offValue, &error); });
             report(light.name, ok, error);
         }
         const QString shutter = defaultShutter();
@@ -562,6 +568,16 @@ namespace scopeone::core::internal
         return ok;
     }
 
+    bool HardwareRuntime::setCameraExposure(const QString& cameraId, double exposureMs)
+    {
+        Camera* provider = cameraForDevice(cameraId);
+        if (!provider || !provider->setExposure(cameraId, exposureMs)) return false;
+        // The camera can take a value near the one asked for
+        provider->getExposure(cameraId, exposureMs);
+        emit propertyChanged(cameraId, QStringLiteral("Exposure"), QString::number(exposureMs, 'g', 10));
+        return true;
+    }
+
     bool HardwareRuntime::setExposure(const QString& cameraIdOrAll, double exposureMs, QString* errorMessage)
     {
         return logged(QStringLiteral("set_exposure"),
@@ -572,9 +588,8 @@ namespace scopeone::core::internal
         if (refusedWhileExposing(target, errorMessage)) return false;
         if (target.compare(QStringLiteral("All"), Qt::CaseInsensitive) != 0)
         {
-            Camera* provider = cameraForDevice(target);
             return checkLimit(target, QStringLiteral("Exposure"), exposureMs, errorMessage)
-                && provider && provider->setExposure(target, exposureMs);
+                && setCameraExposure(target, exposureMs);
         }
         // All cameras are checked before the first one changes
         for (const HardwareDeviceDescriptor& device : m_registry.devices())
@@ -593,9 +608,8 @@ namespace scopeone::core::internal
             {
                 continue;
             }
-            Camera* provider = cameraForDevice(device.deviceId);
             ok = true;
-            all = provider && provider->setExposure(device.deviceId, exposureMs) && all;
+            all = setCameraExposure(device.deviceId, exposureMs) && all;
         }
         return ok && all;
     });
@@ -611,8 +625,41 @@ namespace scopeone::core::internal
                                          const QString& name,
                                          bool fromCache)
     {
+        const QString key = cameraId.trimmed() + QLatin1Char('\n') + name;
+        const bool exposing = exposingMs(cameraId).has_value();
+        // A DriverHost answers only after the sequence of its camera, also from its cache
+        if (exposing)
+        {
+            QMutexLocker locker(&m_exposingMutex);
+            const auto known = m_knownProperties.constFind(key);
+            if (known != m_knownProperties.cend()) return known.value();
+        }
         Device* provider = propertyDeviceForDevice(cameraId);
-        return provider ? provider->getProperty(cameraId, name, fromCache || exposingMs(cameraId)) : QString{};
+        const QString value = provider ? provider->getProperty(cameraId, name, fromCache || exposing) : QString{};
+        QMutexLocker locker(&m_exposingMutex);
+        m_knownProperties.insert(key, value);
+        return value;
+    }
+
+    template <typename Write>
+    bool HardwareRuntime::reported(const std::vector<ConfigSetting>& settings, Write write)
+    {
+        QStringList before;
+        for (const ConfigSetting& setting : settings)
+        {
+            before.append(getProperty(setting.device, setting.property, true));
+        }
+        const bool ok = write();
+        for (std::size_t index = 0; index < settings.size(); ++index)
+        {
+            const ConfigSetting& setting = settings[index];
+            const QString value = getProperty(setting.device, setting.property, true);
+            if (value != before[static_cast<qsizetype>(index)])
+            {
+                emit propertyChanged(setting.device, setting.property, value);
+            }
+        }
+        return ok;
     }
 
     bool HardwareRuntime::setProperty(const QString& cameraId,
@@ -627,8 +674,9 @@ namespace scopeone::core::internal
         {
             if (refusedWhileExposing(cameraId, errorMessage)) return false;
             Device* provider = propertyDeviceForDevice(cameraId);
-            return checkPropertyLimit(cameraId, name, value, errorMessage)
-                && provider && provider->setProperty(cameraId, name, value, errorMessage);
+            return checkPropertyLimit(cameraId, name, value, errorMessage) && provider
+                && reported({{cameraId.trimmed(), name.trimmed(), value}},
+                            [&] { return provider->setProperty(cameraId, name, value, errorMessage); });
         });
     }
 
@@ -1323,6 +1371,23 @@ namespace scopeone::core::internal
         return {};
     }
 
+    // currentConfig reads the devices of Micro-Manager, too slow to follow each change of a setting
+    QString HardwareRuntime::cachedConfig(const QString& groupName)
+    {
+        for (const QString& preset : availableConfigs(groupName))
+        {
+            const std::vector<ConfigSetting> settings = configSettings(groupName, preset);
+            if (std::all_of(settings.cbegin(), settings.cend(), [this](const ConfigSetting& setting)
+                {
+                    return propertyValuesEqual(getProperty(setting.device, setting.property, true), setting.value);
+                }))
+            {
+                return preset;
+            }
+        }
+        return {};
+    }
+
     bool HardwareRuntime::applyScopeOneLines(const QList<ScopeOneConfigGroupLine>& lines, QString* errorMessage)
     {
         for (const ScopeOneConfigGroupLine& line : lines)
@@ -1371,7 +1436,8 @@ namespace scopeone::core::internal
             }
         }
         if (m_microManager->availableConfigs(groupName.trimmed()).contains(configName)
-            && !m_microManager->setConfig(groupName.trimmed(), configName, errorMessage))
+            && !reported(m_microManager->configSettings(groupName.trimmed(), configName),
+                         [&] { return m_microManager->setConfig(groupName.trimmed(), configName, errorMessage); }))
         {
             return false;
         }
@@ -2474,6 +2540,17 @@ namespace scopeone::core::internal
             }
             m_frameDelivery.removeCameras(cameraIds);
             frameSource->setFrameDelivery(&m_frameDelivery);
+        }
+        if (auto* notifier = dynamic_cast<PropertyNotifier*>(provider.get()))
+        {
+            notifier->setPropertySink([this](const QString& deviceId, const QString& name, const QString& value)
+            {
+                {
+                    QMutexLocker locker(&m_exposingMutex);
+                    m_knownProperties.insert(deviceId.trimmed() + QLatin1Char('\n') + name, value);
+                }
+                emit propertyChanged(deviceId, name, value);
+            });
         }
         if (cameraProvider)
         {

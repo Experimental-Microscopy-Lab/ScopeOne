@@ -44,7 +44,10 @@ namespace scopeone::core::internal
         }
     }
 
-    MicroManagerProvider::~MicroManagerProvider() = default;
+    MicroManagerProvider::~MicroManagerProvider()
+    {
+        m_core->registerCallback(nullptr);
+    }
 
     QString MicroManagerProvider::coreVersion()
     {
@@ -239,6 +242,7 @@ namespace scopeone::core::internal
             entry.camera = dynamic_cast<Camera*>(host.get());
             entry.frameSource = dynamic_cast<CameraFrameSource*>(host.get());
             entry.camera->setPreviewStateSink(m_previewStateSink);
+            dynamic_cast<PropertyNotifier*>(host.get())->setPropertySink(m_propertySink);
             entry.frameSource->setFrameDelivery(m_delivery);
             {
                 QWriteLocker locker(&m_camerasLock);
@@ -303,6 +307,7 @@ namespace scopeone::core::internal
         for (const CameraEntry& entry : std::as_const(taken))
         {
             entry.camera->setPreviewStateSink({});
+            if (!entry.local) dynamic_cast<PropertyNotifier*>(entry.provider.get())->setPropertySink({});
             providers.append(entry.provider);
         }
         return providers;
@@ -384,6 +389,23 @@ namespace scopeone::core::internal
         {
             entry.camera->setPreviewStateSink(m_previewStateSink);
         }
+    }
+
+    // The cameras in a DriverHost get the sink when they start
+    void MicroManagerProvider::setPropertySink(PropertySink sink)
+    {
+        m_core->registerCallback(nullptr);
+        m_propertySink = std::move(sink);
+        if (!m_propertySink)
+        {
+            return;
+        }
+        m_propertyCallback = std::make_unique<PropertyCallback>(
+            [this](const QString& deviceId, const QString& name, const QString& value)
+            {
+                m_propertySink(deviceId, scopeOneProperty(deviceId, name), value);
+            });
+        m_core->registerCallback(m_propertyCallback.get());
     }
 
     bool MicroManagerProvider::startPreview(const QString& cameraId)

@@ -125,6 +125,7 @@ capability the device lacks is answered with `ok` false.
 | `Hello` | | a client has connected |
 | `FrameAvailable` | `deviceId`, `frameIndex` | a frame is in the ring |
 | `PreviewState` | `deviceId`, `running` | preview starts or stops |
+| `PropertyChanged` | `deviceId`, `name`, `value` | the device reports a property that changed |
 | `DriverHostError` | `error` | the provider reports an error |
 | `StreamAvailable` | `streamId` | records are in a stream ring; one event can stand for several |
 | `SignalState` | `sourceId`, `state`, `message` | a signal source changes its `SignalSourceState` |

@@ -712,6 +712,14 @@ namespace scopeone::core
         void hardwareConfigurationChanged();
         void hardwareDevicesChanged();
         void deviceStateChanged();
+        // A setting has another value, whoever changed it: the window, a client, a run of Core or the
+        // device itself. A setting that changes faster than ten times a second is reported with its
+        // last value. The exposure of a camera is reported by exposureChanged alone.
+        void propertyChanged(const QString& device, const QString& property, const QString& value);
+        void exposureChanged(const QString& cameraId, double exposureMs);
+        // Empty when the devices match no preset of the group
+        void configGroupChanged(const QString& group, const QString& config);
+        void pixelSizeChanged(const QString& cameraId, double pixelSizeUm);
         void stagePositionChanged();
         void stageMoveFinished(quint64 commandId,
                                const QString& deviceLabel,
@@ -963,6 +971,11 @@ namespace scopeone::core
         // Ends the snaps that wait for a preview that has stopped
         void failSnapsWithoutPreview();
         void haltDevices();
+        void noteProperty(const QString& device, const QString& property, const QString& value);
+        void publishSettings();
+        void publishConfigGroups(const QStringList& groups);
+        void publishPixelSizes();
+        void readSettings();
         void handleSignalTimeSeries(const TimeSeriesChunk& chunk);
         void handleTimestampedSignalEvents(const TimestampedEventChunk& chunk);
         void publishScanFrames(const QString& sourceId,
@@ -1057,6 +1070,13 @@ namespace scopeone::core
         QElapsedTimer m_previewPublishTimer;
         QTimer* m_previewFlushTimer{nullptr};
         QTimer* m_layerFrameRateTimer{nullptr};
+        // The properties that changed since the settings were last published
+        QMap<QPair<QString, QString>, QString> m_changedProperties;
+        QTimer* m_settingsTimer{nullptr};
+        // The settings as last published
+        QHash<QString, double> m_exposuresMs;
+        QHash<QString, QString> m_currentConfigs;
+        QHash<QString, double> m_pixelSizesUm;
         mutable QMutex m_layerFrameRateMutex;
         QElapsedTimer m_layerFrameRateElapsed;
         QHash<QString, quint64> m_layerFrameCounts;

@@ -162,6 +162,7 @@ namespace scopeone::core::internal::driverhost
     inline const QString kEventHello = QStringLiteral("Hello");
     inline const QString kEventFrameAvailable = QStringLiteral("FrameAvailable");
     inline const QString kEventPreviewState = QStringLiteral("PreviewState");
+    inline const QString kEventPropertyChanged = QStringLiteral("PropertyChanged");
     inline const QString kEventDriverHostError = QStringLiteral("DriverHostError");
     // New records in the stream ring of a signal source or a DAQ device
     inline const QString kEventStreamAvailable = QStringLiteral("StreamAvailable");
