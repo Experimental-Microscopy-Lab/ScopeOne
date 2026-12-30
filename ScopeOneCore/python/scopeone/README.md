@@ -15,7 +15,7 @@
 ## Highlights
 
 - **Out-of-process, compute/control split:** Runs in your own `venv`, `conda`, or `uv` environment without an embedded Python runtime in ScopeOne. In-pipeline `@module` functions (`scopeone.processing`) stay isolated to image computation and measurements, while `scopeone.ScopeOne` handles hardware control, MDA, and hooks over the Local API.
-- **Fast NumPy frame transfer:** Pull live frames, recorded stacks, or viewer layers into `np.ndarray` over local shared memory, and push processed arrays back to ScopeOne.
+- **Fast NumPy frame transfer:** Pull live frames, recorded stacks, or viewer layers into `np.ndarray` over local shared memory, and run arrays through the processing pipeline of ScopeOne or save them with it.
 - **Full hardware control:** Manage cameras, exposure, ROI, XY/Z stages, configuration presets, and light sources with hardware safety limits enforced by ScopeOne Core.
 - **Multi-dimensional acquisition (MDA):** Run burst, time-lapse, Z-stack, multi-position, and multi-channel experiments with OME-TIFF / OME-Zarr streaming, autofocus, and hardware sequencing.
 - **Reactive automation:** Subscribe to Core events, configure Core triggers (with pre-trigger ring buffers), or step into every acquisition event with `before_event` / `after_event` hooks.
@@ -136,18 +136,18 @@ with ScopeOne() as scope:
 
 ### 3. Live Viewer, Processing, and Analysis
 
-Pull frames from ScopeOne, process them in Python, and push results straight back into the live viewer or pipeline:
+Pull frames from ScopeOne, process them in Python, and run the results through the pipeline of ScopeOne:
 
 ```python
 import numpy as np
 
 with ScopeOne() as scope:
-    # Pull a frame, modify it in NumPy, and display it as a layer in ScopeOne
+    # Pull a frame of the running live view and modify it in NumPy
     live = scope.latest_raw_frame("Camera")
     flipped = np.flipud(live.image)
-    layer_key = scope.show_frame(live, image=flipped, layer_id="py_live", name="Flipped")
 
     # Adjust layer display and inspect image statistics
+    layer_key = "raw:Camera"
     scope.set_layer_layout("overlay")
     scope.set_layer_display(layer_key, colormap="Fire", opacity_percent=80)
     scope.auto_layer_levels(layer_key)
@@ -392,7 +392,6 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 - `ScopeOne.set_processing_module_parameters(index, parameters)` / `ScopeOne.reset_processing_module_state(index)`
 - `ScopeOne.process_image(image, camera="python", bits_per_sample=None)`: runs the pipeline on one image as the live processing would, with the measurements in `frame.measurements`
 - `ScopeOne.latest_raw_frame(camera)` / `ScopeOne.layer_frame(layer_key)`
-- `ScopeOne.show_frame(frame, image=None, layer_id="python_result", name="Python Result")`
 - `ScopeOne.save_frame(frame, save_dir, base_name, image=None, format="ome-tiff", compression=False, compression_level=6)`
 - `ScopeOne.save_image(image, save_dir, base_name, format="ome-tiff", compression=False, compression_level=6, camera="python", bits_per_sample=None)`
 - `ScopeOne.triggers()` / `ScopeOne.set_triggers(triggers)`
