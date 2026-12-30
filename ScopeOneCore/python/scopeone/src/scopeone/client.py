@@ -1502,17 +1502,6 @@ class ScopeOne:
         response = self._request(request)
         return str(response["layerKey"])
 
-    def show_image(
-        self,
-        image: object,
-        layer_id: str = "python_result",
-        name: str = "Python Result",
-        camera: str = "python",
-        bits_per_sample: int | None = None,
-    ) -> str:
-        frame = self._write_frame_mapping(image, camera, bits_per_sample)
-        return self._show_frame_mapping(layer_id, name, frame.camera)
-
     def _save_frame_mapping(
         self,
         save_dir: str,

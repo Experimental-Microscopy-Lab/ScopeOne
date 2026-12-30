@@ -393,7 +393,6 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 - `ScopeOne.process_image(image, camera="python", bits_per_sample=None)`: runs the pipeline on one image as the live processing would, with the measurements in `frame.measurements`
 - `ScopeOne.latest_raw_frame(camera)` / `ScopeOne.layer_frame(layer_key)`
 - `ScopeOne.show_frame(frame, image=None, layer_id="python_result", name="Python Result")`
-- `ScopeOne.show_image(image, layer_id="python_result", name="Python Result", camera="python", bits_per_sample=None)`
 - `ScopeOne.save_frame(frame, save_dir, base_name, image=None, format="ome-tiff", compression=False, compression_level=6)`
 - `ScopeOne.save_image(image, save_dir, base_name, format="ome-tiff", compression=False, compression_level=6, camera="python", bits_per_sample=None)`
 - `ScopeOne.triggers()` / `ScopeOne.set_triggers(triggers)`
