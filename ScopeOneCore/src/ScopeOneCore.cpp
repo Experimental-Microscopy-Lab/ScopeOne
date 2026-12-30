@@ -42,10 +42,12 @@
 #include <QTimer>
 #include <QUuid>
 #include <QWaitCondition>
+#include <QXmlStreamReader>
 #include <QtConcurrent>
 #include <opencv2/core/version.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
+#include <tiffio.h>
 #include <algorithm>
 #include <iterator>
 #include <atomic>
@@ -65,6 +67,8 @@ namespace
     // The Python scripts the user added, in the settings beside the interpreter of the Settings dialog
     const QString kPythonScriptsKey = QStringLiteral("Python/Scripts");
 
+    using ImageSeries = scopeone::core::ScopeOneCore::ImageSeries;
+
     struct ImageOpenTask
     {
         QString filePath;
@@ -72,190 +76,92 @@ namespace
         QString sourceId;
         std::vector<scopeone::core::ImageFrame> slices;
         QString errorMessage;
-        int channels{0};
-        int zSlices{0};
-        int frames{0};
-        QString order;
+        std::optional<scopeone::core::StackShape> shape;
     };
 
-    // The text in the ImageDescription tag of the first image of a TIFF file, which holds the
-    // OME or ImageJ description of its axes. Empty for other files.
+    // The ImageDescription tag of the first image of a TIFF file, which holds the OME or ImageJ
+    // description of its axes. Empty for other files.
     QString tiffDescription(const QString& filePath)
     {
-        QFile file(filePath);
-        if (!file.open(QIODevice::ReadOnly))
+        // An image of another format, such as PNG, is no error to report on the console
+        TIFFOpenOptions* options = TIFFOpenOptionsAlloc();
+        const auto ignore = [](TIFF*, void*, const char*, const char*, va_list) { return 1; };
+        TIFFOpenOptionsSetErrorHandlerExtR(options, ignore, nullptr);
+        TIFFOpenOptionsSetWarningHandlerExtR(options, ignore, nullptr);
+#ifdef Q_OS_WIN
+        TIFF* file = TIFFOpenWExt(filePath.toStdWString().c_str(), "r", options);
+#else
+        TIFF* file = TIFFOpenExt(QFile::encodeName(filePath).constData(), "r", options);
+#endif
+        TIFFOpenOptionsFree(options);
+        if (!file)
         {
             return {};
         }
-        const QByteArray head = file.read(16);
-        if (head.size() < 8)
-        {
-            return {};
-        }
-        const bool little = head.startsWith("II");
-        if (!little && !head.startsWith("MM"))
-        {
-            return {};
-        }
-        const auto number = [little](const QByteArray& bytes, int offset, int size) -> quint64
-        {
-            quint64 value = 0;
-            for (int i = 0; i < size; ++i)
-            {
-                const int index = little ? offset + size - 1 - i : offset + i;
-                value = (value << 8) | static_cast<quint8>(bytes.at(index));
-            }
-            return value;
-        };
-        const int version = static_cast<int>(number(head, 2, 2));
-        const bool big = version == 43;
-        if (version != 42 && !big)
-        {
-            return {};
-        }
-        const quint64 ifd = big ? number(head, 8, 8) : number(head, 4, 4);
-        if (!file.seek(static_cast<qint64>(ifd)))
-        {
-            return {};
-        }
-        const int countSize = big ? 8 : 2;
-        const int entrySize = big ? 20 : 12;
-        const QByteArray countBytes = file.read(countSize);
-        if (countBytes.size() < countSize)
-        {
-            return {};
-        }
-        const quint64 entries = number(countBytes, 0, countSize);
-        for (quint64 i = 0; i < entries && i < 4096; ++i)
-        {
-            const QByteArray entry = file.read(entrySize);
-            if (entry.size() < entrySize)
-            {
-                return {};
-            }
-            if (number(entry, 0, 2) != 270)
-            {
-                continue;
-            }
-            const quint64 length = big ? number(entry, 4, 8) : number(entry, 4, 4);
-            const int inlineSize = big ? 8 : 4;
-            if (length <= static_cast<quint64>(inlineSize))
-            {
-                return QString::fromLatin1(entry.mid(big ? 12 : 8, static_cast<int>(length))).remove(QChar(0));
-            }
-            const quint64 offset = big ? number(entry, 12, 8) : number(entry, 8, 4);
-            if (length > 16u * 1024 * 1024 || !file.seek(static_cast<qint64>(offset)))
-            {
-                return {};
-            }
-            return QString::fromUtf8(file.read(static_cast<qint64>(length))).remove(QChar(0));
-        }
-        return {};
+        const char* text = nullptr;
+        TIFFGetField(file, TIFFTAG_IMAGEDESCRIPTION, &text);
+        const QString description = QString::fromUtf8(text);
+        TIFFClose(file);
+        return description;
     }
 
-    // Reads the numbers of channels, Z positions and time points from an OME or ImageJ description,
-    // and keeps them when they fill the planes of the file
-    void readStackShape(const QString& filePath, size_t planeCount, ImageOpenTask& task)
+    // The images that the OME or ImageJ description of a TIFF file lists, with the planes of each
+    // following those of the one before. Empty for other files.
+    QList<ImageSeries> describedImages(const QString& filePath)
     {
+        QList<ImageSeries> images;
+        const auto append = [&images](const QString& name, int channels, int slices, int frames)
+        {
+            ImageSeries image;
+            image.name = name;
+            image.shape.channels = qMax(1, channels);
+            image.shape.slices = qMax(1, slices);
+            image.shape.frames = qMax(1, frames);
+            image.firstPlane = images.isEmpty() ? 0 : images.last().firstPlane + images.last().planeCount;
+            image.planeCount = image.shape.channels * image.shape.slices * image.shape.frames;
+            images.append(image);
+        };
         const QString text = tiffDescription(filePath);
-        if (text.isEmpty())
+        if (text.startsWith(QStringLiteral("ImageJ=")))
         {
-            return;
-        }
-        int channels = 0;
-        int slices = 0;
-        int frames = 0;
-        QString order = QStringLiteral("TZC");
-        const auto integerAfter = [&text](const QString& pattern) -> int
-        {
-            const QRegularExpressionMatch match = QRegularExpression(pattern).match(text);
-            return match.hasMatch() ? match.captured(1).toInt() : 0;
-        };
-        if (text.contains(QStringLiteral("<OME")))
-        {
-            channels = integerAfter(QStringLiteral("SizeC=\"(\\d+)\""));
-            slices = integerAfter(QStringLiteral("SizeZ=\"(\\d+)\""));
-            frames = integerAfter(QStringLiteral("SizeT=\"(\\d+)\""));
-            const QRegularExpressionMatch match =
-                QRegularExpression(QStringLiteral("DimensionOrder=\"XY([CZT]{3})\"")).match(text);
-            if (match.hasMatch())
+            const auto size = [&text](const QString& axis)
             {
-                // The file lists the axes from the fastest to the slowest
-                order = QString(match.captured(1)).last(1) + match.captured(1).mid(1, 1) + match.captured(1).first(1);
-            }
-        }
-        else if (text.startsWith(QStringLiteral("ImageJ=")))
-        {
-            channels = integerAfter(QStringLiteral("channels=(\\d+)"));
-            slices = integerAfter(QStringLiteral("slices=(\\d+)"));
-            frames = integerAfter(QStringLiteral("frames=(\\d+)"));
-        }
-        channels = qMax(1, channels);
-        slices = qMax(1, slices);
-        frames = qMax(1, frames);
-        if (static_cast<size_t>(channels) * slices * frames != planeCount)
-        {
-            return;
-        }
-        task.channels = channels;
-        task.zSlices = slices;
-        task.frames = frames;
-        task.order = order;
-    }
-
-    // The images that an OME description lists, with the planes of each following those of the one
-    // before. Empty unless there are several and they fill the planes of the file.
-    QList<scopeone::core::ScopeOneCore::ImageSeries> omeSeries(const QString& text, size_t planeCount)
-    {
-        QList<scopeone::core::ScopeOneCore::ImageSeries> series;
-        if (!text.contains(QStringLiteral("<OME")))
-        {
-            return series;
-        }
-        QRegularExpressionMatchIterator images = QRegularExpression(
-            QStringLiteral("<Image\\b([^>]*)>(.*?)</Image>"), QRegularExpression::DotMatchesEverythingOption)
-            .globalMatch(text);
-        int first = 0;
-        while (images.hasNext())
-        {
-            const QRegularExpressionMatch image = images.next();
-            const QRegularExpressionMatch pixels = QRegularExpression(QStringLiteral("<Pixels\\b([^>]*)>"))
-                .match(image.captured(2));
-            if (!pixels.hasMatch())
-            {
-                return {};
-            }
-            const QString attributes = pixels.captured(1);
-            const auto integer = [&attributes](const QString& name)
-            {
-                const QRegularExpressionMatch match =
-                    QRegularExpression(QStringLiteral("\\b%1=\"(\\d+)\"").arg(name)).match(attributes);
-                return match.hasMatch() ? match.captured(1).toInt() : 1;
+                return QRegularExpression(axis + QStringLiteral("=(\\d+)")).match(text).captured(1).toInt();
             };
-            scopeone::core::ScopeOneCore::ImageSeries entry;
-            const QRegularExpressionMatch name =
-                QRegularExpression(QStringLiteral("\\bName=\"([^\"]*)\"")).match(image.captured(1));
-            entry.name = name.hasMatch() ? name.captured(1) : QStringLiteral("Image %1").arg(series.size() + 1);
-            entry.shape.channels = qMax(1, integer(QStringLiteral("SizeC")));
-            entry.shape.slices = qMax(1, integer(QStringLiteral("SizeZ")));
-            entry.shape.frames = qMax(1, integer(QStringLiteral("SizeT")));
-            const QRegularExpressionMatch order =
-                QRegularExpression(QStringLiteral("DimensionOrder=\"XY([CZT]{3})\"")).match(attributes);
-            if (order.hasMatch())
-            {
-                const QString letters = order.captured(1);
-                entry.shape.order = letters.last(1) + letters.mid(1, 1) + letters.first(1);
-            }
-            entry.firstPlane = first;
-            entry.planeCount = entry.shape.channels * entry.shape.slices * entry.shape.frames;
-            first += entry.planeCount;
-            series.append(entry);
+            append({}, size(QStringLiteral("channels")), size(QStringLiteral("slices")), size(QStringLiteral("frames")));
         }
-        if (series.size() < 2 || static_cast<size_t>(first) != planeCount)
+        else if (text.contains(QStringLiteral("<OME")))
         {
-            return {};
+            QXmlStreamReader xml(text);
+            QString name;
+            while (!xml.atEnd())
+            {
+                if (xml.readNext() != QXmlStreamReader::StartElement)
+                {
+                    continue;
+                }
+                const QXmlStreamAttributes attributes = xml.attributes();
+                if (xml.name() == QLatin1String("Image"))
+                {
+                    name = attributes.hasAttribute(QLatin1String("Name"))
+                               ? attributes.value(QLatin1String("Name")).toString()
+                               : QStringLiteral("Image %1").arg(images.size() + 1);
+                }
+                else if (xml.name() == QLatin1String("Pixels"))
+                {
+                    append(name, attributes.value(QLatin1String("SizeC")).toInt(),
+                           attributes.value(QLatin1String("SizeZ")).toInt(),
+                           attributes.value(QLatin1String("SizeT")).toInt());
+                    // The file lists the axes from the fastest to the slowest, after X and Y
+                    const QString order = attributes.value(QLatin1String("DimensionOrder")).toString();
+                    if (order.size() == 5)
+                    {
+                        images.last().shape.order = order.mid(4, 1) + order.mid(3, 1) + order.mid(2, 1);
+                    }
+                }
+            }
         }
-        return series;
+        return images;
     }
 
     scopeone::core::ImageFrame convertOpenedImage(
@@ -3391,12 +3297,15 @@ namespace scopeone::core
     QList<ScopeOneCore::ImageSeries> ScopeOneCore::imageSeries(const QString& filePath)
     {
         const QString path = QDir::cleanPath(filePath.trimmed());
-        const QString text = tiffDescription(path);
-        if (text.isEmpty())
+        const QList<ImageSeries> images = describedImages(path);
+        // The planes of the images have to fill the file
+        if (images.size() < 2
+            || static_cast<size_t>(images.last().firstPlane + images.last().planeCount)
+                != cv::imcount(path.toStdString(), cv::IMREAD_UNCHANGED))
         {
             return {};
         }
-        return omeSeries(text, cv::imcount(path.toStdString(), cv::IMREAD_UNCHANGED));
+        return images;
     }
 
     void ScopeOneCore::openImage(const QString& filePath, int series)
@@ -3441,10 +3350,13 @@ namespace scopeone::core
                     ExperimentPlan plan;
                     plan.cameraIds = {task.sourceId};
                     plan.baseName = task.displayName;
-                    plan.stackChannels = task.channels;
-                    plan.stackSlices = task.zSlices;
-                    plan.stackFrames = task.frames;
-                    plan.stackOrder = task.order;
+                    if (task.shape)
+                    {
+                        plan.stackChannels = task.shape->channels;
+                        plan.stackSlices = task.shape->slices;
+                        plan.stackFrames = task.shape->frames;
+                        plan.stackOrder = task.shape->order;
+                    }
                     const auto session = createFrameSession(frames, plan);
                     emit imageOpenFinished(
                         task.filePath,
@@ -3503,15 +3415,12 @@ namespace scopeone::core
                 }
                 else if (chosen)
                 {
-                    const StackShape& shape = images.at(series).shape;
-                    task.channels = shape.channels;
-                    task.zSlices = shape.slices;
-                    task.frames = shape.frames;
-                    task.order = shape.order;
+                    task.shape = images.at(series).shape;
                 }
-                else
+                else if (const QList<ImageSeries> described = describedImages(cleanedPath);
+                    !described.isEmpty() && static_cast<size_t>(described.first().planeCount) == task.slices.size())
                 {
-                    readStackShape(cleanedPath, task.slices.size(), task);
+                    task.shape = described.first().shape;
                 }
                 return task;
             }));
