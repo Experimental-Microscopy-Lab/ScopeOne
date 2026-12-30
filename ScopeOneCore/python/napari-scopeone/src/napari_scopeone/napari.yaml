@@ -5,6 +5,13 @@ contributions:
     - id: napari-scopeone.widget
       python_name: napari_scopeone._widget:ScopeOneWidget
       title: ScopeOne
+    - id: napari-scopeone.read
+      python_name: napari_scopeone._layers:get_reader
+      title: Open Recording
   widgets:
     - command: napari-scopeone.widget
       display_name: ScopeOne
+  readers:
+    - command: napari-scopeone.read
+      accepts_directories: true
+      filename_patterns: ["*.ome.tif", "*.ome.tiff", "*.ome.zarr"]

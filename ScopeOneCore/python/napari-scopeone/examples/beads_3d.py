@@ -9,7 +9,7 @@ import tempfile
 import time
 
 import napari
-import tifffile
+from napari_scopeone import show
 from scopeone import ScopeOne
 
 Z_RANGE_UM, Z_STEP_UM = 24, 0.5
@@ -23,23 +23,20 @@ scope.set_camera_pixel_size(camera, PIXEL_UM)
 scope.set_roi(camera, 156, 156, 200, 200)
 focus = scope.read_z_position()
 steps = int(Z_RANGE_UM / Z_STEP_UM)
-scope.subscribe(["experiment_state"])
 document = scope.experiment_document()
 document["plan"].update(
     cameraIds=[camera], framesPerBurst=1, streamToDisk=True, saveDir=tempfile.mkdtemp(),
     baseName="beads", format="OmeTiff",
     zPositions=[focus + index * Z_STEP_UM for index in range(-steps, steps + 1)])
-scope.start_experiment(document)
-while (event := scope.wait_event(["experiment_state"]))["data"]["state"] == "Running":
-    pass
-stack = tifffile.imread(event["data"]["paths"][0])
+stack = scope.start_experiment(document).wait().to_xarray()
 scope.clear_roi(camera)
 
 viewer = napari.Viewer(title="ScopeOne + napari", ndisplay=3)
-_, dock = viewer.window.add_plugin_dock_widget("napari-scopeone", "ScopeOne")
-layer = viewer.add_image(stack, name="beads", scale=(Z_STEP_UM, PIXEL_UM, PIXEL_UM), units="µm",
-                         axis_labels=("z", "y", "x"), colormap="inferno", rendering="mip",
-                         contrast_limits=(700, 3600))
+viewer.window.add_plugin_dock_widget("napari-scopeone", "ScopeOne")
+show(stack, viewer)
+layer = viewer.layers["beads"]
+layer.colormap = "inferno"
+layer.contrast_limits = (700, 3600)
 layer.bounding_box.visible = True
 layer.bounding_box.points = False
 layer.bounding_box.line_color = "#808080"

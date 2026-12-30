@@ -31,6 +31,14 @@ dependencies = [
     "pywin32>=306; platform_system == 'Windows'",
 ]
 
+[project.optional-dependencies]
+xarray = [
+    "dask[array]",
+    "tifffile",
+    "xarray",
+    "zarr>=3",
+]
+
 [project.urls]
 Homepage = "https://github.com/Experimental-Microscopy-Lab/ScopeOne"
 Documentation = "https://github.com/Experimental-Microscopy-Lab/ScopeOne/blob/main/ScopeOneCore/python/scopeone/README.md"

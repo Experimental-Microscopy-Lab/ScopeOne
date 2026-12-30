@@ -12,6 +12,7 @@ import json
 import mmap
 import os
 import struct
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -36,16 +37,18 @@ UNIX_LOCAL_SERVER_NAME = "ScopeOne.Api.local"
 LOCAL_SERVER_NAME = WIN_LOCAL_SERVER_NAME if _IS_WINDOWS else UNIX_LOCAL_SERVER_NAME
 
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024
-_CONNECT_TIMEOUT_S = 5.0
 # The hook requests of an experiment, which wait in ScopeOne until they are answered
 _HOOK_EVENTS = ("before_event", "after_event")
+# ScopeOne has one frame memory for all connections, so the connections of this process take turns.
+# An image written for ScopeOne was otherwise replaced by the frame another thread asked for.
+_frame_lock = threading.Lock()
 
 
 class _WindowsPipeTransport:
     """Control channel + frame mapping over Windows named pipe / file mapping."""
 
-    def __init__(self, server_name: str) -> None:
-        self._handle = self._connect(server_name)
+    def __init__(self, server_name: str, timeout_s: float) -> None:
+        self._handle = self._connect(server_name, timeout_s)
 
     @staticmethod
     def _pipe_path(server_name: str) -> str:
@@ -53,9 +56,9 @@ class _WindowsPipeTransport:
             return server_name
         return rf"\\.\pipe\{server_name}"
 
-    def _connect(self, server_name: str):
+    def _connect(self, server_name: str, timeout_s: float):
         pipe_path = self._pipe_path(server_name)
-        deadline = time.monotonic() + _CONNECT_TIMEOUT_S
+        deadline = time.monotonic() + timeout_s
         while True:
             try:
                 return win32file.CreateFile(
@@ -70,7 +73,7 @@ class _WindowsPipeTransport:
             except pywintypes.error as exc:
                 if time.monotonic() >= deadline:
                     raise RuntimeError(
-                        f"Failed to connect to ScopeOne server '{server_name}': {exc}"
+                        f"ScopeOne is not running: no Local API at {server_name}"
                     ) from exc
                 time.sleep(0.05)
 
@@ -118,8 +121,8 @@ class _WindowsPipeTransport:
 class _UnixSocketTransport:
     """Control channel over unix socket + frame read from /dev/shm."""
 
-    def __init__(self, server_name: str) -> None:
-        self._sock = self._connect(server_name)
+    def __init__(self, server_name: str, timeout_s: float) -> None:
+        self._sock = self._connect(server_name, timeout_s)
 
     @staticmethod
     def _server_path(server_name: str) -> str:
@@ -128,9 +131,9 @@ class _UnixSocketTransport:
         # Matches Qt's QDir::tempPath() (honors $TMPDIR, else /tmp).
         return os.path.join(os.environ.get("TMPDIR", "/tmp"), server_name)
 
-    def _connect(self, server_name: str):
+    def _connect(self, server_name: str, timeout_s: float):
         path = self._server_path(server_name)
-        deadline = time.monotonic() + _CONNECT_TIMEOUT_S
+        deadline = time.monotonic() + timeout_s
         while True:
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
@@ -140,7 +143,7 @@ class _UnixSocketTransport:
                 sock.close()
                 if time.monotonic() >= deadline:
                     raise RuntimeError(
-                        f"Failed to connect to ScopeOne server '{path}': {exc}"
+                        f"ScopeOne is not running: no Local API at {path}"
                     ) from exc
                 time.sleep(0.05)
 
@@ -185,10 +188,10 @@ class _UnixSocketTransport:
             self._sock = None
 
 
-def _make_transport(server_name: str):
+def _make_transport(server_name: str, timeout_s: float):
     if _IS_WINDOWS:
-        return _WindowsPipeTransport(server_name)
-    return _UnixSocketTransport(server_name)
+        return _WindowsPipeTransport(server_name, timeout_s)
+    return _UnixSocketTransport(server_name, timeout_s)
 
 
 @dataclass
@@ -242,8 +245,9 @@ class Frame:
 
 
 class ScopeOne:
-    def __init__(self, endpoint: str = "local", client: str | None = None) -> None:
-        self._transport = _make_transport(LOCAL_SERVER_NAME if endpoint == "local" else endpoint)
+    def __init__(self, endpoint: str = "local", client: str | None = None, timeout_s: float = 5.0) -> None:
+        """Connect to the running ScopeOne, waiting up to timeout_s for it to start."""
+        self._transport = _make_transport(LOCAL_SERVER_NAME if endpoint == "local" else endpoint, timeout_s)
         self._next_request_id = 1
         # Event messages read while a response was awaited. Bounded, as a subscription that nobody
         # waits on, such as measurement during live processing, grew it without limit; the oldest
@@ -1461,12 +1465,10 @@ class ScopeOne:
         camera: str = "python",
         bits_per_sample: int | None = None,
     ) -> Frame:
-        frame = self._write_frame_mapping(image, camera, bits_per_sample)
         request = {"type": "process_frame_mapping"}
-        if frame.camera:
-            request["camera"] = frame.camera
-        response = self._request(request)
-        return self._frame_result_from_mapping_response(response)
+        if camera:
+            request["camera"] = camera
+        return self._request_frame(request, lambda: self._write_frame_mapping(image, camera, bits_per_sample))
 
     def latest_raw_frame(self, camera: str, position: int | None = None) -> Frame:
         """With position, the last frame taken at that index of plan.positions in the running or the
@@ -1474,17 +1476,10 @@ class ScopeOne:
         request = {"type": "latest_raw_frame", "camera": camera}
         if position is not None:
             request["position"] = position
-        response = self._request(request)
-        return self._frame_result_from_mapping_response(response)
+        return self._request_frame(request)
 
     def layer_frame(self, layer_key: str) -> Frame:
-        response = self._request(
-            {
-                "type": "layer_frame",
-                "layerKey": layer_key,
-            }
-        )
-        return self._frame_result_from_mapping_response(response)
+        return self._request_frame({"type": "layer_frame", "layerKey": layer_key})
 
     def _show_frame_mapping(
         self,
@@ -1510,8 +1505,9 @@ class ScopeOne:
         camera: str = "python",
         bits_per_sample: int | None = None,
     ) -> str:
-        frame = self._write_frame_mapping(image, camera, bits_per_sample)
-        return self._show_frame_mapping(layer_id, name, frame.camera)
+        with _frame_lock:
+            frame = self._write_frame_mapping(image, camera, bits_per_sample)
+            return self._show_frame_mapping(layer_id, name, frame.camera)
 
     def _save_frame_mapping(
         self,
@@ -1546,15 +1542,16 @@ class ScopeOne:
         camera: str = "python",
         bits_per_sample: int | None = None,
     ) -> list[str]:
-        frame = self._write_frame_mapping(image, camera, bits_per_sample)
-        return self._save_frame_mapping(
-            save_dir,
-            base_name,
-            format,
-            compression,
-            compression_level,
-            frame.camera,
-        )
+        with _frame_lock:
+            frame = self._write_frame_mapping(image, camera, bits_per_sample)
+            return self._save_frame_mapping(
+                save_dir,
+                base_name,
+                format,
+                compression,
+                compression_level,
+                frame.camera,
+            )
 
     def show_frame(
         self,
@@ -1563,8 +1560,9 @@ class ScopeOne:
         layer_id: str = "python_result",
         name: str = "Python Result",
     ):
-        self._write_frame(frame, image)
-        return self._show_frame_mapping(layer_id, name, frame.camera or None)
+        with _frame_lock:
+            self._write_frame(frame, image)
+            return self._show_frame_mapping(layer_id, name, frame.camera or None)
 
     def save_frame(
         self,
@@ -1576,15 +1574,16 @@ class ScopeOne:
         compression: bool = False,
         compression_level: int = 6,
     ) -> list[str]:
-        self._write_frame(frame, image)
-        return self._save_frame_mapping(
-            save_dir,
-            base_name,
-            format,
-            compression,
-            compression_level,
-            frame.camera or None,
-        )
+        with _frame_lock:
+            self._write_frame(frame, image)
+            return self._save_frame_mapping(
+                save_dir,
+                base_name,
+                format,
+                compression,
+                compression_level,
+                frame.camera or None,
+            )
 
     # Puts image, or the frame's own image, into the shared frame with the metadata of the frame
     def _write_frame(self, frame: Frame, image: object | None = None) -> None:
@@ -1666,10 +1665,22 @@ class ScopeOne:
             result["writer"] = dict(response["writer"])
         return result
 
-    def _frame_result_from_mapping_response(self, response: dict) -> Frame:
-        mapping = self._frame_mapping()
-        image = frame_to_ndarray(parse_frame_header(mapping), mapping)
-        return Frame(image=image, metadata=dict(response))
+    # The frame that request puts into the shared frame memory, after write put the input there
+    def _request_frame(self, request: dict, write=None) -> Frame:
+        with _frame_lock:
+            while True:
+                if write is not None:
+                    write()
+                response = self._request(request)
+                mapping = self._frame_mapping()
+                image = frame_to_ndarray(parse_frame_header(mapping), mapping)
+                # Another process can ask for a frame before this one is copied, and the image of its
+                # camera then came back as the frame asked for here
+                header = parse_frame_header(mapping)
+                if (header.state == 2 and header.frame_index == int(response["frameIndex"])
+                        and header.timestamp_ns == int(response["timestampNs"])
+                        and image.shape == (response["height"], response["width"])):
+                    return Frame(image=image, metadata=dict(response))
 
 
 # An experiment, which record also starts, and the frames it recorded in memory. Core keeps both
@@ -1690,6 +1701,13 @@ class RecordingSession:
 
     def cancel(self) -> dict:
         return self._client.cancel_experiment(self._session_id)
+
+    def wait(self) -> RecordingSession:
+        """Wait until the experiment ends and return this session."""
+        data = self._client.run_hooks(experiment_id=self._session_id)["data"]
+        if data["state"] == "Failed":
+            raise RuntimeError(data.get("error") or "The experiment failed")
+        return self
 
     # An experiment that streamed to disk has no frames in memory to release
     def close(self) -> None:
@@ -1726,7 +1744,7 @@ class RecordingSession:
         return int(info.get("frameCount", 0))
 
     def frame(self, camera: str, index: int) -> Frame:
-        response = self._client._request(
+        return self._client._request_frame(
             {
                 "type": "session_frame",
                 "sessionId": self._session_id,
@@ -1734,10 +1752,23 @@ class RecordingSession:
                 "index": index,
             }
         )
-        return self._client._frame_result_from_mapping_response(response)
 
     def frames(self, camera: str) -> list[Frame]:
         return [self.frame(camera, index) for index in range(self.frame_count(camera))]
+
+    def to_xarray(self, camera: str | None = None):
+        """The recording of camera as an xarray.DataArray with named axes in seconds and µm. Frames
+        in memory are copied, frames streamed to disk are read when they are used."""
+        from .recording import one_camera, open_recording, recorded_array
+
+        document = self.document()
+        files = document["output"]["files"]
+        if files:
+            return open_recording(files[one_camera(files, camera)]["rawPath"])
+        camera = one_camera(self.camera_ids(), camera)
+        # The plan keeps no pixel size when it has several cameras
+        pixel_um = document["plan"]["pixelSizeUm"] or self._client.camera_pixel_size(camera)
+        return recorded_array([frame.image for frame in self.frames(camera)], document, camera, pixel_um)
 
     def save(
         self,

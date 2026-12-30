@@ -46,7 +46,7 @@ jobs:
 
           cd ScopeOneCore/python
           sed -i -E "s/^__version__ = \".*\"/__version__ = \"$version\"/" scopeone/src/scopeone/__init__.py
-          sed -i -E "s/^version = \".*\"/version = \"$version\"/; s/\"scopeone\",/\"scopeone==$version\",/" napari-scopeone/pyproject.toml
+          sed -i -E "s/^version = \".*\"/version = \"$version\"/; s/\"scopeone\[xarray\]\",/\"scopeone[xarray]==$version\",/" napari-scopeone/pyproject.toml
 
           python -m pip install build
           for package in scopeone napari-scopeone; do

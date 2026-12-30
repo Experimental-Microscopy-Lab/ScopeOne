@@ -9,10 +9,12 @@
 __version__ = "1.5"
 
 from .client import Frame, RecordingSession, ScopeOne
+from .recording import open_recording
 
 __all__ = [
     "Frame",
     "RecordingSession",
     "ScopeOne",
     "__version__",
+    "open_recording",
 ]

@@ -1,11 +1,10 @@
 """The ScopeOne dock: live view, snap, exposure, presets and recording into napari layers."""
 
 import os
-import re
+import threading
 import time
 
-import numpy as np
-import tifffile
+from qtpy.QtCore import QEvent
 from qtpy.QtWidgets import (
     QApplication,
     QComboBox,
@@ -23,9 +22,8 @@ from qtpy.QtWidgets import (
 )
 from scopeone import ScopeOne
 
-from ._workers import events, live_frames
-
-_EVENTS = ["preview_state", "config_loaded", "config_unloaded", "experiment_state"]
+from ._layers import contrast
+from ._link import follow, recording, snap
 
 
 # The default recording name of the Qt window, the time the name was made
@@ -37,8 +35,8 @@ class ScopeOneWidget(QWidget):
     def __init__(self, napari_viewer):
         super().__init__()
         self._viewer = napari_viewer
-        self._scope = ScopeOne()
-        self._live = None
+        self._scope = None
+        self._previews = []
         self._snaps = 0
 
         self._camera = QComboBox()
@@ -86,30 +84,41 @@ class ScopeOneWidget(QWidget):
         record_box = QGroupBox("Record")
         record_box.setLayout(record_form)
 
+        self._controls = QWidget()
+        controls = QVBoxLayout(self._controls)
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.addLayout(camera_form)
+        controls.addWidget(presets_box)
+        controls.addWidget(record_box)
         self._status = QLabel()
+        self._status.setWordWrap(True)
         layout = QVBoxLayout(self)
-        layout.addLayout(camera_form)
-        layout.addWidget(presets_box)
-        layout.addWidget(record_box)
+        layout.addWidget(self._controls)
         layout.addWidget(self._status)
         layout.addStretch(1)
 
-        self._live_button.toggled.connect(self._set_live)
+        self._live_button.clicked.connect(self._set_live)
         snap_button.clicked.connect(self._snap)
-        self._camera.currentTextChanged.connect(self._read_exposure)
+        self._camera.currentTextChanged.connect(self._read_camera)
         self._exposure.valueChanged.connect(self._write_exposure)
         browse.clicked.connect(self._browse)
         self._record_button.clicked.connect(self._record)
 
-        self._events = events(_EVENTS)
-        self._events.yielded.connect(self._on_event)
-        self._events.start()
-        # The loops outlived the window and wrote to deleted signals when napari quit
-        QApplication.instance().aboutToQuit.connect(self._events.quit)
-        QApplication.instance().aboutToQuit.connect(lambda: self._set_live(False))
+        self._controls.setEnabled(False)
+        self._drawn = threading.Event()
+        self._drawn.set()
+        self._link = follow(self._drawn)
+        self._link.yielded.connect(self._on_event)
+        self._link.start()
+        # The loop outlived the window and wrote to deleted signals when napari quit
+        QApplication.instance().aboutToQuit.connect(self._link.quit)
 
-        self._viewer.update_console({"scope": self._scope})
-        self._reload()
+    # napari takes a closed dock out of its window but keeps the widget, and its loop then opened
+    # every recording a second time beside the loop of a new dock
+    def changeEvent(self, event):
+        if event.type() == QEvent.Type.ParentChange and self.parent() is None:
+            self._link.quit()
+        super().changeEvent(event)
 
     # The cameras and the presets of the loaded configuration
     def _reload(self):
@@ -117,18 +126,30 @@ class ScopeOneWidget(QWidget):
         self._camera.clear()
         self._camera.addItems(self._scope.camera_ids())
         self._camera.blockSignals(False)
-        self._read_exposure()
         while self._presets.rowCount():
             self._presets.removeRow(0)
         for group in self._scope.config_groups():
             box = QComboBox()
             box.addItems(self._scope.configs(group))
-            box.setCurrentText(self._scope.current_config(group))
-            box.textActivated.connect(lambda preset, group=group: self._scope.set_config(group, preset))
+            box.textActivated.connect(self._set_preset)
             self._presets.addRow(group, box)
+        self._read_presets()
 
-    def _read_exposure(self):
+    # A preset can change the exposure and the presets of other groups
+    def _set_preset(self, preset):
+        self._scope.set_config(self._presets.labelForField(self.sender()).text(), preset)
+        self._read_presets()
+
+    def _read_presets(self):
+        for row, group in enumerate(self._scope.config_groups()):
+            box = self._presets.itemAt(row, QFormLayout.ItemRole.FieldRole).widget()
+            # A group whose devices match no preset showed its first one, so it is left empty
+            box.setCurrentIndex(box.findText(self._scope.current_config(group)))
+        self._read_camera()
+
+    def _read_camera(self):
         camera = self._camera.currentText()
+        self._live_button.setChecked(camera in self._previews)
         if camera:
             self._exposure.blockSignals(True)
             self._exposure.setValue(self._scope.read_exposure(camera))
@@ -137,56 +158,39 @@ class ScopeOneWidget(QWidget):
     def _write_exposure(self, value):
         self._scope.set_exposure(value, self._camera.currentText())
 
+    # ScopeOne answers with preview_state, which the frames and the button follow, whoever started it
     def _set_live(self, on):
-        if on and self._live is None:
-            self._live_camera = self._camera.currentText()
-            self._scope.start_preview(self._live_camera)
-            self._live = live_frames(self._live_camera)
-            self._live.yielded.connect(self._show_live)
-            self._live.start()
-        elif not on and self._live is not None:
-            # Stopping reads the camera kept at start, because at quit the combo box is already deleted
-            self._live.quit()
-            self._live = None
-            self._scope.stop_preview(self._live_camera)
+        camera = self._camera.currentText()
+        self._live_button.setChecked(camera in self._previews)
+        if on:
+            self._scope.start_preview(camera)
+        else:
+            self._scope.stop_preview(camera)
 
-    def _image_scale(self, camera):
-        size = self._scope.camera_pixel_size(camera)
-        return (size, size) if size > 0 else (1.0, 1.0)
-
-    def _show_live(self, frame):
-        if frame is None:
-            return
+    def _show_frame(self, frame, pixel_um):
         name = f"ScopeOne {frame.camera}"
         if name in self._viewer.layers:
             layer = self._viewer.layers[name]
             layer.data = frame.image
-            layer.metadata.update(frame.metadata)
         else:
-            low, high = np.percentile(frame.image, (0.1, 99.9))
-            self._viewer.add_image(frame.image, name=name, scale=self._image_scale(frame.camera),
-                                   units="µm", contrast_limits=(low, max(high, low + 1)),
-                                   metadata=dict(frame.metadata))
+            layer = self._viewer.add_image(frame.image, name=name, contrast_limits=contrast(frame.image))
+        # The pixel size follows the objective, also while the layer exists
+        layer.scale = (pixel_um or 1.0,) * 2
+        layer.units = "µm" if pixel_um else "pixel"
+        layer.metadata = dict(frame.metadata)
 
-    # The current frame as a layer of its own, for analysis that needs a frame that stays
+    # One new frame as a layer of its own, for analysis that needs a frame that stays
     def _snap(self):
-        camera = self._camera.currentText()
-        if self._live is None:
-            self._scope.start_preview(camera)
-            frame = None
-            while frame is None:
-                try:
-                    frame = self._scope.latest_raw_frame(camera)
-                except RuntimeError:
-                    time.sleep(0.02)
-            self._scope.stop_preview(camera)
-        else:
-            frame = self._scope.latest_raw_frame(camera)
         self._snaps += 1
-        low, high = np.percentile(frame.image, (0.1, 99.9))
-        self._viewer.add_image(frame.image, name=f"Snap {self._snaps}", scale=self._image_scale(camera),
-                               units="µm", contrast_limits=(low, max(high, low + 1)),
-                               metadata=dict(frame.metadata))
+        self._add_layers(snap(self._camera.currentText()), f"Snap {self._snaps}")
+
+    def _add_layers(self, worker, name=None):
+        def add(layers):
+            for data, options, _ in layers:
+                self._viewer.add_image(data, **(options | {"name": name} if name else options))
+
+        worker.returned.connect(add)
+        worker.start()
 
     def _browse(self):
         folder = QFileDialog.getExistingDirectory(self, "Folder", self._folder.text())
@@ -208,55 +212,35 @@ class ScopeOneWidget(QWidget):
             format="OmeTiff",
         )
         self._scope.start_experiment(document)
-        self._record_button.setEnabled(False)
-        self._status.setText("Recording")
 
     def _on_event(self, event):
-        if event is None:
-            return
-        name, data = event["event"], event["data"]
-        if name in ("config_loaded", "config_unloaded"):
-            self._reload()
-        elif name == "preview_state" and not data["running"] and self._live is not None:
-            self._live_button.setChecked(False)
-        elif name == "experiment_state" and data["state"] != "Running":
+        name, data = event
+        if name == "frames":
+            self._drawn.set()
+            for frame, pixel_um in data:
+                self._show_frame(frame, pixel_um)
+        elif name == "disconnected":
+            if self._scope is not None:
+                self._scope.close()
+            self._controls.setEnabled(False)
+            self._status.setText(data)
+        elif name == "connected":
+            self._scope = ScopeOne()
+            self._viewer.update_console({"scope": self._scope})
+            self._previews = data["runningPreviews"]
+            self._status.clear()
             self._record_button.setEnabled(True)
-            self._status.setText(data["state"] if not data.get("error") else data["error"])
-            if data["state"] == "Completed":
-                # The plan comes from the Core, since the recording may have been started by another client
-                plan = self._scope.experiment_document()["plan"]
-                for path in data.get("paths", []):
-                    if path.endswith((".tif", ".tiff")):
-                        self._open_recording(path, plan)
-
-    # A time series as one layer with the axes of its OME metadata and the scale of its plan
-    def _open_recording(self, path, plan):
-        with tifffile.TiffFile(path) as tif:
-            series = tif.series[0]
-            axes = series.axes
-            data = series.asarray()
-            delta_ms = [float(value) for value in re.findall(r'DeltaT="([^"]+)"', tif.ome_metadata or "")]
-        pixel = self._image_scale(plan["cameraIds"][0])[0]
-        # With no interval the camera runs at its own rate, so the step is the mean spacing of the frame times
-        if plan["mdaIntervalMs"] > 0:
-            frame_s = plan["mdaIntervalMs"] / 1000.0
-        elif len(delta_ms) > 1:
-            frame_s = (delta_ms[-1] - delta_ms[0]) / (len(delta_ms) - 1) / 1000.0
-        else:
-            frame_s = 1.0
-        step = {
-            "T": frame_s,
-            "Y": pixel,
-            "X": pixel,
-        }
-        unit = {"T": "s", "Y": "µm", "X": "µm"}
-        low, high = np.percentile(data, (0.1, 99.9))
-        self._viewer.add_image(
-            data,
-            name=os.path.basename(path).split(".")[0],
-            scale=[step.get(axis, 1.0) for axis in axes],
-            units=[unit.get(axis, "pixel") for axis in axes],
-            axis_labels=[axis.lower() for axis in axes],
-            contrast_limits=(low, max(high, low + 1)),
-            metadata={"path": path, "plan": plan},
-        )
+            self._controls.setEnabled(True)
+            # A configuration that still loads refuses requests, and sends config_loaded when it is done
+            if not data["configurationOperationRunning"]:
+                self._reload()
+        elif name in ("config_loaded", "config_unloaded"):
+            self._reload()
+        elif name == "preview_state":
+            self._previews = data["cameraIds"]
+            self._live_button.setChecked(self._camera.currentText() in self._previews)
+        elif name == "experiment_state":
+            self._record_button.setEnabled(data["state"] != "Running")
+            self._status.setText(data.get("error") or data["state"])
+            if data["state"] in ("Completed", "Canceled"):
+                self._add_layers(recording(data["experimentId"], data["paths"]))
