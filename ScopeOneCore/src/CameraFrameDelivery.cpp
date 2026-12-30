@@ -432,13 +432,6 @@ namespace scopeone::core::internal
         }
     }
 
-    void CameraFrameDelivery::discardPendingFrames()
-    {
-        QMutexLocker lock(&m_mutex);
-        m_pendingLatestFrames.clear();
-        m_pendingAcquiredFrameCounts.clear();
-    }
-
     // Delivers one bounded batch without holding the thread for long
     void CameraFrameDelivery::flushPendingFrames()
     {

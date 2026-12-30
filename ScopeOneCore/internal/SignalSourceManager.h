@@ -26,7 +26,6 @@ namespace scopeone::core::internal
                         QString* errorMessage = nullptr);
         void stopTrace(const QString& sourceId);
         SignalSourceState state(const QString& sourceId) const;
-        QString stateMessage(const QString& sourceId) const;
 
     signals:
         void sourcesChanged();
@@ -47,6 +46,5 @@ namespace scopeone::core::internal
         QHash<QString, DevicePtr> m_attachedProviders;
         QHash<QString, SignalSourceDescriptor> m_descriptors;
         QHash<QString, SignalSourceState> m_states;
-        QHash<QString, QString> m_messages;
     };
 }

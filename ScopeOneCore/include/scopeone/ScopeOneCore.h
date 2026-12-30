@@ -414,7 +414,6 @@ namespace scopeone::core
                               QString* errorMessage = nullptr);
         void stopSignalTrace(const QString& sourceId);
         SignalSourceState signalSourceState(const QString& sourceId) const;
-        QString signalSourceStateMessage(const QString& sourceId) const;
         QList<DaqDeviceDescriptor> daqDevices() const;
         bool startDaqSession(const DaqSessionConfig& config,
                              QString* errorMessage = nullptr);
@@ -610,9 +609,6 @@ namespace scopeone::core
         // The script of a Python module, empty for a module of Core
         QString pythonScriptOf(const QString& moduleId) const;
         std::unique_ptr<ProcessingModule> createProcessingModule(const QString& moduleId) const;
-        // A pipeline made of copies of the steps that the camera runs, which are those of the shared
-        // pipeline when no camera is named or the camera has none of its own
-        std::unique_ptr<ProcessingPipeline> createProcessingPipeline(const QString& cameraId = QString()) const;
         // The steps a camera runs: its own, or those of the shared pipeline. An empty camera id names the
         // shared pipeline, which the cameras without a pipeline of their own use. The functions that
         // change steps work on the pipeline of the camera itself, and fail for a camera that has none.

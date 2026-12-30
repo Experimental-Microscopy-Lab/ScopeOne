@@ -2754,11 +2754,6 @@ namespace scopeone::core
         return m_managers->signalSourceManager->state(sourceId);
     }
 
-    QString ScopeOneCore::signalSourceStateMessage(const QString& sourceId) const
-    {
-        return m_managers->signalSourceManager->stateMessage(sourceId);
-    }
-
     QList<DaqDeviceDescriptor> ScopeOneCore::daqDevices() const
     {
         return m_managers->daqDeviceManager->devices();
@@ -5430,23 +5425,6 @@ namespace scopeone::core
         const QString& moduleId) const
     {
         return m_managers->processingModuleRegistry->create(moduleId);
-    }
-
-    std::unique_ptr<ProcessingPipeline> ScopeOneCore::createProcessingPipeline(const QString& cameraId) const
-    {
-        auto pipeline = std::make_unique<ProcessingPipeline>();
-        for (const ProcessingModuleInfo& info : processingModules(cameraId))
-        {
-            std::unique_ptr<ProcessingModule> module = m_managers->processingModuleRegistry->create(info.id());
-            if (!module)
-            {
-                continue;
-            }
-            module->setParameters(info.parameters());
-            module->setEnabled(info.enabled());
-            pipeline->addModule(std::move(module));
-        }
-        return pipeline;
     }
 
     bool ScopeOneCore::hasOwnProcessingPipeline(const QString& cameraId) const
