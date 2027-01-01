@@ -2140,6 +2140,16 @@ namespace scopeone::core::internal
         return MicroManagerProvider::coreVersion();
     }
 
+    bool HardwareRuntime::hasMicroManagerAdapters(const QString& directory)
+    {
+        return MicroManagerProvider::hasAdapters(directory);
+    }
+
+    QString HardwareRuntime::installedMicroManagerDirectory()
+    {
+        return MicroManagerProvider::installedDirectory();
+    }
+
     std::optional<HardwareConfiguration::PixelSize> HardwareRuntime::pixelSizePreset(const QString& cameraId) const
     {
         const QString camera = cameraId.trimmed();

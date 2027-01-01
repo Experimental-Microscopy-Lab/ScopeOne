@@ -56,6 +56,9 @@ namespace scopeone::core::internal
         ~MicroManagerProvider() override;
 
         static QString coreVersion();
+        static bool hasAdapters(const QString& directory);
+        // The standard 64 bit installation of Micro-Manager, empty when there is none
+        static QString installedDirectory();
 
         QStringList adapterSearchPaths() const { return m_adapterSearchPaths; }
         void setAdapterSearchPaths(const QStringList& paths) { m_adapterSearchPaths = paths; }

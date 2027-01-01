@@ -3771,48 +3771,23 @@ namespace scopeone::core
         return validateExperimentPlanImpl(plan, QStringLiteral("plan"), errorMessage);
     }
 
-    namespace
-    {
-        bool processingStepsEqual(const QList<ProcessingModuleRecipe>& left,
-                                  const QList<ProcessingModuleRecipe>& right)
-        {
-            if (left.size() != right.size())
-            {
-                return false;
-            }
-            for (qsizetype index = 0; index < left.size(); ++index)
-            {
-                const auto& leftModule = left.at(index);
-                const auto& rightModule = right.at(index);
-                if (leftModule.moduleId != rightModule.moduleId
-                    || leftModule.schemaVersion != rightModule.schemaVersion
-                    || leftModule.parameters != rightModule.parameters
-                    || leftModule.enabled != rightModule.enabled)
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
-    }
-
     bool processingRecipesEqual(const ProcessingRecipe& left,
                                 const ProcessingRecipe& right)
     {
-        if (left.bitDepth != right.bitDepth
-            || !processingStepsEqual(left.modules, right.modules)
-            || left.cameraPipelines.keys() != right.cameraPipelines.keys())
+        // The script of a module is left out, as it says where the module comes from
+        const auto sameModule = [](const ProcessingModuleRecipe& a, const ProcessingModuleRecipe& b)
         {
-            return false;
-        }
-        for (auto it = left.cameraPipelines.constBegin(); it != left.cameraPipelines.constEnd(); ++it)
+            return a.moduleId == b.moduleId && a.schemaVersion == b.schemaVersion
+                && a.parameters == b.parameters && a.enabled == b.enabled;
+        };
+        const auto samePipeline = [&sameModule](const auto& a, const auto& b)
         {
-            if (!processingStepsEqual(it.value(), right.cameraPipelines.value(it.key())))
-            {
-                return false;
-            }
-        }
-        return true;
+            return std::equal(a.begin(), a.end(), b.begin(), b.end(), sameModule);
+        };
+        return left.bitDepth == right.bitDepth && samePipeline(left.modules, right.modules)
+            && left.cameraPipelines.keys() == right.cameraPipelines.keys()
+            && std::equal(left.cameraPipelines.begin(), left.cameraPipelines.end(),
+                          right.cameraPipelines.begin(), samePipeline);
     }
 
     bool validateExperimentDocument(const ExperimentDocument& document, QString* errorMessage)

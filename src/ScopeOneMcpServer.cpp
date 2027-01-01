@@ -1306,21 +1306,6 @@ namespace
                 {},
                 ToolAccess::StateChanging),
             makeTool(
-                QStringLiteral("show_frame_mapping_as_layer"),
-                QStringLiteral("Publish the frame in shared memory as a static preview layer"),
-                inputProperties({
-                    {QStringLiteral("layerId"),
-                     inputProperty(QStringLiteral("string"), QStringLiteral("Static layer source ID"),
-                                   QStringLiteral("agent_result"))},
-                    {QStringLiteral("name"),
-                     inputProperty(QStringLiteral("string"), QStringLiteral("Layer display name"),
-                                   QStringLiteral("Agent Result"))},
-                    {QStringLiteral("camera"),
-                     inputProperty(QStringLiteral("string"), QStringLiteral("Optional frame camera ID"))}
-                }),
-                {},
-                ToolAccess::StateChanging),
-            makeTool(
                 QStringLiteral("save_frame_mapping"),
                 QStringLiteral("Save the frame in shared memory to disk"),
                 withSaveOptions(inputProperties({

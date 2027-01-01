@@ -1522,33 +1522,6 @@ class ScopeOne:
         )
         return self._frame_result_from_mapping_response(response)
 
-    def _show_frame_mapping(
-        self,
-        layer_id: str = "python_result",
-        name: str = "Python Result",
-        camera: str | None = None,
-    ) -> str:
-        request = {
-            "type": "show_frame_mapping_as_layer",
-            "layerId": layer_id,
-            "name": name,
-        }
-        if camera:
-            request["camera"] = camera
-        response = self._request(request)
-        return str(response["layerKey"])
-
-    def show_image(
-        self,
-        image: object,
-        layer_id: str = "python_result",
-        name: str = "Python Result",
-        camera: str = "python",
-        bits_per_sample: int | None = None,
-    ) -> str:
-        frame = self._write_frame_mapping(image, camera, bits_per_sample)
-        return self._show_frame_mapping(layer_id, name, frame.camera)
-
     def _save_frame_mapping(
         self,
         save_dir: str,
@@ -1591,16 +1564,6 @@ class ScopeOne:
             compression_level,
             frame.camera,
         )
-
-    def show_frame(
-        self,
-        frame: Frame,
-        image: object | None = None,
-        layer_id: str = "python_result",
-        name: str = "Python Result",
-    ):
-        self._write_frame(frame, image)
-        return self._show_frame_mapping(layer_id, name, frame.camera or None)
 
     def save_frame(
         self,

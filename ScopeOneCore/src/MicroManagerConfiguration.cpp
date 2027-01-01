@@ -470,6 +470,29 @@ namespace scopeone::core::internal
     }
     } // namespace
 
+    bool MicroManagerProvider::hasAdapters(const QString& directory)
+    {
+#ifdef Q_OS_WIN
+        const QString fileName = QStringLiteral("mmgr_dal_*.dll");
+#else
+        const QString fileName = QStringLiteral("libmmgr_dal_*");
+#endif
+        return !QDir(directory).entryList({fileName}, QDir::Files).isEmpty();
+    }
+
+    QString MicroManagerProvider::installedDirectory()
+    {
+#ifdef Q_OS_WIN
+        const QString directory =
+            QDir(qEnvironmentVariable("ProgramFiles")).filePath(QStringLiteral("Micro-Manager-2.0"));
+        if (hasAdapters(directory))
+        {
+            return directory;
+        }
+#endif
+        return {};
+    }
+
     // Loads and initializes the devices, but does not start the cameras. The devices of an
     // earlier configuration are unloaded first.
     bool MicroManagerProvider::loadConfiguration(const QString& configPath,

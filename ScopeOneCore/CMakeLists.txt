@@ -20,6 +20,7 @@ set(MMDEVICE_INCLUDE_DIR "${MMCORE_DIR}/MMDevice")
 find_package(Qt6 ${SCOPEONE_QT_MINIMUM_VERSION} COMPONENTS Core Gui Network Concurrent REQUIRED)
 message(STATUS "Using Qt ${Qt6_VERSION} from ${Qt6_DIR}")
 find_package(OpenCV CONFIG REQUIRED COMPONENTS core imgproc imgcodecs)
+find_package(TIFF REQUIRED)
 # pocketfft is one header, which vcpkg installs without a CMake package
 find_path(POCKETFFT_INCLUDE_DIR pocketfft_hdronly.h REQUIRED)
 
@@ -134,6 +135,7 @@ target_link_libraries(ScopeOneCore
         opencv_core
         opencv_imgproc
         opencv_imgcodecs
+        TIFF::TIFF
         ScopeWriter::ScopeWriter
 )
 target_compile_definitions(ScopeOneCore PRIVATE

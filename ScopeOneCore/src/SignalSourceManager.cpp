@@ -71,11 +71,6 @@ namespace scopeone::core::internal
         return m_states.value(sourceId.trimmed(), SignalSourceState::Idle);
     }
 
-    QString SignalSourceManager::stateMessage(const QString& sourceId) const
-    {
-        return m_messages.value(sourceId.trimmed(), QStringLiteral("Signal source is idle"));
-    }
-
     // Follows the drivers as they are registered and removed: the sources of each
     // driver that provides signal sources join the list, and their chunks are passed on
     void SignalSourceManager::refreshProviderSources()
@@ -139,7 +134,6 @@ namespace scopeone::core::internal
                 m_descriptors.insert(sourceId, descriptor);
                 m_providerBySource.insert(sourceId, it.value());
                 m_states.insert(sourceId, SignalSourceState::Idle);
-                m_messages.insert(sourceId, QStringLiteral("Signal source is idle"));
             }
             m_attachedProviders.insert(it.key(), it.value());
             changed = true;
@@ -162,7 +156,6 @@ namespace scopeone::core::internal
             }
             m_descriptors.remove(it.key());
             m_states.remove(it.key());
-            m_messages.remove(it.key());
             it = m_providerBySource.erase(it);
         }
     }
@@ -176,7 +169,6 @@ namespace scopeone::core::internal
             return;
         }
         m_states.insert(sourceId, state);
-        m_messages.insert(sourceId, message);
         emit sourceStateChanged(sourceId, state, message);
         if (state == SignalSourceState::Error)
         {

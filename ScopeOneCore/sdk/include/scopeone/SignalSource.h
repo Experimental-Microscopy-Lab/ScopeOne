@@ -153,7 +153,6 @@ namespace scopeone::core
         void addMarker(quint64 tick, quint32 code);
         void advanceToTick(quint64 tick);
         void advanceToElapsedSeconds(double elapsedSeconds);
-        bool hasReadyChunks() const;
         QList<TimeSeriesChunk> takeReadyChunks();
         QList<TimeSeriesChunk> takeCompletedChunks();
 

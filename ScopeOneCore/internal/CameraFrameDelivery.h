@@ -60,7 +60,6 @@ namespace scopeone::core::internal
 
         // Ends recording delivery of every camera after one failed while it recorded
         void fail(const QString& message);
-        void discardPendingFrames();
 
     signals:
         void frameReady(const scopeone::core::ImageFrame& frame);

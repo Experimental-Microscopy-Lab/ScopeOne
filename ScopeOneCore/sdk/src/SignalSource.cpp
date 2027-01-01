@@ -56,11 +56,6 @@ namespace scopeone::core
         }
     }
 
-    bool EventCountBinner::hasReadyChunks() const
-    {
-        return !m_readyChunks.isEmpty();
-    }
-
     QList<TimeSeriesChunk> EventCountBinner::takeReadyChunks()
     {
         return std::exchange(m_readyChunks, QList<TimeSeriesChunk>{});

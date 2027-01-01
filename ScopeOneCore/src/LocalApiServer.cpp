@@ -867,7 +867,6 @@ namespace scopeone::core
             }));
             groups.insert(QStringLiteral("frame"), QJsonArray::fromStringList(QStringList{
                 QStringLiteral("layer_frame"), QStringLiteral("process_frame_mapping"),
-                QStringLiteral("show_frame_mapping_as_layer"),
                 QStringLiteral("save_frame_mapping")
             }));
             groups.insert(QStringLiteral("imageWorkspace"), QJsonArray::fromStringList(QStringList{
@@ -5023,51 +5022,6 @@ namespace scopeone::core
                                 + scopeone::core::kSharedFrameMaxBytes));
             response.insert(QStringLiteral("layerKey"), layerKey);
             addFrameMetadata(response, exportedFrame);
-            return response;
-        }
-
-        if (type == QStringLiteral("show_frame_mapping_as_layer"))
-        {
-            const QString cameraId = request.value(QStringLiteral("camera")).toString().trimmed();
-            const QString layerId = request.value(QStringLiteral("layerId"))
-                                        .toString(QStringLiteral("python_result"))
-                                        .trimmed();
-            const QString displayName = request.value(QStringLiteral("name"))
-                                            .toString(QStringLiteral("Python Result"))
-                                            .trimmed();
-            if (layerId.isEmpty())
-            {
-                return errorResponse(type, QStringLiteral("Missing layerId"));
-            }
-
-            scopeone::core::ImageFrame frame;
-            QString errorMessage;
-            if (!importFrameFromSharedMemory(cameraId, frame, errorMessage))
-            {
-                return errorResponse(type,
-                                errorMessage.isEmpty()
-                                    ? QStringLiteral("Failed to import frame")
-                                    : errorMessage);
-            }
-
-            const scopeone::core::ImageFrame graphFrame =
-                publishExternalApiFrame(m_scopeonecore, frame, errorMessage);
-            if (!graphFrame.isValid())
-            {
-                return errorResponse(type, errorMessage);
-            }
-
-            const scopeone::core::ImageFrame previewFrame =
-                m_scopeonecore->publishStaticFrame(layerId, graphFrame, displayName);
-            if (!previewFrame.isValid())
-            {
-                return errorResponse(type, QStringLiteral("Failed to show frame as preview layer"));
-            }
-            const QString layerKey = scopeone::core::ScopeOneCore::staticLayerKey(layerId);
-
-            QJsonObject response = makeResponse(type, true);
-            response.insert(QStringLiteral("layerKey"), layerKey);
-            addFrameMetadata(response, graphFrame);
             return response;
         }
 

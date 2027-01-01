@@ -72,16 +72,6 @@ namespace scopeone::core
         header.sourceRoiValid = 1;
     }
 
-    inline quint64 computeMaxFrameBytes(quint32 width, quint32 height, SharedPixelFormat fmt)
-    {
-        switch (fmt)
-        {
-        case SharedPixelFormat::Mono8: return static_cast<quint64>(width) * height * 1u;
-        case SharedPixelFormat::Mono16: return static_cast<quint64>(width) * height * 2u;
-        default: return 0;
-        }
-    }
-
     inline constexpr int kSharedFrameNumSlots = 32;
     inline constexpr int kSharedFrameMaxBytes = 4 * 2048 * 2048;
     inline constexpr int kSharedMemoryControlSize = 64;
