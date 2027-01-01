@@ -122,7 +122,7 @@ namespace scopeone::core
         QSet<QString> m_clientPreviews;
         QSet<QString> m_clientLights;
         QString m_clientExperimentId;
-        bool m_clientSkill{false};
+        bool m_clientOperation{false};
         bool m_clientMosaic{false};
         // The requests of each connection that wait for their answer
         QHash<QLocalSocket*, int> m_requestsInFlight;

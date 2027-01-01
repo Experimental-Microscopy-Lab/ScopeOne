@@ -66,8 +66,8 @@ jobs:
           key: vcpkg-scopeone-ubuntu-24.04-${{ hashFiles('vcpkg.json') }}
           restore-keys: vcpkg-scopeone-ubuntu-24.04-
 
-      # Micro-Manager and the vcpkg ports are built before CodeQL starts, so only ScopeOne's own
-      # code is analyzed
+      # CodeQL analyzes what is compiled after it starts, so Micro-Manager, the vcpkg ports and CLIc
+      # with vkFFT are built before that
       - name: Build dependencies and ScopeOne
         shell: bash
         run: ./scripts/build.sh
@@ -81,12 +81,15 @@ jobs:
 
       - name: Rebuild ScopeOne for CodeQL
         shell: bash
-        # A bare --parallel gives make an unlimited -j: with CLIc it started about a hundred traced
-        # compiles at once and the runner ran out of memory
+        # Without their object files, all sources of ScopeOne and ScopeWriter compile again. CLIc keeps
+        # its own, since --clean-first compiled it and vkFFT under CodeQL and reported their alerts.
+        # A bare --parallel gives make an unlimited -j, and the runner ran out of memory
         run: |
-          cmake --build ScopeOneCore/build --clean-first --parallel "$(nproc)"
-          cmake --build drivers/build --clean-first --parallel "$(nproc)"
-          cmake --build build --clean-first --parallel "$(nproc)"
+          find ScopeOneCore/build drivers/build build -not -path '*/external/CLIc/*' \
+            \( -name '*.o' -o -name '*.gch' \) -delete
+          cmake --build ScopeOneCore/build --parallel "$(nproc)"
+          cmake --build drivers/build --parallel "$(nproc)"
+          cmake --build build --parallel "$(nproc)"
 
       - name: Analyze
         uses: github/codeql-action/analyze@v4

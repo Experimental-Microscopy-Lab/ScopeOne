@@ -4,6 +4,7 @@
 #include "scopeone/ImageSceneModel.h"
 #include "scopeone/ImageWorkspace.h"
 #include "scopeone/Log.h"
+#include "scopeone/Operations.h"
 #include "scopeone/ScopeOneCore.h"
 
 #include <QBuffer>
@@ -61,7 +62,7 @@ namespace scopeone::core
             QStringLiteral("config_loaded"), QStringLiteral("config_unloaded"),
             QStringLiteral("preview_state"), QStringLiteral("stage_moved"),
             QStringLiteral("experiment_state"), QStringLiteral("time_point"), QStringLiteral("recording_saved"),
-            QStringLiteral("skill_state"), QStringLiteral("measurement"), QStringLiteral("trigger_fired"), QStringLiteral("log"),
+            QStringLiteral("operation_finished"), QStringLiteral("measurement"), QStringLiteral("trigger_fired"), QStringLiteral("log"),
             QStringLiteral("halted"),
             QStringLiteral("property_changed"), QStringLiteral("exposure_changed"),
             QStringLiteral("config_group_changed"), QStringLiteral("pixel_size_changed"),
@@ -69,7 +70,17 @@ namespace scopeone::core
             // Sent to the socket that set the hooks, whether or not it subscribed
             QStringLiteral("before_event"), QStringLiteral("after_event")
         };
-        const QStringList kHardwareMutationOperations{
+        // The functions of operationDefinitions, each a request of its own
+        const QStringList kOperations = []()
+        {
+            QStringList names;
+            for (const auto& definition : scopeone::core::operationDefinitions())
+            {
+                names.append(definition.name);
+            }
+            return names;
+        }();
+        const QStringList kHardwareMutationOperations = QStringList{
             QStringLiteral("load_config"), QStringLiteral("unload_config"),
             QStringLiteral("start_preview"), QStringLiteral("stop_preview"),
             QStringLiteral("set_config"), QStringLiteral("set_config_preset"),
@@ -84,20 +95,20 @@ namespace scopeone::core
             QStringLiteral("move_z_to"), QStringLiteral("start_experiment"),
             QStringLiteral("cancel_experiment"), QStringLiteral("pause_experiment"), QStringLiteral("record"),
             QStringLiteral("snap"), QStringLiteral("start_stage_mosaic"), QStringLiteral("cancel_stage_mosaic"),
-            QStringLiteral("run_skill"), QStringLiteral("cancel_skill"),
+            QStringLiteral("cancel_operation"),
             QStringLiteral("set_triggers"), QStringLiteral("set_hooks"), QStringLiteral("hook_reply"),
             QStringLiteral("halt")
-        };
+        } + kOperations;
         // What a halt refuses until the operator resets it: the requests that start or move something.
         // It refused every request that acquires, so a client could not even save what it had taken.
-        const QStringList kHaltedOperations{
+        const QStringList kHaltedOperations = QStringList{
             QStringLiteral("load_config"), QStringLiteral("unload_config"),
             QStringLiteral("start_preview"), QStringLiteral("set_config"), QStringLiteral("set_property"),
             QStringLiteral("move_xy_relative"), QStringLiteral("move_z_relative"),
             QStringLiteral("move_xy_to"), QStringLiteral("move_z_to"),
             QStringLiteral("start_experiment"), QStringLiteral("record"), QStringLiteral("snap"),
-            QStringLiteral("start_stage_mosaic"), QStringLiteral("run_skill")
-        };
+            QStringLiteral("start_stage_mosaic")
+        } + kOperations;
         const QStringList kFilesystemMutationOperations{
             QStringLiteral("save_experiment"), QStringLiteral("start_experiment"),
             QStringLiteral("save_frame_mapping"), QStringLiteral("session_save"),
@@ -122,7 +133,7 @@ namespace scopeone::core
             QStringLiteral("rename_config_preset"), QStringLiteral("add_config_group"),
             QStringLiteral("remove_config_group"), QStringLiteral("rename_config_group"),
             QStringLiteral("set_config_group_properties"), QStringLiteral("set_light_source"),
-            QStringLiteral("set_camera_pixel_size"), QStringLiteral("set_triggers")
+            QStringLiteral("set_camera_pixel_size"), QStringLiteral("calibrate_stage"), QStringLiteral("set_triggers")
         } + kProcessingMutationOperations;
 
         // The access a request needs: Configure for the configuration and the processing, Acquire for
@@ -410,11 +421,13 @@ namespace scopeone::core
             return object;
         }
 
-        QJsonObject skillStatusToJson(const scopeone::core::ScopeOneCore::SkillStatus& status)
+        QJsonObject operationStatusToJson(const scopeone::core::ScopeOneCore::OperationStatus& status)
         {
             QJsonObject object;
-            object.insert(QStringLiteral("state"), scopeone::core::ScopeOneCore::skillStateName(status.state));
-            object.insert(QStringLiteral("skill"), status.skill);
+            object.insert(QStringLiteral("state"), scopeone::core::ScopeOneCore::operationStateName(status.state));
+            object.insert(QStringLiteral("name"), status.name);
+            object.insert(QStringLiteral("frames"), status.frames);
+            object.insert(QStringLiteral("totalFrames"), status.totalFrames);
             object.insert(QStringLiteral("message"), status.message);
             object.insert(QStringLiteral("result"), status.result);
             object.insert(QStringLiteral("episode"), status.episode);
@@ -664,17 +677,10 @@ namespace scopeone::core
                 document, &errorMessage);
         }
 
-        // calibrate_stage writes the pixel size and the transform into the cfg, which Acquire did not
-        // allow set_camera_pixel_size to do, and start_experiment replaced the processing with that of its
-        // document
+        // start_experiment replaced the processing with that of its document, which Acquire does not allow
         LocalApiServer::Access requiredAccess(scopeone::core::ScopeOneCore* core, const QJsonObject& request)
         {
             const QString type = request.value(QStringLiteral("type")).toString().trimmed();
-            if (type == QStringLiteral("run_skill")
-                && request.value(QStringLiteral("skill")).toString().trimmed() == QStringLiteral("calibrate_stage"))
-            {
-                return LocalApiServer::Access::Configure;
-            }
             scopeone::core::ExperimentDocument document;
             QString error;
             if (type == QStringLiteral("start_experiment")
@@ -820,7 +826,7 @@ namespace scopeone::core
                 QStringLiteral("get_layer_histogram"), QStringLiteral("get_pixel_value"),
                 QStringLiteral("get_line_profile")
             }));
-            groups.insert(QStringLiteral("hardware"), QJsonArray::fromStringList(QStringList{
+            groups.insert(QStringLiteral("hardware"), QJsonArray::fromStringList(kOperations + QStringList{
                 QStringLiteral("device_properties"), QStringLiteral("device_property_names"),
                 QStringLiteral("get_property"), QStringLiteral("set_property"),
                 QStringLiteral("read_exposure"), QStringLiteral("set_exposure"),
@@ -831,16 +837,12 @@ namespace scopeone::core
                 QStringLiteral("current_xy_stage_device"), QStringLiteral("current_focus_device"),
                 QStringLiteral("read_xy_position"), QStringLiteral("read_z_position"),
                 QStringLiteral("move_xy_relative"), QStringLiteral("move_z_relative"),
-                QStringLiteral("move_xy_to"), QStringLiteral("move_z_to"), QStringLiteral("halt")
+                QStringLiteral("move_xy_to"), QStringLiteral("move_z_to"),
+                QStringLiteral("cancel_operation"), QStringLiteral("halt")
             }));
             groups.insert(QStringLiteral("mosaic"), QJsonArray::fromStringList(QStringList{
                 QStringLiteral("start_stage_mosaic"), QStringLiteral("stage_mosaic_status"),
                 QStringLiteral("cancel_stage_mosaic")
-            }));
-            groups.insert(QStringLiteral("skills"), QJsonArray::fromStringList(QStringList{
-                QStringLiteral("skills"), QStringLiteral("run_skill"),
-                QStringLiteral("skill_status"), QStringLiteral("cancel_skill"),
-                QStringLiteral("episode_directory"), QStringLiteral("set_episode_directory")
             }));
             groups.insert(QStringLiteral("processing"), QJsonArray::fromStringList(QStringList{
                 QStringLiteral("processing_modules"), QStringLiteral("set_processing_bit_depth"),
@@ -861,8 +863,8 @@ namespace scopeone::core
             groups.insert(QStringLiteral("recording"), QJsonArray::fromStringList(QStringList{
                 QStringLiteral("snap"), QStringLiteral("record"), QStringLiteral("session_info"),
                 QStringLiteral("session_close"), QStringLiteral("session_frame"),
-                QStringLiteral("latest_raw_frame"),
-                QStringLiteral("session_save")
+                QStringLiteral("latest_raw_frame"), QStringLiteral("session_save"),
+                QStringLiteral("episode_directory"), QStringLiteral("set_episode_directory")
             }));
             groups.insert(QStringLiteral("frame"), QJsonArray::fromStringList(QStringList{
                 QStringLiteral("layer_frame"), QStringLiteral("process_frame_mapping"),
@@ -884,9 +886,9 @@ namespace scopeone::core
             object.insert(QStringLiteral("experimentDocumentSchemaVersion"),
                           scopeone::core::kExperimentDocumentSchemaVersion);
             object.insert(QStringLiteral("operationGroups"), groups);
-            object.insert(QStringLiteral("longRunningOperations"), QJsonArray::fromStringList(QStringList{
+            object.insert(QStringLiteral("longRunningOperations"), QJsonArray::fromStringList(kOperations + QStringList{
                 QStringLiteral("start_experiment"), QStringLiteral("record"), QStringLiteral("snap"),
-                QStringLiteral("start_stage_mosaic"), QStringLiteral("run_skill"),
+                QStringLiteral("start_stage_mosaic"),
                 QStringLiteral("process_image_window"), QStringLiteral("save_image_window")
             }));
             object.insert(QStringLiteral("hardwareMutationOperations"),
@@ -910,7 +912,7 @@ namespace scopeone::core
                 QStringLiteral("clear_markups"), QStringLiteral("remove_processing_module"),
                 QStringLiteral("load_experiment"), QStringLiteral("cancel_experiment"),
                 QStringLiteral("session_close"), QStringLiteral("cancel_stage_mosaic"),
-                QStringLiteral("cancel_skill"), QStringLiteral("close_image_window"), QStringLiteral("halt")
+                QStringLiteral("cancel_operation"), QStringLiteral("close_image_window"), QStringLiteral("halt")
             }));
             object.insert(QStringLiteral("frameTransport"), QStringLiteral("shared_memory"));
             object.insert(QStringLiteral("events"), QJsonArray::fromStringList(kEventNames));
@@ -1424,10 +1426,10 @@ namespace scopeone::core
                     data.insert(QStringLiteral("timeCount"), timeCount);
                     publishEvent(QStringLiteral("time_point"), data);
                 });
-        connect(core, &scopeone::core::ScopeOneCore::skillFinished,
-                this, [this](const scopeone::core::ScopeOneCore::SkillStatus& status)
+        connect(core, &scopeone::core::ScopeOneCore::operationFinished,
+                this, [this](const scopeone::core::ScopeOneCore::OperationStatus& status)
                 {
-                    publishEvent(QStringLiteral("skill_state"), skillStatusToJson(status));
+                    publishEvent(QStringLiteral("operation_finished"), operationStatusToJson(status));
                 });
         connect(core, &scopeone::core::ScopeOneCore::halted,
                 this, [this](const QString& reason)
@@ -1439,7 +1441,7 @@ namespace scopeone::core
         // Queued, as a preview stops for a moment while a setting of its camera changes
         connect(core, &scopeone::core::ScopeOneCore::previewStateChanged,
                 this, &LocalApiServer::dropEndedStarts, Qt::QueuedConnection);
-        connect(core, &scopeone::core::ScopeOneCore::skillFinished,
+        connect(core, &scopeone::core::ScopeOneCore::operationFinished,
                 this, &LocalApiServer::dropEndedStarts, Qt::QueuedConnection);
         connect(core, &scopeone::core::ScopeOneCore::stageMosaicFinished,
                 this, &LocalApiServer::dropEndedStarts, Qt::QueuedConnection);
@@ -1774,10 +1776,10 @@ namespace scopeone::core
         }
         // A light that a client left on without a preview was not watched, as nothing acquired
         const bool run = clientStartsRun();
-        // An experiment or a skill of the operator gives back at its end the preview or the light of a
+        // An experiment or an operation of the operator gives back at its end the preview or the light of a
         // client that it stopped
         if (!run && (!m_clientPreviews.isEmpty() || !m_clientLights.isEmpty())
-            && (!m_scopeonecore->activeExperimentId().isEmpty() || m_scopeonecore->isSkillRunning()))
+            && (!m_scopeonecore->activeExperimentId().isEmpty() || m_scopeonecore->isOperationRunning()))
         {
             restartWatchdog();
             return;
@@ -1785,7 +1787,7 @@ namespace scopeone::core
         m_clientPreviews.clear();
         m_clientLights.clear();
         m_clientExperimentId.clear();
-        m_clientSkill = false;
+        m_clientOperation = false;
         m_clientMosaic = false;
         if (run)
         {
@@ -1814,9 +1816,9 @@ namespace scopeone::core
         {
             m_clientMosaic = true;
         }
-        else if (type == QStringLiteral("run_skill"))
+        else if (kOperations.contains(type))
         {
-            m_clientSkill = true;
+            m_clientOperation = true;
         }
     }
 
@@ -1877,7 +1879,7 @@ namespace scopeone::core
     // watched after it.
     void LocalApiServer::dropEndedStarts()
     {
-        m_clientSkill = m_clientSkill && m_scopeonecore->isSkillRunning();
+        m_clientOperation = m_clientOperation && m_scopeonecore->isOperationRunning();
         m_clientMosaic = m_clientMosaic && m_scopeonecore->isStageMosaicRunning();
         if (m_scopeonecore->activeExperimentId().isEmpty())
         {
@@ -1889,7 +1891,7 @@ namespace scopeone::core
     // Whether something that a client started runs now, or a light that it switched on is on
     bool LocalApiServer::clientStartsRun() const
     {
-        if (m_clientSkill || m_clientMosaic
+        if (m_clientOperation || m_clientMosaic
             || (!m_clientExperimentId.isEmpty() && m_clientExperimentId == m_scopeonecore->activeExperimentId()))
         {
             return true;
@@ -2626,34 +2628,35 @@ namespace scopeone::core
             return true;
         }
 
-        if (type == QStringLiteral("run_skill"))
+        if (const auto* const operation = scopeone::core::findOperation(type))
         {
-            const QJsonValue parametersValue = request.value(QStringLiteral("parameters"));
-            if (!parametersValue.isUndefined() && !parametersValue.isObject())
+            QJsonObject parameters;
+            for (const auto& parameter : operation->parameters)
             {
-                finish(errorResponse(type, QStringLiteral("parameters must be an object")));
-                return true;
+                if (request.contains(parameter.name))
+                {
+                    parameters.insert(parameter.name, request.value(parameter.name));
+                }
             }
             QString errorMessage;
-            if (!m_scopeonecore->startSkill(request.value(QStringLiteral("skill")).toString().trimmed(),
-                                            parametersValue.toObject(), &errorMessage))
+            if (!m_scopeonecore->startOperation(type, parameters, &errorMessage))
             {
                 finish(errorResponse(type, errorMessage));
                 return true;
             }
-            // Answers when the skill ends, as record does, so that a planner needs no second call to
-            // learn the result. The skill runs on its own thread and ends through the event loop.
+            // Answers when the operation ends, as record does, so that a planner needs no second call to
+            // learn the result. The operation runs on its own thread and ends through the event loop.
             auto* context = new QObject(this);
-            connect(m_scopeonecore, &scopeone::core::ScopeOneCore::skillFinished, context,
-                    [context, finish, type](const scopeone::core::ScopeOneCore::SkillStatus& status)
+            connect(m_scopeonecore, &scopeone::core::ScopeOneCore::operationFinished, context,
+                    [context, finish, type](const scopeone::core::ScopeOneCore::OperationStatus& status)
                     {
-                        const bool completed = status.state == scopeone::core::ScopeOneCore::SkillState::Completed;
+                        const bool completed = status.state == scopeone::core::ScopeOneCore::OperationState::Completed;
                         QJsonObject response = makeResponse(type, completed);
                         if (!completed)
                         {
                             response.insert(QStringLiteral("error"), status.message);
                         }
-                        response.insert(QStringLiteral("status"), skillStatusToJson(status));
+                        response.insert(QStringLiteral("status"), operationStatusToJson(status));
                         finish(std::move(response));
                         context->deleteLater();
                     });
@@ -3137,8 +3140,8 @@ namespace scopeone::core
                             ImageSceneModel::layerLayoutName(m_sceneModel->layerLayout()));
             response.insert(QStringLiteral("stageMosaic"),
                             stageMosaicStatusToJson(m_scopeonecore->stageMosaicStatus()));
-            response.insert(QStringLiteral("skill"),
-                            skillStatusToJson(m_scopeonecore->skillStatus()));
+            response.insert(QStringLiteral("operation"),
+                            operationStatusToJson(m_scopeonecore->operationStatus()));
             response.insert(QStringLiteral("recordingProgress"),
                             recordingProgressToJson(m_scopeonecore->recordingProgress()));
             response.insert(QStringLiteral("recordingWriter"),
@@ -3220,8 +3223,8 @@ namespace scopeone::core
             acquisition.insert(QStringLiteral("cancelRequested"), cancelRequested);
             acquisition.insert(QStringLiteral("stageMosaic"),
                                stageMosaicStatusToJson(m_scopeonecore->stageMosaicStatus()));
-            acquisition.insert(QStringLiteral("skill"),
-                               skillStatusToJson(m_scopeonecore->skillStatus()));
+            acquisition.insert(QStringLiteral("operation"),
+                               operationStatusToJson(m_scopeonecore->operationStatus()));
             acquisition.insert(QStringLiteral("progress"),
                                recordingProgressToJson(m_scopeonecore->recordingProgress()));
             acquisition.insert(QStringLiteral("writer"),
@@ -4598,20 +4601,6 @@ namespace scopeone::core
             return response;
         }
 
-        if (type == QStringLiteral("skills"))
-        {
-            QJsonObject response = makeResponse(type, true);
-            response.insert(QStringLiteral("skills"), m_scopeonecore->skills());
-            return response;
-        }
-
-        if (type == QStringLiteral("skill_status"))
-        {
-            QJsonObject response = makeResponse(type, true);
-            response.insert(QStringLiteral("status"), skillStatusToJson(m_scopeonecore->skillStatus()));
-            return response;
-        }
-
         if (type == QStringLiteral("episode_directory"))
         {
             QJsonObject response = makeResponse(type, true);
@@ -4640,15 +4629,15 @@ namespace scopeone::core
             return response;
         }
 
-        if (type == QStringLiteral("cancel_skill"))
+        if (type == QStringLiteral("cancel_operation"))
         {
-            if (!m_scopeonecore->isSkillRunning())
+            if (!m_scopeonecore->isOperationRunning())
             {
-                return errorResponse(type, QStringLiteral("No skill is running"));
+                return errorResponse(type, QStringLiteral("No operation is running"));
             }
-            m_scopeonecore->cancelSkill();
+            m_scopeonecore->cancelOperation();
             QJsonObject response = makeResponse(type, true);
-            response.insert(QStringLiteral("status"), skillStatusToJson(m_scopeonecore->skillStatus()));
+            response.insert(QStringLiteral("status"), operationStatusToJson(m_scopeonecore->operationStatus()));
             return response;
         }
 

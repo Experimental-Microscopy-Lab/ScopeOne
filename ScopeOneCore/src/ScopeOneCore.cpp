@@ -15,7 +15,7 @@
 #include "internal/ScopeOneProvider.h"
 #include "internal/CameraFrameDelivery.h"
 #include "internal/RecordingManager.h"
-#include "internal/SkillManager.h"
+#include "internal/OperationManager.h"
 #include "internal/StageMosaicManager.h"
 #include "internal/DaqDeviceManager.h"
 #include "internal/SignalSourceManager.h"
@@ -722,7 +722,7 @@ namespace scopeone::core
     using scopeone::core::internal::HardwareRuntime;
     using scopeone::core::internal::ProcessingPipelineDefinition;
     using scopeone::core::internal::RecordingManager;
-    using scopeone::core::internal::SkillManager;
+    using scopeone::core::internal::OperationManager;
     using scopeone::core::internal::StageMosaicManager;
 
     void ScopeOneCore::FrameGraph::clear()
@@ -1252,7 +1252,7 @@ namespace scopeone::core
         // Owned by the registry
         internal::PythonProcessingProvider* pythonProvider{nullptr};
         StageMosaicManager* stageMosaicManager{nullptr};
-        SkillManager* skillManager{nullptr};
+        OperationManager* operationManager{nullptr};
         internal::DaqDeviceManager* daqDeviceManager{nullptr};
         internal::SignalSourceManager* signalSourceManager{nullptr};
         struct ScanImageSessionState
@@ -1412,19 +1412,19 @@ namespace scopeone::core
         return false;
     }
 
-    QString ScopeOneCore::skillStateName(SkillState state)
+    QString ScopeOneCore::operationStateName(OperationState state)
     {
         switch (state)
         {
-        case SkillState::Idle:
+        case OperationState::Idle:
             return QStringLiteral("idle");
-        case SkillState::Running:
+        case OperationState::Running:
             return QStringLiteral("running");
-        case SkillState::Completed:
+        case OperationState::Completed:
             return QStringLiteral("completed");
-        case SkillState::Canceled:
+        case OperationState::Canceled:
             return QStringLiteral("canceled");
-        case SkillState::Failed:
+        case OperationState::Failed:
             return QStringLiteral("failed");
         }
         return QStringLiteral("failed");
@@ -1491,8 +1491,8 @@ namespace scopeone::core
             "scopeone::core::ScopeOneCore::HistogramStats");
         qRegisterMetaType<scopeone::core::ScopeOneCore::LoadConfigResult>(
             "scopeone::core::ScopeOneCore::LoadConfigResult");
-        qRegisterMetaType<scopeone::core::ScopeOneCore::SkillStatus>(
-            "scopeone::core::ScopeOneCore::SkillStatus");
+        qRegisterMetaType<scopeone::core::ScopeOneCore::OperationStatus>(
+            "scopeone::core::ScopeOneCore::OperationStatus");
         qRegisterMetaType<scopeone::core::ImageFrame>("scopeone::core::ImageFrame");
         qRegisterMetaType<scopeone::core::SignalSourceState>(
             "scopeone::core::SignalSourceState");
@@ -1581,7 +1581,7 @@ namespace scopeone::core
                 this, &ScopeOneCore::daqDevicesChanged);
         m_managers->processingManager = new ProcessingManager(this);
         m_managers->stageMosaicManager = new StageMosaicManager(this, m_managers->hardwareRuntime, this);
-        m_managers->skillManager = new SkillManager(this, m_managers->hardwareRuntime, this);
+        m_managers->operationManager = new OperationManager(this, m_managers->hardwareRuntime, this);
         m_managers->recordingWriterStatus.reset(
             m_managers->recordingManager->recordedMaxBytes());
         m_managers->recordingManager->setHardwareRuntime(m_managers->hardwareRuntime);
@@ -1773,8 +1773,8 @@ namespace scopeone::core
                 this, &ScopeOneCore::stageMosaicFrameUpdated);
         connect(m_managers->stageMosaicManager, &StageMosaicManager::finished,
                 this, &ScopeOneCore::stageMosaicFinished);
-        connect(m_managers->skillManager, &SkillManager::finished,
-                this, &ScopeOneCore::skillFinished);
+        connect(m_managers->operationManager, &OperationManager::finished,
+                this, &ScopeOneCore::operationFinished);
 
         connect(m_managers->processingManager, &ProcessingManager::imageProcessed,
                 this, &ScopeOneCore::handleProcessedFrame,
@@ -1818,8 +1818,8 @@ namespace scopeone::core
     // Release loaded devices before the facade is destroyed
     ScopeOneCore::~ScopeOneCore()
     {
-        // The skill thread posts its Core calls to this object, so it ends before anything goes away
-        m_managers->skillManager->shutdown();
+        // The operation thread posts its Core calls to this object, so it ends before anything goes away
+        m_managers->operationManager->shutdown();
         m_hardwareThreadPool->waitForDone();
         m_snapThreadPool->waitForDone();
         m_lightsOffThreadPool->waitForDone();
@@ -2155,7 +2155,7 @@ namespace scopeone::core
     void ScopeOneCore::clearConfigurationRuntime(bool notify, bool stopCameras)
     {
         m_managers->stageMosaicManager->cancel();
-        m_managers->skillManager->cancel();
+        m_managers->operationManager->cancel();
         const bool processingWasEnabled = isRealTimeProcessingEnabled();
         m_managers->processingManager->enableRealTimeProcessing(false);
         const QStringList cameraIds = m_cameraIds;
@@ -3939,26 +3939,18 @@ namespace scopeone::core
         return m_managers->stageMosaicManager->status();
     }
 
-    QJsonArray ScopeOneCore::skills() const
+    bool ScopeOneCore::startOperation(const QString& name,
+                                      const QJsonObject& parameters,
+                                      QString* errorMessage)
     {
-        return SkillManager::skills();
-    }
-
-    bool ScopeOneCore::startSkill(const QString& name,
-                                  const QJsonObject& parameters,
-                                  QString* errorMessage)
-    {
-        ActionRecord action(this, QStringLiteral("run_skill"),
-                            {{QStringLiteral("skill"), name},
-                             {QStringLiteral("parameters"), parameters}},
-                            errorMessage);
+        ActionRecord action(this, name, parameters, errorMessage);
         if (hardwareBusy(errorMessage))
         {
             return false;
         }
-        if (isSkillRunning())
+        if (isOperationRunning())
         {
-            if (errorMessage) *errorMessage = QStringLiteral("A skill is already running");
+            if (errorMessage) *errorMessage = QStringLiteral("%1 is already running").arg(operationStatus().name);
             return false;
         }
         if (isRecording() || !m_managers->activeExperimentId.isEmpty() || isStageMosaicRunning())
@@ -3966,23 +3958,23 @@ namespace scopeone::core
             if (errorMessage) *errorMessage = QStringLiteral("Another acquisition is already running");
             return false;
         }
-        return action.done(m_managers->skillManager->start(name, parameters, errorMessage));
+        return action.done(m_managers->operationManager->start(name, parameters, errorMessage));
     }
 
-    void ScopeOneCore::cancelSkill()
+    void ScopeOneCore::cancelOperation()
     {
-        ActionRecord action(this, QStringLiteral("cancel_skill"), {});
-        if (!isSkillRunning())
+        ActionRecord action(this, QStringLiteral("cancel_operation"), {});
+        if (!isOperationRunning())
         {
             action.skip();
         }
-        m_managers->skillManager->cancel();
+        m_managers->operationManager->cancel();
         action.done(true);
     }
 
-    bool ScopeOneCore::isSkillRunning() const
+    bool ScopeOneCore::isOperationRunning() const
     {
-        return m_managers->skillManager->isRunning();
+        return m_managers->operationManager->isRunning();
     }
 
     void ScopeOneCore::halt(const QString& reason)
@@ -4002,7 +3994,7 @@ namespace scopeone::core
             {
                 cancelExperiment(activeExperimentId());
             }
-            cancelSkill();
+            cancelOperation();
             cancelStageMosaic();
             stopRecording();
             stopPreview(QStringLiteral("All"));
@@ -4075,9 +4067,9 @@ namespace scopeone::core
         }
     }
 
-    ScopeOneCore::SkillStatus ScopeOneCore::skillStatus() const
+    ScopeOneCore::OperationStatus ScopeOneCore::operationStatus() const
     {
-        return m_managers->skillManager->status();
+        return m_managers->operationManager->status();
     }
 
     QString ScopeOneCore::episodeDirectory() const
@@ -4422,7 +4414,7 @@ namespace scopeone::core
             [command = std::move(command), position = std::move(position),
              run = m_managers->hardwareRuntime->currentRun()]()
             {
-                // The move runs on the hardware pool, which would lose the run of the skill or
+                // The move runs on the hardware pool, which would lose the run of the operation or
                 // mosaic that asked for it, and the device layer then logged nothing. A move of no run
                 // is one of its own, so that a halt ends the moves still queued.
                 const HardwareRuntime::RunContext runContext(run);
@@ -4586,9 +4578,9 @@ namespace scopeone::core
         ActionRecord action(this, QStringLiteral("reload_roles"), {}, errorMessage);
         // An experiment and a mosaic read the shutter role on their own thread, and changing it
         // under them raced on the role strings and swapped the shutter they held open
-        if (isRecording() || isStageMosaicRunning() || isSkillRunning())
+        if (isRecording() || isStageMosaicRunning() || isOperationRunning())
         {
-            if (errorMessage) *errorMessage = QStringLiteral("Roles cannot change while recording, a mosaic or a skill runs");
+            if (errorMessage) *errorMessage = QStringLiteral("Roles cannot change while recording, a mosaic or a function such as autofocus runs");
             return false;
         }
         return action.done(canEditConfiguration(errorMessage)
@@ -4665,7 +4657,7 @@ namespace scopeone::core
                                  [this, operation, parameters, deviceLabel, name, value, inScope,
                                   run = m_managers->hardwareRuntime->currentRun()]()
         {
-            // A skill switches lights inside its scope, and the device layer logs the write under its run
+            // An operation switches lights inside its scope, and the device layer logs the write under its run
             const HardwareRuntime::RunContext runContext(run);
             std::optional<ActionScope> scope;
             if (inScope) scope.emplace();
@@ -6337,7 +6329,7 @@ namespace scopeone::core
             // as another acquisition was running, so it waits until the acquisition ends
             if (trigger.action == Trigger::Action::Record
                 && (isRecording() || !m_managers->activeExperimentId.isEmpty() || isStageMosaicRunning()
-                    || isSkillRunning()))
+                    || isOperationRunning()))
             {
                 continue;
             }
@@ -6781,7 +6773,7 @@ namespace scopeone::core
         if (isRecording()
             || !m_managers->activeExperimentId.isEmpty()
             || isStageMosaicRunning()
-            || isSkillRunning())
+            || isOperationRunning())
         {
             if (errorMessage) *errorMessage = QStringLiteral("Another acquisition is already running");
             return false;
