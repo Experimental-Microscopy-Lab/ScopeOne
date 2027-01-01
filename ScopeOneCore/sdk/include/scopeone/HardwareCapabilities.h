@@ -90,6 +90,24 @@ namespace scopeone::core
 
         // Focuses with the autofocus device and returns once the focus has settled
         virtual bool runAutofocus(const QString& deviceId, QString* errorMessage = nullptr) = 0;
+
+        // Continuous focus, which keeps the focus locked on its own, such as a Perfect Focus System
+        virtual bool isContinuousFocusEnabled(const QString& deviceId) const
+        {
+            (void)deviceId;
+            return false;
+        }
+        virtual bool isContinuousFocusLocked(const QString& deviceId) const
+        {
+            (void)deviceId;
+            return false;
+        }
+        virtual bool enableContinuousFocus(const QString& deviceId, bool enable, QString* errorMessage = nullptr)
+        {
+            (void)deviceId;
+            if (enable && errorMessage) *errorMessage = QStringLiteral("The autofocus has no continuous focus");
+            return !enable;
+        }
     };
 
     class SCOPEONE_SDK_EXPORT StateDevice

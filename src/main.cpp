@@ -2,6 +2,7 @@
 #include <QCommandLineParser>
 #include <QDebug>
 #include <QDir>
+#include <QSettings>
 #include <QIcon>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
@@ -95,7 +96,23 @@ int main(int argc, char *argv[])
                                           QStringLiteral("Load the hardware configuration <path> at start."),
                                           QStringLiteral("path"));
     parser.addOption(configOption);
+    const QCommandLineOption apiAccessOption(
+        QStringLiteral("api-access"),
+        QStringLiteral("What Local API clients may do: observe, acquire or configure. Without it, the choice "
+                       "of the Settings dialog, or acquire."),
+        QStringLiteral("access"));
+    parser.addOption(apiAccessOption);
     parser.process(*app);
+    const QString apiAccess = parser.isSet(apiAccessOption)
+                                  ? parser.value(apiAccessOption)
+                                  : QSettings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"))
+                                        .value(QStringLiteral("LocalApi/Access"), QStringLiteral("acquire")).toString();
+    const auto access = scopeone::core::LocalApiServer::accessFromName(apiAccess);
+    if (!access)
+    {
+        qCritical().noquote() << QStringLiteral("Unknown Local API access %1; use observe, acquire or configure").arg(apiAccess);
+        return 2;
+    }
 
     if (!headless)
     {
@@ -108,6 +125,7 @@ int main(int argc, char *argv[])
 
     auto scopeOneCore = std::make_unique<scopeone::core::ScopeOneCore>();
     scopeone::core::LocalApiServer localApiServer(scopeOneCore.get());
+    localApiServer.setAccess(*access);
     std::unique_ptr<scopeone::ui::MainWindow> window;
     if (!headless)
     {
@@ -124,6 +142,7 @@ int main(int argc, char *argv[])
     {
         // The configuration given on the command line is not an operation of the window
         const scopeone::core::ScopeOneCore::ActionScope startupScope;
+        // Core logs the devices it loads, with a copy of the cfg, as load_devices
         if (!scopeOneCore->loadConfiguration(parser.value(configOption)))
         {
             qWarning().noquote() << scopeOneCore->configurationError();

@@ -14,7 +14,10 @@ namespace scopeone::ui
         Live,
         Snap,
         Contrast,
-        Record
+        Record,
+        Autofocus,
+        AutoExposure,
+        Halt
     };
 
     // A line drawing of a selection tool, in the colors of the palette so that it follows the

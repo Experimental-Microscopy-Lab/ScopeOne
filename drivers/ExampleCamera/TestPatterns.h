@@ -17,7 +17,8 @@ namespace example_camera
         FluorescentBeads,
         IscatLanding,
         BrownianParticles,
-        Beads3D
+        Beads3D,
+        UsafTarget
     };
 
     QStringList testPatternNames();
@@ -33,10 +34,12 @@ namespace example_camera
 
         // The light on each pixel of the region, on a scale where 255 fills an 8-bit camera at the
         // default exposure. Moving scenes advance with the frame index, and a scene in three
-        // dimensions is seen at the focus position in micrometers.
+        // dimensions is seen at the focus and stage positions in micrometers.
         void render(TestPattern pattern,
                     quint64 frameIndex,
                     double focusUm,
+                    double stageXUm,
+                    double stageYUm,
                     int roiX,
                     int roiY,
                     int roiWidth,
@@ -49,12 +52,15 @@ namespace example_camera
         void layOutLanding();
         void layOutBrownian();
         void layOutBeads3D();
+        void layOutUsafTarget();
         void renderLanding(quint64 frameIndex, int roiX, int roiY, int roiWidth, int roiHeight,
                            std::vector<double>& intensities) const;
         void renderBrownian(quint64 frameIndex, int roiX, int roiY, int roiWidth, int roiHeight,
                             std::vector<double>& intensities) const;
-        void renderBeads3D(double focusUm, int roiX, int roiY, int roiWidth, int roiHeight,
-                           std::vector<double>& intensities) const;
+        void renderBeads3D(double focusUm, double stageXUm, double stageYUm, int roiX, int roiY,
+                           int roiWidth, int roiHeight, std::vector<double>& intensities) const;
+        void renderUsafTarget(double focusUm, double stageXUm, double stageYUm, int roiX, int roiY,
+                              int roiWidth, int roiHeight, std::vector<double>& intensities) const;
 
         struct Landing
         {
@@ -83,5 +89,14 @@ namespace example_camera
             double brightness;
         };
         std::vector<Bead3D> m_beads3D;
+        // The chrome bars of the resolution target, in micrometers from the zero of the stage
+        struct Bar
+        {
+            double left;
+            double top;
+            double right;
+            double bottom;
+        };
+        std::vector<Bar> m_usafBars;
     };
 }

@@ -118,6 +118,9 @@ namespace scopeone::core::internal::driverhost
     // ring a part at a time, as the ring holds fewer images than a sequence can have
     inline const QString kCommandSnapSequence = QStringLiteral("SnapSequence");
     inline const QString kCommandSendSequenceFrames = QStringLiteral("SendSequenceFrames");
+    // Stops the sequence whose request id it carries. It has no answer of its own, as SnapSequence
+    // answers when the sequence has stopped.
+    inline const QString kCommandCancelSequence = QStringLiteral("CancelSequence");
     inline const QString kCommandSetRoi = QStringLiteral("SetROI");
     inline const QString kCommandClearRoi = QStringLiteral("ClearROI");
     inline const QString kCommandGetRoi = QStringLiteral("GetROI");

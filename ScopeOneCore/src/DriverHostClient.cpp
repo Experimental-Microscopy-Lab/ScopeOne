@@ -26,6 +26,7 @@
 #include <QMutexLocker>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSharedMemory>
 #include <QThread>
@@ -38,6 +39,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -47,6 +49,7 @@
 #include <unistd.h>
 #endif
 #include <optional>
+#include <climits>
 #include <utility>
 #include <vector>
 
@@ -276,7 +279,7 @@ namespace scopeone::core::internal
             descriptor.version = response.value(driverhost::kProviderVersionField).toString();
             if (descriptor.id != m_providerId)
             {
-                if (errorMessage) *errorMessage = QStringLiteral("Provider identity mismatch");
+                if (errorMessage) *errorMessage = QStringLiteral("Driver identity mismatch");
                 cleanup();
                 return false;
             }
@@ -286,17 +289,15 @@ namespace scopeone::core::internal
             const QJsonArray deviceArray = response.value(driverhost::kDevicesField).toArray();
             const QJsonArray sourceArray = response.value(driverhost::kSignalSourcesField).toArray();
             const QJsonArray daqArray = response.value(driverhost::kDaqDevicesField).toArray();
-            int deviceIndex = 0;
             for (const QJsonValue& value : deviceArray)
             {
                 const QJsonObject object = value.toObject();
                 HardwareDeviceDescriptor device;
-                device.logicalId = m_devices.add(
-                    object.value(driverhost::kDeviceIdField).toString(),
-                    logicalName(deviceArray.size(), deviceIndex++));
+                const QString deviceId = object.value(driverhost::kDeviceIdField).toString();
+                device.deviceId = m_devices.add(deviceId, logicalName(deviceId));
                 device.providerId = descriptor.id;
-                device.providerDeviceId =
-                    object.value(driverhost::kProviderDeviceIdField).toString();
+                // The id the driver gives the device, which deviceId no longer holds
+                device.providerDeviceId = deviceId;
                 device.hardwareId = object.value(driverhost::kHardwareIdField).toString();
                 device.name = object.value(driverhost::kDeviceNameField).toString();
                 device.kind = driverhost::deviceKindFromName(
@@ -307,9 +308,9 @@ namespace scopeone::core::internal
                 device.endpoint = HardwareEndpointKind::DriverHost;
                 device.properties = object.value(driverhost::kDevicePropertiesField)
                                         .toObject().toVariantMap();
-                if (device.logicalId.trimmed().isEmpty()
-                    || device.logicalId != device.logicalId.trimmed()
-                    || logicalIds.contains(device.logicalId))
+                if (device.deviceId.trimmed().isEmpty()
+                    || device.deviceId != device.deviceId.trimmed()
+                    || logicalIds.contains(device.deviceId))
                 {
                     if (errorMessage)
                     {
@@ -318,7 +319,7 @@ namespace scopeone::core::internal
                     cleanup();
                     return false;
                 }
-                logicalIds.insert(device.logicalId);
+                logicalIds.insert(device.deviceId);
                 devices.append(device);
 
                 if (device.kind == HardwareDeviceKind::Camera)
@@ -330,31 +331,29 @@ namespace scopeone::core::internal
                         if (errorMessage)
                         {
                             *errorMessage = QStringLiteral("Camera '%1' has no shared memory mapping")
-                                                .arg(device.logicalId);
+                                                .arg(device.deviceId);
                         }
                         cleanup();
                         return false;
                     }
                     auto reader = std::make_shared<Reader>();
-                    reader->cameraId = device.logicalId;
+                    reader->cameraId = device.deviceId;
                     reader->shmKey = shmKey;
                     reader->shm = std::make_unique<QSharedMemory>(driverhost::sharedMemoryNativeKey(shmKey));
-                    m_readers.insert(device.logicalId, std::move(reader));
-                    m_cameraIds.append(device.logicalId);
+                    m_readers.insert(device.deviceId, std::move(reader));
+                    m_cameraIds.append(device.deviceId);
                 }
             }
-            int sourceIndex = 0;
             for (const QJsonValue& value : sourceArray)
             {
                 SignalSourceDescriptor source = hardwarestream::signalSourceDescriptorFromJson(value.toObject());
-                source.id = m_sources.add(source.id, logicalName(sourceArray.size(), sourceIndex++));
+                source.id = m_sources.add(source.id, logicalName(source.id));
                 signalSources.append(source);
             }
-            int daqIndex = 0;
             for (const QJsonValue& value : daqArray)
             {
                 DaqDeviceDescriptor daq = hardwarestream::daqDeviceDescriptorFromJson(value.toObject());
-                daq.id = m_daqDevices.add(daq.id, logicalName(daqArray.size(), daqIndex++));
+                daq.id = m_daqDevices.add(daq.id, logicalName(daq.id));
                 daqDevices.append(daq);
             }
             // Everything downstream of the description reads logical ids. The cameras kept the ids
@@ -407,7 +406,8 @@ namespace scopeone::core::internal
         bool snapSequence(const QString& cameraId,
                           int count,
                           std::vector<ImageFrame>& frames,
-                          int timeoutMs)
+                          int timeoutMs,
+                          const std::function<bool()>& canceled)
         {
             constexpr int kImagesPerPart = 16;
             auto it = m_readers.find(cameraId);
@@ -422,16 +422,21 @@ namespace scopeone::core::internal
                                 {QStringLiteral("count"), count},
                                 {QStringLiteral("timeoutMs"), timeoutMs}};
             QJsonObject response;
-            if (!sendRequest(request, response, timeoutMs + kControlRequestTimeoutMs, nullptr)
-                || !responseSucceeded(response, nullptr))
+            // timeoutMs bounds each image, so the whole sequence may take count times as long. Waiting
+            // one timeout for all of it gave up on long sequences while the camera still exposed.
+            const qint64 waitMs = static_cast<qint64>(count) * timeoutMs + kControlRequestTimeoutMs;
+            frames.clear();
+            if (!sendRequest(request, response, static_cast<int>(std::min<qint64>(waitMs, INT_MAX)), nullptr, canceled))
             {
                 return false;
             }
-            frames.clear();
-            frames.reserve(static_cast<std::size_t>(count));
-            for (int first = 0; first < count; first += kImagesPerPart)
+            const bool complete = responseSucceeded(response, nullptr);
+            // The images of a sequence that stopped early lit the sample too
+            const int taken = response.value(QStringLiteral("count")).toInt();
+            frames.reserve(static_cast<std::size_t>(taken));
+            for (int first = 0; first < taken; first += kImagesPerPart)
             {
-                const int partCount = (std::min)(kImagesPerPart, count - first);
+                const int partCount = (std::min)(kImagesPerPart, taken - first);
                 QJsonObject part{{driverhost::kMessageTypeField, driverhost::kCommandSendSequenceFrames},
                                  {driverhost::kDeviceIdField, cameraId},
                                  {QStringLiteral("first"), first},
@@ -446,7 +451,7 @@ namespace scopeone::core::internal
                 }
                 frames.insert(frames.end(), partFrames.cbegin(), partFrames.cend());
             }
-            return true;
+            return complete;
         }
 
         // Starts a signal source or a DAQ session and attaches the ring DriverHost made for it
@@ -503,7 +508,8 @@ namespace scopeone::core::internal
         bool sendRequest(QJsonObject request,
                          QJsonObject& response,
                          int timeoutMs,
-                         QString* errorMessage)
+                         QString* errorMessage,
+                         const std::function<bool()>& canceled = {})
         {
             if (!m_socket
                 || m_socket->state() != QLocalSocket::ConnectedState
@@ -541,6 +547,18 @@ namespace scopeone::core::internal
             m_socket->write(driverhost::encodeMessage(request));
             m_socket->flush();
             timer.start((std::max)(1, timeoutMs));
+            // The cancel goes past the running request, which the DriverHost answers only at its end
+            QTimer cancelTimer;
+            connect(&cancelTimer, &QTimer::timeout, &loop, [&]()
+            {
+                if (!canceled()) return;
+                cancelTimer.stop();
+                QJsonObject cancel = driverhost::makeEnvelope(driverhost::kMessageKindRequest,
+                                                              driverhost::kCommandCancelSequence, m_waitingRequestId);
+                m_socket->write(driverhost::encodeMessage(cancel));
+                m_socket->flush();
+            });
+            if (canceled) cancelTimer.start(10);
             loop.exec();
 
             if (m_waitingResponse.isEmpty())
@@ -1009,14 +1027,18 @@ namespace scopeone::core::internal
             QString toLogical(const QString& id) const { return toLogicalId.value(id, id); }
         };
 
-        // The label for a single device, and the label with the number of the device for several
-        QString logicalName(qsizetype count, int index) const
+        // The label for the device a driver gives the empty id, and the label with the id the driver
+        // gives each other device. Numbering the devices in their order renamed every device after one
+        // that a driver added in the middle, and leaving the id out of a driver's only device renamed it
+        // when a second one came, as a second card in a DAQ chassis does, so presets pointed at another
+        // device or at none.
+        QString logicalName(const QString& driverId) const
         {
             if (!m_rename)
             {
                 return {};
             }
-            return count == 1 ? m_providerId : QStringLiteral("%1.%2").arg(m_providerId).arg(index + 1);
+            return driverId.isEmpty() ? m_providerId : QStringLiteral("%1.%2").arg(m_providerId, driverId);
         }
 
         QString logicalStreamId(const QString& streamId) const
@@ -1661,11 +1683,23 @@ namespace scopeone::core::internal
             return true;
         }
 
+        auto exposing(const QString& cameraId)
+        {
+            QMutexLocker locker(&m_stateMutex);
+            m_exposingCamera = cameraId.trimmed();
+            return qScopeGuard([this]()
+            {
+                QMutexLocker locker(&m_stateMutex);
+                m_exposingCamera.clear();
+            });
+        }
+
         bool snap(const QString& cameraId,
                   ImageFrame& frame,
                   int timeoutMs) override
         {
             QMutexLocker requestLocker(&m_requestMutex);
+            const auto exposed = exposing(cameraId);
             bool ok = false;
             DriverHostTransport* const worker = m_worker;
             runOnWorker([worker, &ok, &frame, cameraId, timeoutMs]()
@@ -1683,15 +1717,17 @@ namespace scopeone::core::internal
         bool snapSequence(const QString& cameraId,
                           int count,
                           std::vector<ImageFrame>& frames,
-                          int timeoutMs) override
+                          int timeoutMs,
+                          const std::function<bool()>& canceled) override
         {
             QMutexLocker requestLocker(&m_requestMutex);
+            const auto exposed = exposing(cameraId);
             bool ok = false;
             DriverHostTransport* const worker = m_worker;
             const QString id = cameraId.trimmed();
-            runOnWorker([worker, &ok, &frames, id, count, timeoutMs]()
+            runOnWorker([worker, &ok, &frames, id, count, timeoutMs, &canceled]()
             {
-                ok = worker->snapSequence(id, count, frames, (std::max)(1, timeoutMs));
+                ok = worker->snapSequence(id, count, frames, (std::max)(1, timeoutMs), canceled);
             });
             return ok;
         }
@@ -1929,7 +1965,7 @@ namespace scopeone::core::internal
                                [&normalized](const HardwareDeviceDescriptor& device)
                                {
                                    return device.kind == HardwareDeviceKind::Camera
-                                       && device.logicalId == normalized;
+                                       && device.deviceId == normalized;
                                });
         }
 
@@ -1940,7 +1976,18 @@ namespace scopeone::core::internal
                      QString* errorMessage,
                      int timeoutMs = kControlRequestTimeoutMs) const
         {
-            QMutexLocker requestLocker(&m_requestMutex);
+            // A request to the camera that takes a sequence waited for its end, on the thread that
+            // takes the halt
+            while (!m_requestMutex.tryLock(10))
+            {
+                QMutexLocker locker(&m_stateMutex);
+                if (!deviceId.isEmpty() && deviceId.trimmed() == m_exposingCamera)
+                {
+                    if (errorMessage) *errorMessage = QStringLiteral("The camera is taking images: %1").arg(deviceId);
+                    return false;
+                }
+            }
+            const std::unique_lock requestLocker(m_requestMutex, std::adopt_lock);
             QJsonObject request = fields;
             request.insert(driverhost::kMessageTypeField, type);
             if (!deviceId.isEmpty())
@@ -2111,6 +2158,8 @@ namespace scopeone::core::internal
         QList<SignalSourceDescriptor> m_signalSources;
         QList<DaqDeviceDescriptor> m_daqDevices;
         mutable QMutex m_stateMutex;
+        // The camera that takes a frame or a sequence, which holds the request mutex until its end
+        QString m_exposingCamera;
         QSet<QString> m_runningCameras;
         QHash<QString, QJsonObject> m_propertyDetails;
         QHash<QString, QString> m_propertyValues;

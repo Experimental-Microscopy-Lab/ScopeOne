@@ -494,12 +494,15 @@ namespace scopeone::core::internal
         std::vector<ConfigSetting> scopeOneRoles;
         for (const ConfigSetting& setting : startup)
         {
-            if (setting.device == HardwareConfiguration::coreDevice() && document.namesScopeOneDevice(setting.value))
+            if (setting.device == HardwareConfiguration::coreDevice()
+                && HardwareConfiguration::isDeviceRole(setting.property)
+                && document.namesScopeOneDevice(setting.value))
             {
                 scopeOneRoles.push_back(setting);
             }
         }
-        const bool filtered = document.removeScopeOneRoles();
+        const bool rolesRemoved = document.removeScopeOneRoles();
+        const bool filtered = document.removePixelSizes() || rolesRemoved;
         if (!loadConfigurationFile(*m_core, configPath, document, filtered, m_adapterSearchPaths, &errorMessage))
         {
             return false;
@@ -536,7 +539,7 @@ namespace scopeone::core::internal
                 }
 
                 scopeone::core::HardwareDeviceDescriptor descriptor;
-                descriptor.logicalId = deviceName;
+                descriptor.deviceId = deviceName;
                 descriptor.providerId = QStringLiteral("micro-manager");
                 descriptor.providerDeviceId = deviceName;
                 descriptor.name = deviceName;

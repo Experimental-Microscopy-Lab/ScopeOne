@@ -3,6 +3,7 @@
 // patterns of TestPatterns.h on an acquisition thread, as a vendor SDK delivers frames from a
 // thread of its own.
 #include "TestPatterns.h"
+#include "scopeone/Clock.h"
 
 #include "scopeone/DriverSDK.h"
 
@@ -31,11 +32,13 @@ namespace example_camera
     using scopeone::core::Hub;
     using scopeone::core::ImageFrame;
     using scopeone::core::ImagePixelFormat;
+    using scopeone::core::XYStage;
     using scopeone::core::ZStage;
 
     constexpr int kBitsPerSample = 12;
     constexpr double kMinimumExposureMs = 1.0;
     constexpr double kMaximumExposureMs = 1000.0;
+    constexpr double kXYSpeedUmPerMs = 1.0;
 
     using Clock = std::chrono::steady_clock;
 
@@ -134,13 +137,16 @@ namespace example_camera
     class ExampleCamera
     {
     public:
-        // focusUm is the position of the focus the camera looks at and light the light on its field,
-        // or null for a camera without them
+        // zUm, xUm and yUm are the positions of the Z stage and the XY stage the camera looks
+        // through and light the light on its field, or null for a camera without them
         ExampleCamera(QString id, std::shared_ptr<const TestPatterns> patterns, int sensorWidth, int sensorHeight,
-                      const std::atomic<double>* focusUm, const Light* light)
+                      const std::atomic<double>* zUm, const std::atomic<double>* xUm,
+                      const std::atomic<double>* yUm, const Light* light)
             : m_id(std::move(id))
               , m_patterns(std::move(patterns))
-              , m_focusUm(focusUm)
+              , m_zUm(zUm)
+              , m_xUm(xUm)
+              , m_yUm(yUm)
               , m_light(light)
               , m_sensorWidth(sensorWidth)
               , m_sensorHeight(sensorHeight)
@@ -334,8 +340,7 @@ namespace example_camera
             frame.bitsPerSample = kBitsPerSample;
             frame.pixelFormat = ImagePixelFormat::Mono16;
             frame.frameIndex = m_frameIndex++;
-            frame.timestampNs = static_cast<quint64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch()).count());
+            frame.timestampNs = scopeone::core::timestampNs();
             frame.sourceRoiX = roiX;
             frame.sourceRoiY = roiY;
             frame.sourceRoiWidth = roiWidth;
@@ -346,7 +351,8 @@ namespace example_camera
             // the pattern at the default exposure, and the shot noise of the sensor is drawn around it. A binned
             // pixel sums the light of binning x binning sensor pixels.
             const int sensorWidth = roiWidth * binning;
-            m_patterns->render(pattern, frame.frameIndex, m_focusUm ? m_focusUm->load() : 0.0,
+            m_patterns->render(pattern, frame.frameIndex, m_zUm ? m_zUm->load() : 0.0,
+                               m_xUm ? m_xUm->load() : 0.0, m_yUm ? m_yUm->load() : 0.0,
                                roiX * binning, roiY * binning,
                                sensorWidth, roiHeight * binning, m_intensities);
             const double scale = 16.0 * gain * exposureMs / 10.0;
@@ -382,7 +388,9 @@ namespace example_camera
 
         const QString m_id;
         const std::shared_ptr<const TestPatterns> m_patterns;
-        const std::atomic<double>* const m_focusUm;
+        const std::atomic<double>* const m_zUm;
+        const std::atomic<double>* const m_xUm;
+        const std::atomic<double>* const m_yUm;
         const Light* const m_light;
         const int m_sensorWidth;
         const int m_sensorHeight;
@@ -405,24 +413,26 @@ namespace example_camera
     };
 
     constexpr auto kCameraId = "camera";
-    constexpr auto kFocusId = "focus";
+    constexpr auto kZStageId = "zstage";
+    constexpr auto kXYStageId = "xystage";
     constexpr auto kLightId = "light";
 
     // One camera per device, and a second camera is a second device line of the cfg. The Example
     // Camera has no peripherals and is addressed with an empty device id. The Example Microscope is
-    // a hub of the camera, a focus drive, which the camera reads to see a scene in three
-    // dimensions, and a light; its calls name the camera, the focus or the light. There is one camera either way, so the
-    // camera calls do not look at the id.
-    class ExampleCameraDevice final : public Device, public Camera, public ZStage, public Hub
+    // a hub of the camera, a Z stage and an XY stage, which the camera reads to see a scene in three
+    // dimensions, and a light; its calls name the camera, the Z stage, the XY stage or the light. There is one camera
+    // either way, so the camera calls do not look at the id.
+    class ExampleCameraDevice final : public Device, public Camera, public XYStage, public ZStage, public Hub
     {
     public:
-        ExampleCameraDevice(const QString& driverId, const QString& name, int width, int height, bool withFocus)
+        ExampleCameraDevice(const QString& driverId, const QString& name, int width, int height, bool microscope)
             : m_driverId(driverId)
               , m_name(name)
-              , m_withFocus(withFocus)
-              , m_camera(withFocus ? QString::fromLatin1(kCameraId) : QString{},
+              , m_microscope(microscope)
+              , m_camera(microscope ? QString::fromLatin1(kCameraId) : QString{},
                          std::make_shared<const TestPatterns>(width, height), width, height,
-                         withFocus ? &m_focusUm : nullptr, withFocus ? &m_light : nullptr)
+                         microscope ? &m_zUm : nullptr, microscope ? &m_xUm : nullptr,
+                         microscope ? &m_yUm : nullptr, microscope ? &m_light : nullptr)
         {
         }
 
@@ -433,49 +443,100 @@ namespace example_camera
 
         QList<HardwareDeviceDescriptor> peripherals() const override
         {
-            if (!m_withFocus)
+            if (!m_microscope)
             {
                 return {};
             }
             HardwareDeviceDescriptor camera;
-            camera.logicalId = QString::fromLatin1(kCameraId);
+            camera.deviceId = QString::fromLatin1(kCameraId);
             camera.name = QStringLiteral("Camera");
             camera.kind = HardwareDeviceKind::Camera;
-            HardwareDeviceDescriptor focus;
-            focus.logicalId = QString::fromLatin1(kFocusId);
-            focus.name = QStringLiteral("Focus");
-            focus.kind = HardwareDeviceKind::ZStage;
+            HardwareDeviceDescriptor zStage;
+            zStage.deviceId = QString::fromLatin1(kZStageId);
+            zStage.name = QStringLiteral("Z Stage");
+            zStage.kind = HardwareDeviceKind::ZStage;
             HardwareDeviceDescriptor light;
-            light.logicalId = QString::fromLatin1(kLightId);
+            light.deviceId = QString::fromLatin1(kLightId);
             light.name = QStringLiteral("Light");
             light.kind = HardwareDeviceKind::Generic;
-            return {camera, focus, light};
+            HardwareDeviceDescriptor xyStage;
+            xyStage.deviceId = QString::fromLatin1(kXYStageId);
+            xyStage.name = QStringLiteral("XY Stage");
+            xyStage.kind = HardwareDeviceKind::XYStage;
+            return {camera, zStage, light, xyStage};
         }
 
-        // The focus moves at once
+        // The XY stage travels at 1 mm/s in a straight line, so frames taken on the way show it
+        // moving, and a move returns when the stage arrives, as a Micro-Manager stage returns
+        // after waitForDevice
+        void travelXY(double x, double y)
+        {
+            const double x0 = m_xUm.load();
+            const double y0 = m_yUm.load();
+            const double durationMs = std::hypot(x - x0, y - y0) / kXYSpeedUmPerMs;
+            const auto start = std::chrono::steady_clock::now();
+            for (double t = 0.0; t < durationMs;
+                 t = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count())
+            {
+                m_xUm.store(x0 + (x - x0) * t / durationMs);
+                m_yUm.store(y0 + (y - y0) * t / durationMs);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            m_xUm.store(x);
+            m_yUm.store(y);
+        }
+
+        bool getXYPosition(const QString&, double& x, double& y, QString* errorMessage) const override
+        {
+            x = m_xUm.load();
+            y = m_yUm.load();
+            return peripheralAvailable(QStringLiteral("XY stage"), errorMessage);
+        }
+
+        bool setRelativeXYPosition(const QString&, double dx, double dy, QString* errorMessage) override
+        {
+            if (!peripheralAvailable(QStringLiteral("XY stage"), errorMessage))
+            {
+                return false;
+            }
+            travelXY(m_xUm.load() + dx, m_yUm.load() + dy);
+            return true;
+        }
+
+        bool setXYPosition(const QString&, double x, double y, QString* errorMessage) override
+        {
+            if (!peripheralAvailable(QStringLiteral("XY stage"), errorMessage))
+            {
+                return false;
+            }
+            travelXY(x, y);
+            return true;
+        }
+
+        // The Z stage moves at once
         bool getZPosition(const QString&, double& z, QString* errorMessage) const override
         {
-            z = m_focusUm.load();
-            return focusAvailable(errorMessage);
+            z = m_zUm.load();
+            return peripheralAvailable(QStringLiteral("Z stage"), errorMessage);
         }
 
         bool setRelativeZPosition(const QString&, double dz, QString* errorMessage) override
         {
-            if (!focusAvailable(errorMessage))
+            if (!peripheralAvailable(QStringLiteral("Z stage"), errorMessage))
             {
                 return false;
             }
-            m_focusUm.store(m_focusUm.load() + dz);
+            m_zUm.store(m_zUm.load() + dz);
             return true;
         }
 
         bool setZPosition(const QString&, double z, QString* errorMessage) override
         {
-            if (!focusAvailable(errorMessage))
+            if (!peripheralAvailable(QStringLiteral("Z stage"), errorMessage))
             {
                 return false;
             }
-            m_focusUm.store(z);
+            m_zUm.store(z);
             return true;
         }
 
@@ -563,7 +624,7 @@ namespace example_camera
         // reports
         QStringList listProperties(const QString& deviceId) override
         {
-            if (deviceId == QLatin1String(kFocusId))
+            if (deviceId == QLatin1String(kZStageId) || deviceId == QLatin1String(kXYStageId))
             {
                 return {};
             }
@@ -577,7 +638,7 @@ namespace example_camera
 
         QString getProperty(const QString& deviceId, const QString& name, bool) override
         {
-            if (deviceId == QLatin1String(kFocusId))
+            if (deviceId == QLatin1String(kZStageId) || deviceId == QLatin1String(kXYStageId))
             {
                 return {};
             }
@@ -612,11 +673,11 @@ namespace example_camera
                          QString* errorMessage) override
         {
             TestPattern pattern = TestPattern::MovingSpot;
-            if (deviceId == QLatin1String(kFocusId))
+            if (deviceId == QLatin1String(kZStageId) || deviceId == QLatin1String(kXYStageId))
             {
                 if (errorMessage)
                 {
-                    *errorMessage = QStringLiteral("The focus has no properties");
+                    *errorMessage = QStringLiteral("The %1 has no properties").arg(deviceId);
                 }
                 return false;
             }
@@ -712,13 +773,13 @@ namespace example_camera
             return false;
         }
 
-        bool focusAvailable(QString* errorMessage) const
+        bool peripheralAvailable(const QString& name, QString* errorMessage) const
         {
-            if (!m_withFocus && errorMessage)
+            if (!m_microscope && errorMessage)
             {
-                *errorMessage = QStringLiteral("The Example Camera has no focus");
+                *errorMessage = QStringLiteral("The Example Camera has no %1").arg(name);
             }
-            return m_withFocus;
+            return m_microscope;
         }
 
         void reportPreviewState()
@@ -742,8 +803,10 @@ namespace example_camera
 
         QString m_driverId;
         QString m_name;
-        const bool m_withFocus;
-        std::atomic<double> m_focusUm{0.0};
+        const bool m_microscope;
+        std::atomic<double> m_zUm{0.0};
+        std::atomic<double> m_xUm{0.0};
+        std::atomic<double> m_yUm{0.0};
         Light m_light;
         ExampleCamera m_camera;
         QMutex m_mutex;

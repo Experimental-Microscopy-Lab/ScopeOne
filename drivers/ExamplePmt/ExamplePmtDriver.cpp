@@ -24,7 +24,9 @@ namespace example_pmt
 
     namespace
     {
-        constexpr auto kSourceId = "example.pmt";
+        constexpr auto kDriverId = "example.pmt";
+        // The id of the PMT among the devices of the driver, apart from the id of the driver
+        constexpr auto kSourceId = "pmt";
         constexpr double kTickPeriodSeconds = 1.0e-9;
         constexpr double Pi = 3.14159265358979323846;
         constexpr quint32 kPhotonCode = 1;
@@ -209,7 +211,7 @@ namespace example_pmt
                         SignalSourceDescriptor descriptor;
             descriptor.id = QString::fromLatin1(kSourceId);
             descriptor.name = QStringLiteral("Example PMT");
-            descriptor.provider = QStringLiteral("Example PMT");
+            descriptor.manufacturer = QStringLiteral("ScopeOne");
             descriptor.quantity = QStringLiteral("Photon count rate");
             descriptor.unit = QStringLiteral("counts/s");
             descriptor.streamType = SignalStreamType::TimestampedEvents;
@@ -595,7 +597,7 @@ namespace example_pmt
     public:
         HardwareProviderDescriptor descriptor() const override
         {
-            return {QString::fromLatin1(kSourceId), QStringLiteral("Example PMT"), QStringLiteral("1.0.0")};
+            return {QString::fromLatin1(kDriverId), QStringLiteral("Example PMT"), QStringLiteral("1.0.0")};
         }
 
         QList<SignalSourceDescriptor> signalSources() const override
@@ -644,7 +646,7 @@ namespace example_pmt
     public:
         QString driverId() const override
         {
-            return QString::fromLatin1(kSourceId);
+            return QString::fromLatin1(kDriverId);
         }
 
         QStringList deviceNames() const override

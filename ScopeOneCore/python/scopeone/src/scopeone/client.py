@@ -242,7 +242,7 @@ class Frame:
 
 
 class ScopeOne:
-    def __init__(self, endpoint: str = "local") -> None:
+    def __init__(self, endpoint: str = "local", client: str | None = None) -> None:
         self._transport = _make_transport(LOCAL_SERVER_NAME if endpoint == "local" else endpoint)
         self._next_request_id = 1
         # Event messages read while a response was awaited. Bounded, as a subscription that nobody
@@ -267,6 +267,9 @@ class ScopeOne:
             series = ".".join(app_version.split(".")[:2])
             raise RuntimeError(f"scopeone {__version__} does not match ScopeOne {app_version}, "
                                f"install it with: pip install \"scopeone=={series}.*\"")
+        # The action log records the operations of this connection as api:<client>
+        if client:
+            self._request({"type": "identify", "client": client})
 
     def __enter__(self):
         return self
@@ -311,8 +314,14 @@ class ScopeOne:
             "visibleLayers": list(response.get("visibleLayers", [])),
             "layerLayout": str(response.get("layerLayout", "")),
             "stageMosaic": dict(response.get("stageMosaic", {})),
+            "operation": dict(response.get("operation", {})),
             "recordingProgress": dict(response.get("recordingProgress", {})),
             "recordingWriter": dict(response.get("recordingWriter", {})),
+            "apiAccess": str(response.get("apiAccess", "")),
+            "haltReason": str(response.get("haltReason", "")),
+            "lightExposureS": float(response.get("lightExposureS", 0.0)),
+            "lightBudgetS": response.get("lightBudgetS"),
+            "watchdogS": response.get("watchdogS"),
         }
 
     def capabilities(self) -> dict:
@@ -649,6 +658,10 @@ class ScopeOne:
         response = self._request({"type": "config_groups"})
         return list(response.get("groups", []))
 
+    def channel_group(self) -> str:
+        """The configuration group whose presets are the channels, or "" when the cfg names none."""
+        return str(self._request({"type": "config_groups"}).get("channelGroup", ""))
+
     def configs(self, group: str) -> list[str]:
         response = self._request(
             {
@@ -904,12 +917,30 @@ class ScopeOne:
         response = self._request({"type": "camera_pixel_size", "camera": camera})
         return float(response["pixelSizeUm"])
 
-    def set_camera_pixel_size(self, camera: str, pixel_size_um: float) -> float:
-        """Calibrate the pixel size of camera in µm. 0 returns to the size the hardware
-        configuration gives. Returns the size in effect."""
-        response = self._request({"type": "set_camera_pixel_size", "camera": camera,
-                                  "pixelSizeUm": float(pixel_size_um)})
+    def set_camera_pixel_size(self, camera: str, pixel_size_um: float,
+                              affine: list[float] | None = None, group: str | None = None,
+                              preset: str | None = None) -> float:
+        """Write the pixel size of camera in µm at its current binning into the pixel size preset
+        of the cfg that holds for it, as Micro-Manager keeps them. Without one a preset is added
+        for the camera and, with group, for the current preset of that config group, such as the
+        objective. preset names it, or renames the one that holds. 0 removes the preset.
+        affine [a, b, c, d] also sets the camera to stage transform. Returns the size in effect."""
+        request = {"type": "set_camera_pixel_size", "camera": camera,
+                   "pixelSizeUm": float(pixel_size_um)}
+        if affine is not None:
+            request["affine"] = [float(value) for value in affine]
+        if group is not None:
+            request["group"] = group
+        if preset is not None:
+            request["preset"] = preset
+        response = self._request(request)
         return float(response["pixelSizeUm"])
+
+    def camera_stage_affine(self, camera: str) -> list[float] | None:
+        """The camera to stage transform [a, b, c, d] that maps a pixel offset from the image
+        centre to a stage move in µm, None when it is not set."""
+        response = self._request({"type": "camera_pixel_size", "camera": camera})
+        return response.get("affine")
 
     def get_roi(self, camera: str) -> tuple[int, int, int, int]:
         response = self._request(
@@ -1080,6 +1111,73 @@ class ScopeOne:
         response = self._request({"type": "cancel_stage_mosaic"})
         return dict(response.get("status", {}))
 
+    def autofocus(self, camera_id: str | None = None, z_stage_id: str | None = None, range_um: float = 10.0,
+                  step_um: float = 1.0, settle_ms: int = 150, region_px: int = 0) -> dict:
+        """Sweeps the focus over range_um around the current z, in steps of step_um and then a fifth of it,
+        and moves to the sharpest z. region_px is the side of a square at the image centre to judge by, 0
+        for the whole frame. Returns to the start z on failure.
+
+        Like the five functions below, it uses the first camera and the stage of the configuration when none
+        is given, returns its status with the result when it ends, and is ended by cancel_operation."""
+        return self._run_operation("autofocus", cameraId=camera_id, zStageId=z_stage_id, rangeUm=range_um,
+                                   stepUm=step_um, settleMs=settle_ms, regionPx=region_px)
+
+    def auto_exposure(self, camera_id: str | None = None, target: float = 0.7,
+                      max_exposure_ms: float = 1000.0) -> dict:
+        """Sets the exposure so that the 99.9th percentile of the frame comes to target, a fraction of the
+        full scale below 1. Returns to the start exposure on failure."""
+        return self._run_operation("auto_exposure", cameraId=camera_id, target=target,
+                                   maxExposureMs=max_exposure_ms)
+
+    def calibrate_stage(self, camera_id: str | None = None, xy_stage_id: str | None = None, settle_ms: int = 150,
+                        group: str | None = None, preset: str | None = None) -> dict:
+        """Moves the XY stage in x and y, measures the image shift and writes the pixel size and the camera to
+        stage transform into the cfg, which needs configure access. A new pixel size preset holds for the
+        current preset of group, such as the objective, and is named preset."""
+        return self._run_operation("calibrate_stage", cameraId=camera_id, xyStageId=xy_stage_id,
+                                   settleMs=settle_ms, group=group, preset=preset)
+
+    def center(self, x: float, y: float, camera_id: str | None = None, xy_stage_id: str | None = None) -> dict:
+        """Moves the XY stage so that pixel (x, y) of the frame comes to its centre, after calibrate_stage."""
+        return self._run_operation("center", x=x, y=y, cameraId=camera_id, xyStageId=xy_stage_id)
+
+    def correct_drift(self, camera_id: str | None = None, xy_stage_id: str | None = None,
+                      new_reference: bool = False, settle_ms: int = 150) -> dict:
+        """Moves the XY stage back to the reference frame of the camera, after calibrate_stage. The first run
+        on a camera, or one with new_reference, keeps its frame as the reference and does not move."""
+        return self._run_operation("correct_drift", cameraId=camera_id, xyStageId=xy_stage_id,
+                                   newReference=new_reference, settleMs=settle_ms)
+
+    def acquire_background(self, file: str | os.PathLike, camera_id: str | None = None, frames: int = 20,
+                           dark: bool = False) -> dict:
+        """Averages frames into a 32 bit float TIFF: a dark frame with the light sources off when dark is set,
+        or a flat field with the light as it is."""
+        return self._run_operation("acquire_background", file=os.fspath(file), cameraId=camera_id, frames=frames,
+                                   dark=dark)
+
+    def cancel_operation(self) -> dict:
+        """Cancels the autofocus or other function above that runs, which status()["operation"] reports."""
+        response = self._request({"type": "cancel_operation"})
+        return dict(response.get("status", {}))
+
+    def _run_operation(self, name: str, **parameters) -> dict:
+        given = {key: value for key, value in parameters.items() if value is not None}
+        return dict(self._request({"type": name, **given}).get("status", {}))
+
+    def episode_directory(self) -> str:
+        return str(self._request({"type": "episode_directory"}).get("directory", ""))
+
+    def set_episode_directory(self, directory: str) -> str:
+        """Records every run of the functions above as an episode in a subfolder of directory; "" stops recording."""
+        response = self._request({"type": "set_episode_directory", "directory": str(directory)})
+        return str(response.get("directory", ""))
+
+    def halt(self, reason: str = "") -> str:
+        """Stop everything and turn the light off. Only the operator can reset the halt, in ScopeOne.
+        Returns the reason ScopeOne keeps."""
+        response = self._request({"type": "halt", "reason": reason})
+        return str(response.get("haltReason", ""))
+
     def processing_state(self) -> dict:
         response = self._request({"type": "processing_modules"})
         return {
@@ -1238,6 +1336,11 @@ class ScopeOne:
             request["since"] = since
         return list(self._request(request)["entries"])
 
+    def comment(self, text: str) -> None:
+        """Adds a comment to the action log, such as what was seen and why an action was taken. It is
+        saved with the experiments recorded after it."""
+        self._request({"type": "comment", "text": text})
+
     def log(self, since: str | None = None, after: int | None = None) -> list[dict]:
         request = {"type": "log"}
         if since is not None:
@@ -1304,6 +1407,24 @@ class ScopeOne:
             }
         )
         return self._experiment_status_result(response)
+
+    def pause_experiment(self, experiment_id: str, paused: bool = True) -> dict:
+        """Hold the running experiment before its next event, or go on with paused=False. The
+        start times of the later events move by the time the pause lasts."""
+        response = self._request(
+            {
+                "type": "pause_experiment",
+                "experimentId": experiment_id,
+                "paused": bool(paused),
+            }
+        )
+        return self._experiment_status_result(response)
+
+    def snap(self, camera: str = "All", timeout_ms: int = 120000):
+        """Take one new frame of each camera, as the Snap button does, and return it as a
+        RecordingSession, which also appears in the gallery."""
+        response = self._request({"type": "snap", "camera": camera, "timeoutMs": timeout_ms})
+        return RecordingSession(self, str(response["sessionId"]))
 
     def record(
         self,
@@ -1383,13 +1504,13 @@ class ScopeOne:
         response = self._request(request)
         return self._frame_result_from_mapping_response(response)
 
-    def latest_raw_frame(self, camera: str) -> Frame:
-        response = self._request(
-            {
-                "type": "latest_raw_frame",
-                "camera": camera,
-            }
-        )
+    def latest_raw_frame(self, camera: str, position: int | None = None) -> Frame:
+        """With position, the last frame taken at that index of plan.positions in the running or the
+        last experiment."""
+        request = {"type": "latest_raw_frame", "camera": camera}
+        if position is not None:
+            request["position"] = position
+        response = self._request(request)
         return self._frame_result_from_mapping_response(response)
 
     def layer_frame(self, layer_key: str) -> Frame:
@@ -1568,6 +1689,7 @@ class ScopeOne:
             "experimentId": str(response["experimentId"]),
             "state": str(response["state"]),
             "cancelRequested": bool(response.get("cancelRequested", False)),
+            "paused": bool(response.get("paused", False)),
             "document": dict(response["document"]),
         }
         if "sessionId" in response:

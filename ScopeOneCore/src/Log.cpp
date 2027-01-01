@@ -3,6 +3,7 @@
 #include <QDebug>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QMutex>
 #include <QMutexLocker>
 
@@ -61,13 +62,19 @@ namespace scopeone::core
         bool opened = false;
         {
             QMutexLocker locker(&g_mutex);
-            g_directory = directory;
-            QDir().mkpath(directory);
-            const QString path = QDir(directory).filePath(QStringLiteral("ScopeOne.log"));
-            const QString previous = QDir(directory).filePath(QStringLiteral("ScopeOne.previous.log"));
-            QFile::remove(previous);
-            QFile::rename(path, previous);
-            g_file.setFileName(path);
+            // A log is kept a year, as Micro-Manager keeps its CoreLogs for a set number of days, so
+            // that what was done with the microscope can still be read long after
+            const QDateTime expiry = QDateTime::currentDateTime().addYears(-1);
+            for (const QFileInfo& entry : QDir(directory).entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot))
+            {
+                if (entry.lastModified() < expiry)
+                {
+                    entry.isDir() ? QDir(entry.filePath()).removeRecursively() : QFile::remove(entry.filePath());
+                }
+            }
+            g_directory = QDir(directory).filePath(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMddHHmmss")));
+            QDir().mkpath(g_directory);
+            g_file.setFileName(QDir(g_directory).filePath(QStringLiteral("ScopeOne.log")));
             opened = g_file.open(QIODevice::WriteOnly | QIODevice::Text);
         }
         instance();
@@ -99,8 +106,11 @@ namespace scopeone::core
             if (g_file.isOpen())
             {
                 // Flushed at once, so the lines before a crash are in the file
+                // Local time with its offset, as a time without it could not be matched with the UTC
+                // times of actions.jsonl
+                const QDateTime local = entry.time.toOffsetFromUtc(entry.time.toLocalTime().offsetFromUtc());
                 g_file.write(QStringLiteral("%1 %2 [%3] %4\n")
-                                 .arg(entry.time.toLocalTime().toString(Qt::ISODateWithMs), level, source, message)
+                                 .arg(local.toString(Qt::ISODateWithMs), level, source, message)
                                  .toUtf8());
                 g_file.flush();
             }

@@ -53,7 +53,10 @@ namespace scopeone::core
 
     struct SCOPEONE_SDK_EXPORT HardwareDeviceDescriptor
     {
-        QString logicalId;
+        // The id of the device. A driver gives each of its devices an id that does not change between
+        // versions of the driver, and the empty id to a device that is its only one; ScopeOne then names
+        // the device <label>.<id>, or <label> for the empty id, after the label of its cfg line.
+        QString deviceId;
         QString providerId;
         QString providerDeviceId;
         QString hardwareId;

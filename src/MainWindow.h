@@ -130,6 +130,7 @@ namespace scopeone::ui
         void handleCloseSaveFinished(
             const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session);
         void showSaveResult(const scopeone::core::ScopeOneCore::RecordingSessionData& session);
+        void snap(const QString& target);
         void loadConfigurationFromDialog();
         void openHardwareConfiguration(bool roles = false);
         void loadConfigurationPath(const QString& configPath);
@@ -200,6 +201,7 @@ namespace scopeone::ui
         QLabel* m_statusPreviewLabel{nullptr};
         QLabel* m_statusProcessingLabel{nullptr};
         QLabel* m_statusRecordingLabel{nullptr};
+        QLabel* m_statusHaltLabel{nullptr};
         QProgressBar* m_imageOpenProgress{nullptr};
         QTimer* m_statusMessageTimer{nullptr};
         QTimer* m_cursorRefreshTimer{nullptr};

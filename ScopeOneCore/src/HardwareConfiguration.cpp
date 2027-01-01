@@ -58,13 +58,18 @@ namespace scopeone::core
             {
                 return tokens == 4 || tokens == 3 ? tokens : 0;
             }
-            if (command == QStringLiteral("Parent") || command == QStringLiteral("PixelSize_um"))
+            if (command == QStringLiteral("Parent") || command == QStringLiteral("PixelSize_um")
+                || command == QStringLiteral("FocusDirection"))
             {
                 return tokens == 3 ? 3 : 0;
             }
             if (command == QStringLiteral("ConfigPixelSize"))
             {
                 return tokens == 5 ? 5 : 0;
+            }
+            if (command == QStringLiteral("PixelSizeAffine"))
+            {
+                return tokens == 8 ? 8 : 0;
             }
             if (command == QStringLiteral("ConfigGroup"))
             {
@@ -87,6 +92,10 @@ namespace scopeone::core
             if (command == QStringLiteral("ScopeOneLimit"))
             {
                 return 5;
+            }
+            if (command == QStringLiteral("ScopeOneLightBudget") || command == QStringLiteral("ScopeOneWatchdog"))
+            {
+                return 2;
             }
             return 0;
         }
@@ -111,6 +120,24 @@ namespace scopeone::core
     QString HardwareConfiguration::coreDevice()
     {
         return QStringLiteral("Core");
+    }
+
+    bool HardwareConfiguration::isReservedLabel(const QString& label)
+    {
+        // A dot separates the label from the id of a subdevice, so a label A.B read as subdevice B
+        // of A, and removing A removed the lines of A.B
+        return label.compare(coreDevice(), Qt::CaseInsensitive) == 0
+               || label.compare(QStringLiteral("All"), Qt::CaseInsensitive) == 0
+               || label.contains(QLatin1Char('.'));
+    }
+
+    bool HardwareConfiguration::isDeviceRole(const QString& role)
+    {
+        static const QStringList roles{QStringLiteral("Camera"), QStringLiteral("XYStage"),
+                                       QStringLiteral("Focus"), QStringLiteral("Shutter"),
+                                       QStringLiteral("AutoFocus"), QStringLiteral("SLM"),
+                                       QStringLiteral("Galvo")};
+        return roles.contains(role);
     }
 
     bool HardwareConfiguration::isValidField(const QString& value, bool allowComma)
@@ -198,10 +225,14 @@ namespace scopeone::core
             {QStringLiteral("ConfigGroup"), Kind::ConfigGroup},
             {QStringLiteral("ConfigPixelSize"), Kind::ConfigPixelSize},
             {QStringLiteral("PixelSize_um"), Kind::PixelSizeUm},
+            {QStringLiteral("PixelSizeAffine"), Kind::PixelSizeAffine},
+            {QStringLiteral("FocusDirection"), Kind::FocusDirection},
             {QStringLiteral("ScopeOneDevice"), Kind::ScopeOneDevice},
             {QStringLiteral("ScopeOneProperty"), Kind::ScopeOneProperty},
             {QStringLiteral("ScopeOneConfigGroup"), Kind::ScopeOneConfigGroup},
-            {QStringLiteral("ScopeOneLimit"), Kind::ScopeOneLimit}};
+            {QStringLiteral("ScopeOneLimit"), Kind::ScopeOneLimit},
+            {QStringLiteral("ScopeOneLightBudget"), Kind::ScopeOneLightBudget},
+            {QStringLiteral("ScopeOneWatchdog"), Kind::ScopeOneWatchdog}};
         const auto kind = std::find_if(kinds.cbegin(), kinds.cend(),
                                        [&](const auto& entry) { return entry.first == command; });
         if (kind == kinds.cend())
@@ -210,7 +241,8 @@ namespace scopeone::core
         }
         QStringList fields;
         if (kind->second == Kind::ScopeOneDevice || kind->second == Kind::ScopeOneProperty
-            || kind->second == Kind::ScopeOneConfigGroup || kind->second == Kind::ScopeOneLimit)
+            || kind->second == Kind::ScopeOneConfigGroup || kind->second == Kind::ScopeOneLimit
+            || kind->second == Kind::ScopeOneLightBudget || kind->second == Kind::ScopeOneWatchdog)
         {
             const int count = scopeOneFieldCount(command, commas);
             if (count > 0)
@@ -305,6 +337,20 @@ namespace scopeone::core
         return properties;
     }
 
+    QHash<QString, int> HardwareConfiguration::focusDirections() const
+    {
+        QHash<QString, int> directions;
+        for (const Line& line : m_lines)
+        {
+            if (line.kind == Kind::FocusDirection)
+            {
+                const int sign = line.fields[2].toInt();
+                directions.insert(line.fields[1], sign > 0 ? 1 : (sign < 0 ? -1 : 0));
+            }
+        }
+        return directions;
+    }
+
     QString HardwareConfiguration::role(const QString& role) const
     {
         // System/Startup is applied after Property lines, even when it appears earlier in the file.
@@ -338,18 +384,25 @@ namespace scopeone::core
         bool removed = false;
         removeLines([&](const Line& line)
         {
+            // Only the roles hold device ids. A ChannelGroup or AutoShutter value that read like a
+            // device label was removed with the roles.
             QString value;
-            if (line.kind == Kind::Property && line.fields[1] == coreDevice())
+            if (line.kind == Kind::Property && line.fields[1] == coreDevice() && isDeviceRole(line.fields[2]))
             {
                 value = line.fields[3];
             }
             else if (line.kind == Kind::ConfigGroup && line.fields.size() >= 6
                      && line.fields[1] == QStringLiteral("System") && line.fields[2] == QStringLiteral("Startup")
-                     && line.fields[3] == coreDevice())
+                     && line.fields[3] == coreDevice() && isDeviceRole(line.fields[4]))
             {
                 value = line.fields[5];
             }
-            const bool match = namesScopeOneDevice(value);
+            // MMCore refuses the FocusDirection of a device it does not know
+            if (line.kind == Kind::FocusDirection)
+            {
+                value = line.fields[1];
+            }
+            const bool match = !value.isEmpty() && namesScopeOneDevice(value);
             removed = removed || match;
             return match;
         });
@@ -368,7 +421,7 @@ namespace scopeone::core
             {
                 continue;
             }
-            const bool used = microManagerLabels.contains(line.fields[1])
+            const bool used = microManagerLabels.contains(line.fields[1]) || isReservedLabel(line.fields[1])
                 || std::any_of(devices.cbegin(), devices.cend(),
                                [&](const ScopeOneDevice& existing) { return existing.label == line.fields[1]; });
             if (!used)
@@ -501,6 +554,31 @@ namespace scopeone::core
         return limits;
     }
 
+    std::optional<double> HardwareConfiguration::seconds(Kind kind) const
+    {
+        std::optional<double> value;
+        for (const Line& line : m_lines)
+        {
+            bool ok = false;
+            const double seconds = line.kind == kind ? line.fields[1].toDouble(&ok) : 0.0;
+            if (ok && std::isfinite(seconds) && seconds > 0.0)
+            {
+                value = seconds;
+            }
+        }
+        return value;
+    }
+
+    std::optional<double> HardwareConfiguration::lightBudgetS() const
+    {
+        return seconds(Kind::ScopeOneLightBudget);
+    }
+
+    std::optional<double> HardwareConfiguration::watchdogS() const
+    {
+        return seconds(Kind::ScopeOneWatchdog);
+    }
+
     QStringList HardwareConfiguration::rejectedLines() const
     {
         QStringList rejected;
@@ -515,6 +593,11 @@ namespace scopeone::core
                 {
                     rejected.append(QStringLiteral("%1 (label of a Micro-Manager device)").arg(line.fields[1]));
                     // Its ScopeOneProperty lines are not reported again as lines without a device
+                    labels.append(line.fields[1]);
+                }
+                else if (isReservedLabel(line.fields[1]))
+                {
+                    rejected.append(QStringLiteral("%1 (reserved label, or a dot in the label)").arg(line.fields[1]));
                     labels.append(line.fields[1]);
                 }
                 else if (labels.contains(line.fields[1]))
@@ -578,20 +661,23 @@ namespace scopeone::core
     {
         // A Core role left naming the removed device reached MMCore on the next load, which failed
         // the whole configuration on the unknown label
+        // The lines of the device and of its subdevices, <label>.<id>. The presets, light sources and
+        // limits of a subdevice were kept and pointed at a device that no longer existed.
         const auto namesDevice = [&](const QString& value)
         { return value == label || value.startsWith(label + QLatin1Char('.')); };
         removeLines([&](const Line& line)
         {
             return (line.kind == Kind::Property && line.fields[1] == coreDevice()
-                    && namesDevice(line.fields[3]))
+                    && isDeviceRole(line.fields[2]) && namesDevice(line.fields[3]))
                    || (line.kind == Kind::ConfigGroup && line.fields.size() >= 6
                        && line.fields[1] == QStringLiteral("System") && line.fields[2] == QStringLiteral("Startup")
-                       && line.fields[3] == coreDevice() && namesDevice(line.fields[5]))
+                       && line.fields[3] == coreDevice() && isDeviceRole(line.fields[4])
+                       && namesDevice(line.fields[5]))
                    || (line.kind == Kind::ScopeOneDevice && line.fields[1] == label)
-                   || (line.kind == Kind::ScopeOneProperty && line.fields[1] == label)
-                   || (line.kind == Kind::ScopeOneConfigGroup && line.fields[3] == label)
-                   || (line.kind == Kind::ScopeOneLightSource && line.fields[2] == label)
-                   || (line.kind == Kind::ScopeOneLimit && line.fields[1] == label);
+                   || (line.kind == Kind::ScopeOneProperty && namesDevice(line.fields[1]))
+                   || (line.kind == Kind::ScopeOneConfigGroup && namesDevice(line.fields[3]))
+                   || (line.kind == Kind::ScopeOneLightSource && namesDevice(line.fields[2]))
+                   || (line.kind == Kind::ScopeOneLimit && namesDevice(line.fields[1]));
         });
     }
 
@@ -772,6 +858,99 @@ namespace scopeone::core
             return (line.kind == Kind::ScopeOneLightSource && line.fields[1] == name)
                    || (line.kind == Kind::MalformedLightSource && line.fields[0] == name);
         });
+    }
+
+    QList<HardwareConfiguration::PixelSize> HardwareConfiguration::pixelSizes() const
+    {
+        QList<PixelSize> presets;
+        for (const Line& line : m_lines)
+        {
+            if (line.kind != Kind::ConfigPixelSize && line.kind != Kind::PixelSizeUm
+                && line.kind != Kind::PixelSizeAffine)
+            {
+                continue;
+            }
+            auto preset = std::find_if(presets.begin(), presets.end(),
+                                       [&](const PixelSize& p) { return p.name == line.fields[1]; });
+            if (preset == presets.end())
+            {
+                presets.append({line.fields[1], {}, 0.0, std::nullopt});
+                preset = presets.end() - 1;
+            }
+            if (line.kind == Kind::ConfigPixelSize)
+            {
+                preset->settings.append({line.fields[2], line.fields[3], line.fields[4]});
+            }
+            else if (line.kind == Kind::PixelSizeUm)
+            {
+                preset->pixelSizeUm = line.fields[2].toDouble();
+            }
+            else
+            {
+                std::array<double, 6> affine{};
+                for (int i = 0; i < 6; ++i)
+                {
+                    affine[i] = line.fields[2 + i].toDouble();
+                }
+                preset->affine = affine;
+            }
+        }
+        return presets;
+    }
+
+    // The lines of a preset in the order Micro-Manager writes them, at the place of its first line
+    void HardwareConfiguration::setPixelSize(const PixelSize& pixelSize)
+    {
+        qsizetype at = removeLines([&](const Line& line)
+        {
+            return (line.kind == Kind::ConfigPixelSize || line.kind == Kind::PixelSizeUm
+                    || line.kind == Kind::PixelSizeAffine) && line.fields[1] == pixelSize.name;
+        });
+        if (at < 0)
+        {
+            const qsizetype last = lastLine([](const Line& line)
+            {
+                return line.kind == Kind::ConfigPixelSize || line.kind == Kind::PixelSizeUm
+                       || line.kind == Kind::PixelSizeAffine;
+            });
+            at = last < 0 ? m_lines.size() : last + 1;
+        }
+        const auto number = [](double value) { return QString::number(value, 'g', QLocale::FloatingPointShortest); };
+        for (const ConfigSetting& setting : pixelSize.settings)
+        {
+            insertLine(at++, {QStringLiteral("ConfigPixelSize"), pixelSize.name, setting.device, setting.property,
+                              setting.value});
+        }
+        insertLine(at++, {QStringLiteral("PixelSize_um"), pixelSize.name, number(pixelSize.pixelSizeUm)});
+        if (pixelSize.affine)
+        {
+            QStringList fields{QStringLiteral("PixelSizeAffine"), pixelSize.name};
+            for (const double value : *pixelSize.affine)
+            {
+                fields.append(number(value));
+            }
+            insertLine(at, fields);
+        }
+    }
+
+    void HardwareConfiguration::removePixelSize(const QString& name)
+    {
+        removeLines([&](const Line& line)
+        {
+            return (line.kind == Kind::ConfigPixelSize || line.kind == Kind::PixelSizeUm
+                    || line.kind == Kind::PixelSizeAffine) && line.fields[1] == name;
+        });
+    }
+
+    bool HardwareConfiguration::removePixelSizes()
+    {
+        // The other PixelSize lines of Micro-Manager 2 name a preset too, and MMCore rejects them
+        // without their ConfigPixelSize lines
+        return removeLines([](const Line& line)
+        {
+            return line.kind == Kind::ConfigPixelSize || line.kind == Kind::PixelSizeUm
+                   || line.kind == Kind::PixelSizeAffine || line.text.trimmed().startsWith("PixelSize");
+        }) >= 0;
     }
 
     void HardwareConfiguration::setLimit(const Limit& limit)

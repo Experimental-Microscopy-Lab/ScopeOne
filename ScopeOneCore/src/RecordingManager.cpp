@@ -1,4 +1,5 @@
 #include "internal/RecordingManager.h"
+#include "scopeone/Clock.h"
 
 #include <scopewriter/ScopeWriter.h>
 
@@ -24,6 +25,7 @@
 #include <deque>
 #include <filesystem>
 #include <limits>
+#include <numeric>
 #include <thread>
 #include <utility>
 
@@ -109,11 +111,6 @@ namespace scopeone::core::internal
         QString sessionOutputDir(const QString& saveDir, const QString& baseName)
         {
             return QDir(saveDir).filePath(baseName.trimmed());
-        }
-
-        quint64 currentTimestampNs()
-        {
-            return static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) * 1000000ull;
         }
 
         QString displayOutputPath(const QString& path)
@@ -593,6 +590,10 @@ namespace scopeone::core::internal
                         const ChannelSetting& channel = plan.channels[index];
                         const std::string prefix = "Channel" + std::to_string(index) + ".";
                         channelInfo[prefix + "Preset"] = channel.preset.toStdString();
+                        if (!channel.group.isEmpty())
+                        {
+                            channelInfo[prefix + "Group"] = channel.group.toStdString();
+                        }
                         channelInfo[prefix + "ExposureMs"] = std::to_string(
                             channel.exposureMs > 0.0 ? channel.exposureMs : plan.exposureMs);
                         channelInfo[prefix + "ZOffsetUm"] = std::to_string(channel.zOffsetUm);
@@ -668,7 +669,12 @@ namespace scopeone::core::internal
                         metadata.positionXUm = event->x;
                         metadata.positionYUm = event->y;
                     }
-                    if (event->hasZ)
+                    // The focus the image was taken at, which follows the autofocus, else the planned Z
+                    if (event->focusZUm)
+                    {
+                        metadata.positionZUm = *event->focusZUm;
+                    }
+                    else if (event->hasZ)
                     {
                         metadata.positionZUm = event->z;
                     }
@@ -725,6 +731,7 @@ namespace scopeone::core::internal
         QString metadataFileName;
         CameraSettings camera;
         double pixelSizeUm{0.0};
+        QFuture<std::optional<QPointF>> startXY;
         std::unique_ptr<SaveBackend> backend;
         quint64 acquisitionStartTimestampNs{0};
         int width{0};
@@ -770,6 +777,13 @@ namespace scopeone::core::internal
         if (m_mdaState.manager)
         {
             m_mdaState.manager->cancelAndWait();
+        }
+        // The end signal of the sequence is queued and not delivered during teardown, so the
+        // recording waiting for it is finished here, before the writers stop
+        if (m_captureState.isRecording && m_mdaState.sequenceRunning)
+        {
+            m_mdaState.sequenceRunning = false;
+            finishAfterSequence(ExperimentRunState::Canceled);
         }
         stopStreamingOutputs();
         m_finalizationThreadPool.waitForDone();
@@ -928,6 +942,7 @@ namespace scopeone::core::internal
         m_captureState.lastFrameIndex.clear();
         m_captureState.framesCapturedThisBurst.clear();
         m_captureState.framesCapturedTotal.clear();
+        m_positionFrames.clear();
         for (const QString& cameraId : m_captureState.activeCameraIds)
         {
             m_captureState.framesCapturedThisBurst[cameraId] = 0;
@@ -940,6 +955,24 @@ namespace scopeone::core::internal
 
         m_mdaState.plan = plan;
         m_mdaState.hasLastEvent = false;
+    }
+
+    // The XY stage position when the recording starts, written with the frames whose event does not
+    // move the stage, as Micro-Manager records the stage position of every image. The writers wait
+    // for it, as reading it on the GUI thread held the window for a slow stage.
+    QFuture<std::optional<QPointF>> RecordingManager::readStartXY(const ExperimentPlan& plan)
+    {
+        const QString stage = m_hardwareRuntime->defaultXYStage();
+        if (!plan.positions.empty() || stage.isEmpty())
+        {
+            return {};
+        }
+        return QtConcurrent::run(&m_finalizationThreadPool, [runtime = m_hardwareRuntime, stage]()
+        {
+            double x = 0.0;
+            double y = 0.0;
+            return runtime->getXYPosition(stage, x, y) ? std::optional<QPointF>(QPointF(x, y)) : std::nullopt;
+        });
     }
 
     // Prepares a fresh session object for the next recording
@@ -962,7 +995,7 @@ namespace scopeone::core::internal
         m_activeSession->setCameraPixelSizesUm(cameraPixelSizesUm);
         m_activeSession->setCameraSettings(cameraSettings);
         m_activeSession->prepareForSave(plan.streamToDisk, recordedMaxBytes());
-        m_activeSession->setStartedTimestampNs(currentTimestampNs());
+        m_activeSession->setStartedTimestampNs(timestampNs());
         m_activeSession->setRunState(ExperimentRunState::Running);
     }
 
@@ -986,7 +1019,7 @@ namespace scopeone::core::internal
         {
             state = ExperimentRunState::Failed;
         }
-        m_activeSession->setRunState(state, currentTimestampNs(), finalError);
+        m_activeSession->setRunState(state, timestampNs(), finalError);
 
         if (!m_captureState.streamToDisk)
         {
@@ -1053,6 +1086,7 @@ namespace scopeone::core::internal
             return false;
         }
         const bool splitByCamera = m_captureState.activeCameraIds.size() > 1;
+        const QFuture<std::optional<QPointF>> startXY = readStartXY(plan);
         for (const QString& cameraId : m_captureState.activeCameraIds)
         {
             auto output = std::make_shared<CameraOutput>();
@@ -1071,6 +1105,7 @@ namespace scopeone::core::internal
                                                               outputInfo.metadataFileName,
                                                               paths.rawPath);
             output->acquisitionStartTimestampNs = acquisitionStartTimestampNs;
+            output->startXY = startXY;
             output->camera = m_activeSession->cameraSettings(cameraId);
             output->pixelSizeUm = m_activeSession->cameraPixelSizeUm(cameraId);
             if (requiresFrameInfo(plan.format))
@@ -1340,10 +1375,21 @@ namespace scopeone::core::internal
             return false;
         }
 
+        // A plan without positions wrote no stage position, so its files did not say where the
+        // sample was imaged
+        AcquisitionEvent event = task.event;
+        if (const std::optional<QPointF> start = output.startXY.isValid() ? output.startXY.result() : std::nullopt;
+            start && !event.hasXY)
+        {
+            event.hasXY = true;
+            event.x = start->x();
+            event.y = start->y();
+        }
+
         if (!backend->appendRaw(payload.data(),
                                 payload.byteCount,
                                 task.frame,
-                                task.hasEvent ? &task.event : nullptr))
+                                task.hasEvent ? &event : nullptr))
         {
             errorMessage = QStringLiteral("Failed writing raw frame for %1: %2")
                            .arg(output.cameraId)
@@ -1379,13 +1425,12 @@ namespace scopeone::core::internal
 
         for (ChannelSetting& channel : plan.channels)
         {
-            channel.presetSettings = m_hardwareRuntime->configSettings(plan.channelGroup,
+            channel.presetSettings = m_hardwareRuntime->configSettings(channelGroupOf(plan, channel),
                                                                              channel.preset);
+            channel.shutter = m_hardwareRuntime->configShutter(channelGroupOf(plan, channel), channel.preset);
         }
 
         const bool usesMda = planNeedsMdaEvents(plan, static_cast<bool>(m_mdaHook));
-        // A single camera without MDA events records preview frames at the requested interval
-        const bool streamsMda = plan.cameraIds.size() == 1 && !usesMda;
         if (m_mdaState.manager && m_mdaState.manager->isRunning())
         {
             qWarning().noquote() << "Previous MDA acquisition is still running";
@@ -1484,9 +1529,6 @@ namespace scopeone::core::internal
         m_captureState.elapsedTimer.start();
         m_captureState.isRecording = true;
         m_mdaState.usingMda = usesMda;
-        m_mdaState.streamMda = streamsMda;
-        m_mdaState.streamIntervalMs = streamsMda ? plan.mdaIntervalMs : 0.0;
-        m_mdaState.lastStreamCaptureMs = streamsMda ? static_cast<qint64>(-m_mdaState.streamIntervalMs) : 0;
         m_captureState.phase = usesMda
                                    ? kRecordingPhaseRecordingMda
                                    : (m_captureState.burstMode
@@ -1503,13 +1545,9 @@ namespace scopeone::core::internal
 
         if (usesMda)
         {
-            QString mdaError;
-            if (!startMdaCapture(&mdaError))
+            if (!startMdaCapture())
             {
-                finishRecording(ExperimentRunState::Failed,
-                                mdaError.isEmpty()
-                                    ? QStringLiteral("Failed to start MDA capture")
-                                    : mdaError);
+                finishRecording(ExperimentRunState::Failed, QStringLiteral("Failed to start MDA capture"));
                 return false;
             }
         }
@@ -1522,10 +1560,48 @@ namespace scopeone::core::internal
         finishRecording(ExperimentRunState::Canceled);
     }
 
+    void RecordingManager::setPaused(bool paused)
+    {
+        if (m_mdaState.manager)
+        {
+            m_mdaState.manager->setPaused(paused);
+        }
+    }
+
+    bool RecordingManager::isPaused() const
+    {
+        return m_captureState.isRecording && m_mdaState.usingMda && m_mdaState.manager
+            && m_mdaState.manager->isPaused();
+    }
+
+    void RecordingManager::finishAfterSequence(ExperimentRunState state, const QString& errorMessage)
+    {
+        if (m_mdaState.pendingFinish)
+        {
+            const auto [pendingState, pendingError] = *std::exchange(m_mdaState.pendingFinish, std::nullopt);
+            finishRecording(pendingState, pendingError);
+            return;
+        }
+        finishRecording(state, errorMessage);
+    }
+
     // Finalizes one active recording with an explicit terminal state
     void RecordingManager::finishRecording(ExperimentRunState state, const QString& errorMessage)
     {
         if (!m_captureState.isRecording) return;
+        // A sequence goes on with its camera and stages until its current event or hardware sequence
+        // ends, so ending the recording at once closed the files and started the preview while it
+        // still exposed. The recording ends when the sequence reports its end, as pymmcore-plus
+        // finishes the teardown before it reports the end of a run.
+        if (m_mdaState.usingMda && m_mdaState.sequenceRunning)
+        {
+            if (!m_mdaState.pendingFinish)
+            {
+                m_mdaState.pendingFinish = std::make_pair(state, errorMessage);
+            }
+            m_mdaState.manager->requestCancel();
+            return;
+        }
 
         const bool streamToDisk = m_captureState.streamToDisk;
         const QStringList activeCameraIds = m_captureState.activeCameraIds;
@@ -1543,10 +1619,6 @@ namespace scopeone::core::internal
         if (m_hardwareRuntime)
         {
             m_hardwareRuntime->setRecordingFrameDeliveryEnabled(activeCameraIds, false);
-        }
-        if (m_mdaState.usingMda && m_mdaState.manager && m_mdaState.manager->isRunning())
-        {
-            m_mdaState.manager->requestCancel();
         }
         if (m_hardwareRuntime)
         {
@@ -1740,16 +1812,18 @@ namespace scopeone::core::internal
             hasXY = m_mdaState.lastEvent.hasXY;
             x = m_mdaState.lastEvent.x;
             y = m_mdaState.lastEvent.y;
-            hasZ = m_mdaState.lastEvent.hasZ;
-            z = m_mdaState.lastEvent.z;
+            hasZ = m_mdaState.lastEvent.hasZ || m_mdaState.lastEvent.focusZUm.has_value();
+            z = m_mdaState.lastEvent.focusZUm.value_or(m_mdaState.lastEvent.z);
         }
 
         qint64 waitRemainingMs = 0;
         if (m_captureState.waitingBetweenBursts)
         {
             const qint64 waitedMs = m_captureState.elapsedTimer.elapsed() - m_captureState.lastBurstEndMs;
-            const qint64 burstIntervalMs = static_cast<qint64>(m_captureState.burstIntervalMs);
-            waitRemainingMs = (std::max)(0ll, burstIntervalMs - waitedMs);
+            // The bursts of a sequence start at fixed times from the start of the first
+            const qint64 waitMs = m_mdaState.usingMda ? m_mdaState.burstWaitMs
+                                                      : static_cast<qint64>(m_captureState.burstIntervalMs);
+            waitRemainingMs = (std::max<qint64>)(0, waitMs - waitedMs);
         }
 
         emit progressChanged(m_captureState.phase,
@@ -1875,7 +1949,7 @@ namespace scopeone::core::internal
         frame.cameraId = frame.cameraId.trimmed();
         if (frame.timestampNs == 0)
         {
-            frame.timestampNs = currentTimestampNs();
+            frame.timestampNs = timestampNs();
         }
         const QString& cameraId = frame.cameraId;
 
@@ -1893,22 +1967,6 @@ namespace scopeone::core::internal
                                        : (m_captureState.burstMode
                                               ? kRecordingPhaseRecordingBurst
                                               : kRecordingPhaseRecording);
-            if (m_mdaState.streamMda && m_mdaState.streamIntervalMs > 0.0)
-            {
-                m_mdaState.lastStreamCaptureMs = m_captureState.elapsedTimer.elapsed() - static_cast<qint64>(m_mdaState.
-                    streamIntervalMs);
-            }
-        }
-
-        if (m_mdaState.streamMda && m_mdaState.streamIntervalMs > 0.0)
-        {
-            const qint64 now = m_captureState.elapsedTimer.elapsed();
-            const qint64 intervalMs = static_cast<qint64>(m_mdaState.streamIntervalMs);
-            if (intervalMs > 0 && (now - m_mdaState.lastStreamCaptureMs) < intervalMs)
-            {
-                return;
-            }
-            m_mdaState.lastStreamCaptureMs = now;
         }
 
         if (!m_mdaState.usingMda
@@ -1920,7 +1978,6 @@ namespace scopeone::core::internal
 
         const quint64 previousFrameIndex = m_captureState.lastFrameIndex.value(cameraId, 0);
         if (!m_mdaState.usingMda
-            && !(m_mdaState.streamMda && m_mdaState.streamIntervalMs > 0.0)
             && m_captureState.framesCapturedThisBurst.value(cameraId, 0) > 0
             && frame.frameIndex - previousFrameIndex > 1)
         {
@@ -1960,7 +2017,6 @@ namespace scopeone::core::internal
         const AcquisitionEvent* writeEvent = packet.hasEvent
                                                  ? &packet.event
                                                  : (!m_mdaState.usingMda ? &previewEvent : nullptr);
-
         if (m_captureState.streamToDisk)
         {
             if (!enqueueFrame(frame, writeEvent))
@@ -1973,6 +2029,10 @@ namespace scopeone::core::internal
             m_activeSession->appendImageFrame(frame);
         }
         m_captureState.lastFrameIndex[cameraId] = frame.frameIndex;
+        if (packet.hasEvent && !m_mdaState.plan.positions.empty())
+        {
+            m_positionFrames.insert({cameraId, packet.event.positionIndex}, frame);
+        }
 
         if (!m_mdaState.usingMda)
         {
@@ -1999,14 +2059,28 @@ namespace scopeone::core::internal
         m_activeSession->appendEventRecord(record);
     }
 
-    // Converts one completed MDA event into metadata and recording frame packets
+    // Counts an event toward its time point. The time point is reported once the frames of its
+    // last event are taken in, so a client woken by it finds them. The index counts on over bursts
+    // as the files do: a burst's own index starts at 0.
+    void RecordingManager::countMdaEvent(const AcquisitionEvent& event)
+    {
+        ++m_mdaState.eventsDone;
+        if (--m_mdaState.eventsLeftPerTimePoint[event.timeIndex] == 0)
+        {
+            emit timePointFinished(event.burstIndex * m_mdaState.plan.framesPerBurst + event.timeIndex,
+                                   m_mdaState.plan.framesPerBurst * m_mdaState.plan.targetBursts);
+        }
+    }
+
+    // Converts one completed MDA event into metadata and recording frame packets. The frames an
+    // event took are written also when it failed, as those of the cameras that succeeded when
+    // another did not; they were dropped although the sample was lit for them.
     void RecordingManager::handleMdaOutput(const MDAOutput& output)
     {
         if (!m_captureState.isRecording || !m_mdaState.usingMda) return;
 
         m_mdaState.lastEvent = output.event;
         m_mdaState.hasLastEvent = true;
-        ++m_mdaState.eventsDone;
 
         AcquisitionEventRecord record;
         record.event = output.event;
@@ -2014,61 +2088,6 @@ namespace scopeone::core::internal
         record.completedTimestampNs = output.completedTimestampNs;
         record.succeeded = output.succeeded;
         record.errorMessage = output.errorMessage;
-        if (!output.succeeded)
-        {
-            for (auto it = output.frames.constBegin(); it != output.frames.constEnd(); ++it)
-            {
-                ImageFrame frame = it.value();
-                QString cameraId = it.key().trimmed();
-                if (cameraId.isEmpty()) cameraId = frame.cameraId.trimmed();
-                if (cameraId.isEmpty() || !record.event.cameraIds.contains(cameraId) || !frame.isValid())
-                {
-                    continue;
-                }
-                frame.cameraId = cameraId;
-                if (frame.timestampNs == 0)
-                {
-                    frame.timestampNs = output.completedTimestampNs != 0
-                                            ? output.completedTimestampNs
-                                            : currentTimestampNs();
-                }
-                record.frames.insert(cameraId, frameRecordFromImageFrame(frame));
-            }
-            m_activeSession->appendEventRecord(record);
-            emitProgress(true);
-            return;
-        }
-
-        const auto dispatchMdaFrame = [this, &output](ImageFrame rawFrame)
-        {
-            rawFrame.cameraId = rawFrame.cameraId.trimmed();
-            if (rawFrame.cameraId.isEmpty())
-            {
-                rawFrame.cameraId = m_mdaState.cameraId;
-            }
-            if (rawFrame.timestampNs == 0)
-            {
-                rawFrame.timestampNs = output.completedTimestampNs != 0
-                                           ? output.completedTimestampNs
-                                           : currentTimestampNs();
-            }
-            if (rawFrame.frameIndex <= m_captureState.lastFrameIndex.value(rawFrame.cameraId, 0))
-            {
-                rawFrame.frameIndex = m_captureState.lastFrameIndex.value(rawFrame.cameraId, 0) + 1;
-            }
-            ingestFrame(FramePacket{rawFrame, FramePacket::Source::Mda, output.event, true});
-            if (rawFrame.isValid())
-            {
-                emit mdaRawFrameReady(rawFrame);
-            }
-            return rawFrame;
-        };
-
-        if (output.frames.isEmpty())
-        {
-            m_activeSession->appendEventRecord(record);
-            return;
-        }
 
         for (auto it = output.frames.constBegin(); it != output.frames.constEnd(); ++it)
         {
@@ -2082,23 +2101,39 @@ namespace scopeone::core::internal
             {
                 cameraId = m_mdaState.cameraId;
             }
-            if (!m_captureState.activeCameraIds.contains(cameraId))
+            if (!m_captureState.activeCameraIds.contains(cameraId) || !rawFrame.isValid())
             {
                 continue;
             }
             rawFrame.cameraId = cameraId;
+            if (rawFrame.timestampNs == 0)
+            {
+                rawFrame.timestampNs = output.completedTimestampNs != 0
+                                           ? output.completedTimestampNs
+                                           : timestampNs();
+            }
             if (m_captureState.activeCameraIds.size() == 1)
             {
                 rawFrame.frameIndex = ++m_mdaState.frameIndex;
             }
-            const ImageFrame normalizedFrame = dispatchMdaFrame(rawFrame);
-            record.frames.insert(cameraId, frameRecordFromImageFrame(normalizedFrame));
+            if (rawFrame.frameIndex <= m_captureState.lastFrameIndex.value(rawFrame.cameraId, 0))
+            {
+                rawFrame.frameIndex = m_captureState.lastFrameIndex.value(rawFrame.cameraId, 0) + 1;
+            }
+            ingestFrame(FramePacket{rawFrame, FramePacket::Source::Mda, output.event, true});
+            emit mdaRawFrameReady(rawFrame);
+            record.frames.insert(cameraId, frameRecordFromImageFrame(rawFrame));
         }
         m_activeSession->appendEventRecord(record);
+        if (!output.succeeded)
+        {
+            emitProgress(true);
+        }
+        countMdaEvent(output.event);
     }
 
-    // Starts MDA driven recording capture
-    bool RecordingManager::startMdaCapture(QString* errorMessage)
+    // Starts MDA driven recording capture, all bursts in one run of the MDA
+    bool RecordingManager::startMdaCapture()
     {
         if (!m_mdaState.manager)
         {
@@ -2115,153 +2150,147 @@ namespace scopeone::core::internal
         m_mdaState.cameraId = m_captureState.activeCameraIds.first();
         m_mdaState.frameIndex = 0;
         m_mdaState.usingMda = true;
+        m_mdaState.pendingFinish.reset();
+        m_mdaState.sequenceRunning = false;
+        m_mdaState.eventsThisBurst = 0;
+        m_mdaState.eventsDone = 0;
         m_captureState.lastFrameIndex.clear();
         for (const QString& cameraId : m_captureState.activeCameraIds)
         {
             m_captureState.lastFrameIndex[cameraId] = 0;
         }
 
-        m_mdaState.burstsRemaining = m_captureState.burstMode ? m_captureState.targetBursts : 1;
-        // Taken once, as hooks set during a burst experiment took effect from its next burst
-        m_mdaState.hook = m_mdaHook;
         const quint64 generation = m_captureState.generation;
+        const auto current = [this, generation]()
+        {
+            return generation == m_captureState.generation && m_mdaState.usingMda && m_captureState.isRecording;
+        };
         disconnect(m_mdaState.manager, nullptr, this, nullptr);
-        connect(m_mdaState.manager, &MDAManager::eventFinished, this,
-                [this, generation](const MDAOutput& output)
+        connect(m_mdaState.manager, &MDAManager::burstStarted, this,
+                [this, current](int burst, const QHash<int, int>& eventsPerTimePoint)
         {
-            if (generation != m_captureState.generation
-                || !m_mdaState.usingMda
-                || !m_captureState.isRecording)
+            if (current())
             {
-                return;
+                beginMdaBurst(burst, eventsPerTimePoint);
             }
-            handleMdaOutput(output);
         });
-        connect(m_mdaState.manager, &MDAManager::sequenceFinished, this, [this, generation]()
+        connect(m_mdaState.manager, &MDAManager::burstFinished, this, [this, current](qint64 waitMs)
         {
-            if (generation != m_captureState.generation
-                || !m_mdaState.usingMda
-                || !m_captureState.isRecording)
-            {
-                return;
-            }
-            m_mdaState.burstsRemaining -= 1;
-            if (m_mdaState.burstsRemaining > 0)
+            if (current())
             {
                 m_captureState.waitingBetweenBursts = true;
                 m_captureState.lastBurstEndMs = m_captureState.elapsedTimer.elapsed();
                 m_captureState.phase = kRecordingPhaseWaitingNextBurst;
+                m_mdaState.burstWaitMs = waitMs;
                 emitProgress(true);
-                const int waitMs = static_cast<int>(m_captureState.burstIntervalMs);
-                QTimer::singleShot(waitMs, this, [this, generation]()
-                {
-                    if (generation != m_captureState.generation
-                        || !m_mdaState.usingMda
-                        || !m_captureState.isRecording)
-                    {
-                        return;
-                    }
-                    QString startError;
-                    if (!startMdaRun(&startError))
-                    {
-                        finishRecording(ExperimentRunState::Failed,
-                                        startError.isEmpty()
-                                            ? QStringLiteral("Failed to start MDA capture")
-                                            : startError);
-                    }
-                });
-            }
-            else
-            {
-                // Every event of the plan was reached, so a position or plane whose events a hook
-                // skipped is written with empty planes and the files keep the shape of the plan.
-                // Only the gaps before a later frame of the same position were filled, so a fully
-                // skipped position had no OME-TIFF file and an OME-Zarr group with T 0.
-                for (const auto& output : writerOutputsSnapshot())
-                {
-                    std::lock_guard<std::mutex> lock(output->queueMutex);
-                    output->fillMissingPlanes = true;
-                }
-                finishRecording(ExperimentRunState::Completed);
             }
         });
-        // A stop from a hook ends the whole experiment, also between bursts, and keeps what it took
-        connect(m_mdaState.manager, &MDAManager::sequenceStopped, this, [this, generation]()
+        connect(m_mdaState.manager, &MDAManager::eventFinished, this,
+                [this, current](const MDAOutput& output)
         {
-            if (generation != m_captureState.generation
-                || !m_mdaState.usingMda
-                || !m_captureState.isRecording)
+            // Frames of a failed event or of one that ended after the stop lit the sample too, and
+            // went past the light budget as they were not recorded
+            for (auto it = output.frames.constBegin(); it != output.frames.constEnd(); ++it)
+            {
+                if (it.value().isValid())
+                {
+                    emit mdaFrameExposed(it.key(), output.exposuresMs.value(it.key()));
+                }
+            }
+            if (current())
+            {
+                handleMdaOutput(output);
+            }
+        });
+        // A skipped event was reached, so its time point can complete without it
+        connect(m_mdaState.manager, &MDAManager::eventSkipped, this, [this, current](const MDAOutput& output)
+        {
+            if (current())
+            {
+                countMdaEvent(output.event);
+                emitProgress(true);
+            }
+        });
+        connect(m_mdaState.manager, &MDAManager::sequenceFinished, this, [this, current]()
+        {
+            m_mdaState.sequenceRunning = false;
+            if (!current())
             {
                 return;
+            }
+            if (m_mdaState.pendingFinish)
+            {
+                finishAfterSequence(ExperimentRunState::Canceled);
+                return;
+            }
+            // Every event of the plan was reached, so a position or plane whose events a hook
+            // skipped is written with empty planes and the files keep the shape of the plan.
+            // Only the gaps before a later frame of the same position were filled, so a fully
+            // skipped position had no OME-TIFF file and an OME-Zarr group with T 0.
+            for (const auto& output : writerOutputsSnapshot())
+            {
+                std::lock_guard<std::mutex> lock(output->queueMutex);
+                output->fillMissingPlanes = true;
             }
             finishRecording(ExperimentRunState::Completed);
         });
-        connect(m_mdaState.manager, &MDAManager::sequenceCanceled, this, [this, generation]()
+        // A stop from a hook ends the whole experiment as a cancel does and keeps what it took, as
+        // the abort of pycro-manager. Reporting it as completed let a dataset that misses the rest
+        // of the plan pass as complete.
+        connect(m_mdaState.manager, &MDAManager::sequenceStopped, this, [this, current]()
         {
-            if (generation != m_captureState.generation
-                || !m_mdaState.usingMda
-                || !m_captureState.isRecording)
+            m_mdaState.sequenceRunning = false;
+            if (current())
             {
-                return;
+                finishAfterSequence(ExperimentRunState::Canceled);
             }
-            finishRecording(ExperimentRunState::Canceled);
+        });
+        connect(m_mdaState.manager, &MDAManager::sequenceCanceled, this, [this, current]()
+        {
+            m_mdaState.sequenceRunning = false;
+            if (current())
+            {
+                finishAfterSequence(ExperimentRunState::Canceled);
+            }
         });
         connect(m_mdaState.manager, &MDAManager::sequenceError, this,
-                [this, generation](const QString& message)
+                [this, current](const QString& message)
         {
-            if (generation != m_captureState.generation
-                || !m_mdaState.usingMda
-                || !m_captureState.isRecording)
+            m_mdaState.sequenceRunning = false;
+            if (!current())
             {
                 return;
             }
             qWarning().noquote() << QString("MDA error: %1").arg(message);
+            // The error tells more than the stop that was waiting for the sequence to end
+            m_mdaState.pendingFinish.reset();
             finishRecording(ExperimentRunState::Failed, message);
         });
 
-        return startMdaRun(errorMessage);
+        const ExperimentPlan plan = m_mdaState.plan;
+        m_mdaState.sequenceRunning = m_mdaState.manager->start(
+            plan.burstMode ? plan.targetBursts : 1,
+            [plan](int burst, QString* errorMessage) { return buildAcquisitionEvents(plan, burst, errorMessage); },
+            m_mdaHook,
+            plan.experimentId.isEmpty() ? QStringLiteral("recording")
+                                        : QStringLiteral("experiment %1").arg(plan.experimentId));
+        return m_mdaState.sequenceRunning;
     }
 
-    // Starts the next MDA burst run
-    bool RecordingManager::startMdaRun(QString* errorMessage)
+    // Counts from zero for a burst whose first event is due
+    void RecordingManager::beginMdaBurst(int burst, const QHash<int, int>& eventsPerTimePoint)
     {
         for (const QString& cameraId : m_captureState.activeCameraIds)
         {
             m_captureState.framesCapturedThisBurst[cameraId] = 0;
         }
-
         m_captureState.waitingBetweenBursts = false;
-        m_mdaState.eventsThisBurst = 0;
-        m_mdaState.eventsDone = 0;
-        const int burstIndex = m_captureState.currentBurst;
-        m_captureState.currentBurst += 1;
+        m_captureState.currentBurst = burst + 1;
         m_captureState.phase = kRecordingPhaseRecordingMda;
+        m_mdaState.eventsLeftPerTimePoint = eventsPerTimePoint;
+        m_mdaState.eventsThisBurst = std::accumulate(eventsPerTimePoint.cbegin(), eventsPerTimePoint.cend(), qint64{0});
+        m_mdaState.eventsDone = 0;
         emitProgress(true);
-
-        QString buildError;
-        const QList<AcquisitionEvent> events = buildAcquisitionEvents(m_mdaState.plan,
-                                                                      burstIndex,
-                                                                      &buildError);
-        if (events.isEmpty())
-        {
-            if (errorMessage)
-            {
-                *errorMessage = buildError.isEmpty()
-                                    ? QStringLiteral("MDA event list is empty")
-                                    : buildError;
-            }
-            return false;
-        }
-        m_mdaState.eventsThisBurst = events.size();
-        if (!m_mdaState.manager->start(events, m_mdaState.hook))
-        {
-            if (errorMessage && errorMessage->isEmpty())
-            {
-                *errorMessage = QStringLiteral("Failed to start MDA acquisition");
-            }
-            return false;
-        }
-        return true;
     }
 
     // Checks whether all cameras reached the current frame target

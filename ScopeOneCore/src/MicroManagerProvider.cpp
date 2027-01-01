@@ -76,7 +76,7 @@ namespace scopeone::core::internal
         {
             if (device.kind == HardwareDeviceKind::ZStage)
             {
-                m_zStages.insert(device.logicalId);
+                m_zStages.insert(device.deviceId);
             }
         }
     }
@@ -124,7 +124,7 @@ namespace scopeone::core::internal
         }
         QReadLocker locker(&m_camerasLock);
         return std::none_of(m_devices.cbegin(), m_devices.cend(), [&](const HardwareDeviceDescriptor& device)
-                            { return device.logicalId == setting.value; });
+                            { return device.deviceId == setting.value; });
     }
 
     QString MicroManagerProvider::role(const QString& role) const
@@ -283,8 +283,11 @@ namespace scopeone::core::internal
         entry.camera = camera.get();
         entry.local = camera;
         entry.lastFrameIndex = lastFrameIndex;
-        QWriteLocker locker(&m_camerasLock);
-        m_cameras.insert(cameraId, entry);
+        {
+            QWriteLocker locker(&m_camerasLock);
+            m_cameras.insert(cameraId, entry);
+        }
+        readBinning(cameraId);
         return true;
     }
 
@@ -604,10 +607,11 @@ namespace scopeone::core::internal
     bool MicroManagerProvider::snapSequence(const QString& cameraId,
                                             int count,
                                             std::vector<scopeone::core::ImageFrame>& frames,
-                                            int timeoutMs)
+                                            int timeoutMs,
+                                            const std::function<bool()>& canceled)
     {
         const CameraRef provider = camera(cameraId);
-        return provider && provider->snapSequence(cameraId.trimmed(), count, frames, timeoutMs);
+        return provider && provider->snapSequence(cameraId.trimmed(), count, frames, timeoutMs, canceled);
     }
 
     bool MicroManagerProvider::getXYPosition(const QString& deviceId,
@@ -745,6 +749,21 @@ namespace scopeone::core::internal
         {
             return toQStringList(m_core->getAvailableConfigs(name8(groupName).c_str()));
         });
+    }
+
+    bool MicroManagerProvider::isRole(const scopeone::core::ConfigSetting& setting) const
+    {
+        return setting.device == QLatin1String(MM::g_Keyword_CoreDevice);
+    }
+
+    QString MicroManagerProvider::configRole(const QString& groupName, const QString& configName,
+                                             const QString& role) const
+    {
+        for (const scopeone::core::ConfigSetting& setting : configSettings(groupName, configName))
+        {
+            if (isRole(setting) && setting.property == role) return setting.value;
+        }
+        return {};
     }
 
     std::vector<scopeone::core::ConfigSetting> MicroManagerProvider::configSettings(
@@ -968,7 +987,38 @@ namespace scopeone::core::internal
                 m_core->setAutoFocusDevice(device.c_str());
             }
             m_core->fullFocus();
+            // As pymmcore-plus, the focus is read once the devices that the autofocus moved settled
+            m_core->waitForSystem();
         });
+    }
+
+    bool MicroManagerProvider::isContinuousFocusEnabled(const QString& deviceId) const
+    {
+        return orElse(false, [&] { return autofocusIs(deviceId) && m_core->isContinuousFocusEnabled(); });
+    }
+
+    bool MicroManagerProvider::isContinuousFocusLocked(const QString& deviceId) const
+    {
+        return orElse(false, [&] { return autofocusIs(deviceId) && m_core->isContinuousFocusLocked(); });
+    }
+
+    bool MicroManagerProvider::enableContinuousFocus(const QString& deviceId, bool enable, QString* errorMessage)
+    {
+        return succeeds(errorMessage, [&]
+        {
+            const std::string device = name8(deviceId);
+            if (m_core->getAutoFocusDevice() != device)
+            {
+                m_core->setAutoFocusDevice(device.c_str());
+            }
+            m_core->enableContinuousFocus(enable);
+        });
+    }
+
+    // The core reports the continuous focus of the autofocus device it uses
+    bool MicroManagerProvider::autofocusIs(const QString& deviceId) const
+    {
+        return m_core->getAutoFocusDevice() == name8(deviceId);
     }
 
     long MicroManagerProvider::stageSequenceCapacity(const QString& deviceId) const
@@ -1028,32 +1078,15 @@ namespace scopeone::core::internal
         micromanager::stopPropertySequence(*m_core, deviceId, mmProperty(deviceId, name));
     }
 
-    // The pixel size configurations are on the core of ScopeOne, also for a camera in a DriverHost.
-    // The core scales them by the binning of the camera it holds, as MMCore does, so a camera in
-    // a DriverHost is scaled by its own binning here.
-    double MicroManagerProvider::pixelSizeUm(const QString& cameraId) const
+    int MicroManagerProvider::binning(const QString& cameraId) const
     {
-        const CameraEntry entry = cameraEntry(cameraId);
-        if (!entry.camera)
-        {
-            return 0.0;
-        }
-        const double pixelSizeUm = orElse(0.0, [&] { return m_core->getPixelSizeUm(); });
-        if (entry.local)
-        {
-            return pixelSizeUm;
-        }
         QReadLocker locker(&m_camerasLock);
-        return pixelSizeUm * m_binnings.value(cameraId.trimmed(), 1);
+        return m_binnings.value(cameraId.trimmed(), 1);
     }
 
-    double MicroManagerProvider::calibratedPixelSizeUm() const
+    double MicroManagerProvider::magnification() const
     {
-        return orElse(0.0, [&]
-        {
-            const std::string config = m_core->getCurrentPixelSizeConfig(true);
-            return config.empty() ? 0.0 : m_core->getPixelSizeUmByID(config.c_str()) / m_core->getMagnificationFactor();
-        });
+        return orElse(1.0, [&] { return m_core->getMagnificationFactor(); });
     }
 
     void MicroManagerProvider::readBinning(const QString& cameraId)

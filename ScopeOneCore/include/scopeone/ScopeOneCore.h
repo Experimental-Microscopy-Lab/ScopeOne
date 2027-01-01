@@ -5,8 +5,10 @@
 #include <QByteArray>
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QHash>
 #include <QFuture>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
 #include <QMetaType>
@@ -16,6 +18,7 @@
 #include <QSet>
 #include <QVariantMap>
 #include <QVector>
+#include <array>
 #include <functional>
 #include <atomic>
 #include <memory>
@@ -49,6 +52,7 @@ namespace scopeone::core
     {
         class ProcessingPipelineDefinition;
         class RecordingManager;
+        class OperationManager;
         class StageMosaicManager;
     }
 
@@ -135,6 +139,29 @@ namespace scopeone::core
             int totalTiles{0};
             QString message;
             QString sessionId;
+        };
+
+        enum class OperationState
+        {
+            Idle,
+            Running,
+            Completed,
+            Canceled,
+            Failed
+        };
+
+        struct OperationStatus
+        {
+            OperationState state{OperationState::Idle};
+            // Of operationDefinitions
+            QString name;
+            // The frames it has looked at so far, and those it will, 0 when they depend on what it sees
+            int frames{0};
+            int totalFrames{0};
+            QString message;
+            QJsonObject result;
+            // The folder the run is recorded in, or empty when episodes are not recorded
+            QString episode;
         };
 
         struct RecordingProgress
@@ -302,6 +329,8 @@ namespace scopeone::core
             QJsonObject parameters;
             bool success{true};
             QString error;
+            // The same instant as time on the clock of the frames, scopeone::core::timestampNs
+            quint64 timestampNs{0};
         };
 
         // Held while a Local API request, a console command, a trigger action or an operation
@@ -338,6 +367,7 @@ namespace scopeone::core
         static QString triggerActionName(Trigger::Action action);
         static bool triggerActionFromName(const QString& name, Trigger::Action& action);
         static QString hookPointName(HookPoint point);
+        static QString operationStateName(OperationState state);
         static bool hookPointFromName(const QString& name, HookPoint& point);
         // time is ISO 8601 UTC with milliseconds
         static QJsonObject actionLogEntryToJson(const ActionLogEntry& entry);
@@ -359,8 +389,22 @@ namespace scopeone::core
         QString configuredCamera() const;
         QList<HardwareDeviceDescriptor> hardwareDevices() const;
         QStringList runningPreviewCameraIds() const;
+        // The pixel size and the transform come from the pixel size presets of the cfg, which are
+        // those of Micro-Manager, at the current binning of the camera
         double cameraPixelSizeUm(const QString& cameraId) const;
-        bool setCameraPixelSizeUm(const QString& cameraId, double pixelSizeUm);
+        // The name of the pixel size preset that holds for the camera, empty without one
+        QString cameraPixelSizePreset(const QString& cameraId) const;
+        // The 2x2 matrix [a b; c d] as {a, b, c, d} maps a pixel offset from the image centre to the
+        // stage move in um that brings that pixel to the centre, as Micro-Manager's PixelSizeAffine
+        std::optional<std::array<double, 4>> cameraStageAffine(const QString& cameraId) const;
+        // Writes the pixel size, and the transform when given, into the cfg. Without a preset for the
+        // camera one is added that holds for it and, with a group, for the current preset of the group,
+        // as for the objective. A name renames the preset, or names the new one, which is otherwise
+        // named after the preset of the group or the camera. 0 removes the preset.
+        bool setCameraPixelSize(const QString& cameraId, double pixelSizeUm,
+                                const std::optional<std::array<double, 4>>& affine = std::nullopt,
+                                const QString& group = {}, const QString& name = {},
+                                QString* errorMessage = nullptr);
 
         bool startPreview(const QString& cameraIdOrAll);
         bool stopPreview(const QString& cameraIdOrAll, QString* errorMessage = nullptr);
@@ -381,6 +425,8 @@ namespace scopeone::core
         void stopDaqSession(const QString& deviceId);
         QString daqStateMessage(const QString& deviceId) const;
         ImageFrame graphFrame(const QString& layerKey) const;
+        // The last frame a camera took at a position of the running or the last experiment
+        ImageFrame positionFrame(const QString& cameraId, int positionIndex) const;
         QList<ImageFrame> graphFrames(const QStringList& layerKeys) const;
         bool graphPixelValue(const QString& layerKey, const QPoint& imagePos, int& value) const;
         std::shared_ptr<RecordingSessionData> createFrameSession(
@@ -431,10 +477,41 @@ namespace scopeone::core
         bool isStageMosaicRunning() const;
         StageMosaicStatus stageMosaicStatus() const;
 
+        // Runs one of operationDefinitions, such as autofocus, until it ends or is canceled
+        bool startOperation(const QString& name,
+                            const QJsonObject& parameters,
+                            QString* errorMessage = nullptr);
+        void cancelOperation();
+        // Stops what exposes or moves the sample, the previews, recording, experiment, mosaic and
+        // operation, and turns the light sources off. The reason goes to the log, the action log and halted.
+        // The halt latches, as a protective stop of a robot does: the Local API refuses what acquires
+        // until the operator resets it, and the reset starts nothing again. The runtime of the devices
+        // refuses what a run that began before the halt still sends, so every run leaves the stages and
+        // the channel where it stopped them.
+        void halt(const QString& reason);
+        // The reason of the halt until the operator resets it, empty when not halted
+        QString haltReason() const { return m_haltReason; }
+        void resetHalt();
+        // Whether a preview, recording, experiment, mosaic or operation runs, which halt stops
+        // The seconds of camera exposure since the configuration loaded, counted while its cfg sets
+        // ScopeOneLightBudget. Core halts when they reach the budget.
+        double lightExposureS() const;
+        std::optional<double> lightBudgetS() const;
+        // The ScopeOneWatchdog seconds of the cfg, which the Local API applies to its clients
+        std::optional<double> watchdogS() const;
+        bool isOperationRunning() const;
+        OperationStatus operationStatus() const;
+        // The folder each run of an operation is recorded in as an episode, one subfolder per run, or empty
+        // to record none. It holds for the session, as the pixel sizes do.
+        QString episodeDirectory() const;
+        bool setEpisodeDirectory(const QString& directory, QString* errorMessage = nullptr);
+
         QStringList xyStageDevices() const;
         QStringList zStageDevices() const;
         QString currentXYStageDevice() const;
         QString currentFocusDevice() const;
+        // The configuration group whose presets are the channels, or empty when the cfg names none
+        QString channelGroup() const;
         bool readXYPosition(const QString& xyStageLabel, double& x, double& y) const;
         bool readZPosition(const QString& zStageLabel, double& z) const;
         quint64 moveXYRelative(const QString& xyStageLabel, double dx, double dy);
@@ -570,12 +647,15 @@ namespace scopeone::core
         int hookTimeoutMs() const;
         // Thread safe. Answers request hookId, and is false when no event waits on it.
         bool replyHook(quint64 hookId, const HookReply& reply);
-        // Appends to the action log, which keeps the last 10000 entries. Thread safe.
+        // Appends to the action log, which keeps the last 10000 entries, and writes the entry to
+        // actions.jsonl in the log folder, which keeps all of them. An entry with fileOnly goes to the
+        // file alone. Thread safe.
         void logAction(const QString& origin,
                        const QString& operation,
                        const QJsonObject& parameters,
                        bool success,
-                       const QString& error = QString());
+                       const QString& error = QString(),
+                       bool fileOnly = false);
         // The entries at or after since, all of them for an invalid since. Thread safe.
         QList<ActionLogEntry> actionLog(const QDateTime& since = QDateTime()) const;
 
@@ -590,6 +670,12 @@ namespace scopeone::core
                              QString* errorMessage = nullptr);
         bool cancelExperiment(const QString& experimentId,
                               QString* errorMessage = nullptr);
+        // Holds the running experiment before its next event, as pymmcore-plus pauses; the start
+        // times of the later events move by the time the pause lasts. Only an experiment that takes
+        // its images event by event can pause.
+        bool pauseExperiment(const QString& experimentId, bool paused, QString* errorMessage = nullptr);
+        bool experimentCanPause() const;
+        bool experimentPaused() const;
         QString activeExperimentId() const;
         bool experimentCancelRequested() const;
         QStringList experimentIds() const;
@@ -598,10 +684,13 @@ namespace scopeone::core
         QStringList recordingSessionIds() const;
         std::shared_ptr<RecordingSessionData> recordingSession(const QString& sessionId) const;
         bool closeRecordingSession(const QString& sessionId);
-        // A session of the current raw frame of each camera, as a snap takes it. The format and
-        // the save fields of plan apply to the session. Null when no camera has a frame.
-        std::shared_ptr<RecordingSessionData> captureFrameSession(const QStringList& cameraIds,
-                                                                  const ExperimentPlan& plan);
+        // Takes one new frame of each camera, as the shutter of a camera does while its viewfinder
+        // runs: the first frame of a running preview exposed after the call, or a single frame of a
+        // camera that is not running. The session arrives with snapFinished. The format and the
+        // save fields of plan apply to it. Returns the session id, empty on failure.
+        QString snap(const QStringList& cameraIds, ExperimentPlan plan, QString* errorMessage = nullptr);
+        // Ends a snap that nobody waits for any more
+        void cancelSnap(const QString& snapId);
         // Both store the layers and markups of the image scene with the session before saving it,
         // when the scene shows that session
         bool saveRecordingSession(const std::shared_ptr<RecordingSessionData>& session);
@@ -628,7 +717,9 @@ namespace scopeone::core
         void stageMoveFinished(quint64 commandId,
                                const QString& deviceLabel,
                                bool success,
-                               const QString& errorMessage);
+                               const QString& errorMessage,
+                               // Where a relative move ended
+                               const QJsonObject& position);
         void newRawFrameReady(const ImageFrame& frame);
         void rawFramesAcquired(const QString& cameraId, quint64 frameCount);
         void previewRawFrameReady(const ImageFrame& frame);
@@ -670,6 +761,10 @@ namespace scopeone::core
             const std::shared_ptr<RecordingSessionData>& session,
             const QString& message,
             bool canceled);
+        void operationFinished(const scopeone::core::ScopeOneCore::OperationStatus& status);
+        void halted(const QString& reason);
+        void haltReset();
+        void experimentPausedChanged(bool paused);
         void processingError(const QString& errorMessage);
         // The measurements a processing module made on one frame of a camera
         void measurementsReady(const QString& cameraId,
@@ -724,6 +819,12 @@ namespace scopeone::core
         void recordingWriterStatusChanged(const RecordingWriterStatus& status);
         void recordingStateChanged(bool isRecording);
         void recordingStopped(const std::shared_ptr<RecordingSessionData>& session);
+        // Every event of one time point of the running experiment has finished
+        void timePointFinished(int timeIndex, int timeCount);
+        // The session is null when the snap failed
+        void snapFinished(const QString& snapId,
+                          const std::shared_ptr<RecordingSessionData>& session,
+                          const QString& errorMessage);
         void recordingSessionSaveFinished(const std::shared_ptr<RecordingSessionData>& session);
         void recordingSessionCameraSaveFinished(
             const std::shared_ptr<RecordingSessionData>& session,
@@ -769,6 +870,7 @@ namespace scopeone::core
                           Coalesce coalesce = Coalesce::None,
                           const QString& target = QString());
         void appendActionLocked(ActionLogEntry entry);
+        void writeActionFileLocked(const ActionLogEntry& entry);
         // The recording of a started experiment
         bool startRecording(const ExperimentPlan& plan, QString* errorMessage);
         // Stores the layers and markups of the image scene with session
@@ -847,13 +949,21 @@ namespace scopeone::core
             std::function<bool(QString*)> command,
             const QString& operation,
             const QJsonObject& parameters,
-            Coalesce coalesce);
+            Coalesce coalesce,
+            std::function<QJsonObject()> position = {});
+        // The step of a load that loads the devices, with what loaded and what failed
+        void logDeviceLoad(const LoadConfigResult& result, bool success, const QString& error);
         bool isPropertyPreInit(const QString& deviceLabel, const QString& name) const;
         void ensureSceneLayer(const QString& layerKey,
                               const QString& sourceId,
                               const QString& name,
                               DocumentLayerKind kind);
         void handleIncomingRawFrame(const ImageFrame& frame);
+        void addSnapFrame(const QString& snapId, const ImageFrame& frame);
+        void failSnap(const QString& snapId, const QString& errorMessage);
+        // Ends the snaps that wait for a preview that has stopped
+        void failSnapsWithoutPreview();
+        void haltDevices();
         void handleSignalTimeSeries(const TimeSeriesChunk& chunk);
         void handleTimestampedSignalEvents(const TimestampedEventChunk& chunk);
         void publishScanFrames(const QString& sourceId,
@@ -864,6 +974,8 @@ namespace scopeone::core
         void submitProcessingFrame(const ImageFrame& frame, quint64 processingToken = 0);
         void handleProcessedFrame(const ImageFrame& frame);
         void recordLayerFrame(const QString& layerKey, quint64 count = 1);
+        // exposureMs is that of the frames, or 0 for the current exposure of the camera
+        void addLightExposure(const QString& cameraId, quint64 frameCount, double exposureMs = 0.0);
         void updateLayerFrameRates();
         void zeroStoppedLayerFrameRates();
         void flushProcessedFrames();
@@ -911,6 +1023,17 @@ namespace scopeone::core
         ImageSceneModel* m_imageSceneModel{nullptr};
         ImageWorkspace* m_imageWorkspace{nullptr};
         QStringList m_cameraIds;
+        struct PendingSnap
+        {
+            QString id;
+            ExperimentPlan plan;
+            // The preview frames that count, by camera: those stamped at or after this time
+            QHash<QString, quint64> previewAfterNs;
+            QHash<QString, ImageFrame> frames;
+        };
+        QList<PendingSnap> m_pendingSnaps;
+        // The cameras without a preview take the image of a snap, also after its client gave it up
+        bool m_snapExposing{false};
         QString m_loadedConfigPath;
         QString m_loadedConfigSha256;
         QString m_configurationError;
@@ -924,6 +1047,9 @@ namespace scopeone::core
         QHash<QString, HistogramStats> m_latestHistogramStats;
         std::unique_ptr<QThreadPool> m_histogramThreadPool;
         std::unique_ptr<QThreadPool> m_hardwareThreadPool;
+        // Takes the images of a snap, and turns the lights off for a halt without waiting for a move
+        std::unique_ptr<QThreadPool> m_snapThreadPool;
+        std::unique_ptr<QThreadPool> m_lightsOffThreadPool;
         std::unique_ptr<QThreadPool> m_sessionFrameThreadPool;
         std::unique_ptr<QThreadPool> m_offlineProcessingThreadPool;
         QString m_activeHistogramLayerKey;
@@ -948,6 +1074,9 @@ namespace scopeone::core
         };
         ConfigurationState m_configurationState{ConfigurationState::Unloaded};
         bool m_configurationOperationRunning{false};
+        QString m_haltReason;
+        // The copy of the cfg in the log folder, taken when its load starts
+        QString m_configurationSnapshot;
         int m_pendingStageCommands{0};
         quint64 m_nextStageCommandId{0};
         quint64 m_nextSessionFrameRequestId{0};
@@ -972,6 +1101,8 @@ namespace scopeone::core
         // A property write runs on the hardware pool and logs from there
         mutable QMutex m_actionLogMutex;
         QList<ActionLogEntry> m_actionLog;
+        // actions.jsonl, one entry a line, each written as it comes so that a crash loses none
+        std::unique_ptr<QFile> m_actionFile;
         // Entries ever appended, and their count when the last configuration finished loading,
         // where the log of a recording starts
         quint64 m_actionLogCount{0};
@@ -993,4 +1124,6 @@ Q_DECLARE_METATYPE(scopeone::core::ScopeOneCore::RecordingWriterStatus)
 Q_DECLARE_METATYPE(scopeone::core::ScopeOneCore::HistogramStats)
 
 Q_DECLARE_METATYPE(scopeone::core::ScopeOneCore::LoadConfigResult)
+
+Q_DECLARE_METATYPE(scopeone::core::ScopeOneCore::OperationStatus)
 

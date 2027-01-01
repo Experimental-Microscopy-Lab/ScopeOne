@@ -295,6 +295,34 @@ namespace scopeone::ui
         connect(m_browseButton, &QPushButton::clicked, this, &RecordingWidget::onBrowseClicked);
         connect(m_autoNameButton, &QPushButton::clicked, this, &RecordingWidget::onAutoNameClicked);
         connect(m_startStopButton, &QPushButton::clicked, this, &RecordingWidget::onStartStopClicked);
+        connect(m_pauseButton, &QPushButton::toggled, this, [this](bool paused)
+        {
+            QString error;
+            if (!m_scopeonecore->pauseExperiment(m_scopeonecore->activeExperimentId(), paused, &error))
+            {
+                QSignalBlocker blocker(m_pauseButton);
+                m_pauseButton->setChecked(!paused);
+                QMessageBox::warning(this, tr("Recording"), error);
+            }
+        });
+        // Also for a pause of an API client. The status kept saying that it records, and the pause
+        // counted as time the images take, which made the time left grow after it.
+        connect(m_scopeonecore, &scopeone::core::ScopeOneCore::experimentPausedChanged, this, [this](bool paused)
+        {
+            if (paused && !m_pauseTimer.isValid())
+            {
+                m_pauseTimer.start();
+            }
+            else if (!paused && m_pauseTimer.isValid())
+            {
+                m_pausedMs += m_pauseTimer.elapsed();
+                m_pauseTimer.invalidate();
+            }
+            QSignalBlocker blocker(m_pauseButton);
+            m_pauseButton->setChecked(paused);
+            m_pauseButton->setText(paused ? "Resume" : "Pause");
+            m_statusLabel->setText(paused ? QStringLiteral("Paused") : m_phaseText);
+        });
         connect(m_burstModeCheck, &QCheckBox::toggled, this, [this]() { updateUiState(); });
         connect(m_detectorCombo, &QComboBox::currentTextChanged, this, [this]() { updateUiState(); });
         connect(m_saveDirLineEdit, &QLineEdit::textChanged, this,
@@ -330,7 +358,6 @@ namespace scopeone::ui
             syncOrderList();
             updateUiState();
         });
-        connect(m_mdaAutofocusCheck, &QCheckBox::toggled, this, [this]() { updateUiState(); });
         connect(m_mdaEnableChannelCheck, &QCheckBox::toggled, this, [this](bool enabled)
         {
             if (enabled)
@@ -373,7 +400,12 @@ namespace scopeone::ui
                        bool hasZ,
                        double z)
                 {
-                    m_statusLabel->setText(formatStatusText(phase, waitRemainingMs));
+                    const bool progressVisible = phase != scopeone::core::kRecordingPhaseIdle
+                        && phase != scopeone::core::kRecordingPhaseStopped;
+                    m_phaseText = formatStatusText(phase, waitRemainingMs);
+                    // The image under way when the pause began still arrives during it
+                    m_statusLabel->setText(progressVisible && m_pauseTimer.isValid() ? QStringLiteral("Paused")
+                                                                                     : m_phaseText);
                     const QString mdaStatus = formatMdaStatusText(phase,
                                                                  mdaTimeIndex,
                                                                  mdaTimeCount,
@@ -389,8 +421,6 @@ namespace scopeone::ui
                     m_mdaStatusLabel->setText(mdaStatus);
                     m_mdaStatusLabel->setVisible(!mdaStatus.isEmpty());
                     m_frameCountLabel->setText(formatFramesText(frameCurrent, frameTarget));
-                    const bool progressVisible = phase != scopeone::core::kRecordingPhaseIdle
-                        && phase != scopeone::core::kRecordingPhaseStopped;
                     m_frameCountLabel->setVisible(progressVisible);
                     // Overall progress over all bursts, with a rough estimate of the time left
                     if (progressVisible && frameTarget > 0)
@@ -403,10 +433,13 @@ namespace scopeone::ui
                         m_progressBar->setRange(0, static_cast<int>((std::min<qint64>)(total, 2000000000)));
                         m_progressBar->setValue(static_cast<int>((std::min<qint64>)(done, 2000000000)));
                         QString format = QStringLiteral("%p%");
-                        if (done > 0 && done < total && m_runTimer.isValid() && m_runTimer.elapsed() > 2000)
+                        const qint64 runMs = m_runTimer.isValid()
+                            ? m_runTimer.elapsed() - m_pausedMs - (m_pauseTimer.isValid() ? m_pauseTimer.elapsed() : 0)
+                            : 0;
+                        if (done > 0 && done < total && runMs > 2000)
                         {
                             format += QStringLiteral(" · about %1 left")
-                                          .arg(formatDuration(static_cast<double>(m_runTimer.elapsed())
+                                          .arg(formatDuration(static_cast<double>(runMs)
                                                               / static_cast<double>(done)
                                                               * static_cast<double>(total - done)));
                         }
@@ -425,6 +458,8 @@ namespace scopeone::ui
                 [this](bool recording)
                 {
                     m_isRecording = recording;
+                    m_pausedMs = 0;
+                    m_pauseTimer.invalidate();
                     if (recording)
                     {
                         m_runTimer.start();
@@ -435,6 +470,12 @@ namespace scopeone::ui
                         m_progressBar->hide();
                     }
                     m_startStopButton->setText(recording ? "Stop" : "Record");
+                    {
+                        QSignalBlocker blocker(m_pauseButton);
+                        m_pauseButton->setChecked(false);
+                    }
+                    m_pauseButton->setText("Pause");
+                    m_pauseButton->setVisible(recording && m_scopeonecore->experimentCanPause());
                     m_startStopButton->setStyleSheet(recording
                                                          ? QStringLiteral(
                                                              "QPushButton { background-color: #c0392b; color: white; font-weight: bold; }")
@@ -679,7 +720,7 @@ namespace scopeone::ui
 
         m_mdaZRelativeCheck = new QCheckBox("Relative to the current Z", this);
         m_mdaZRelativeCheck->setToolTip(QStringLiteral(
-            "The Z start is measured from the focus position when the recording starts"));
+            "The Z start is measured from the Z of each position, or from the focus when the recording starts"));
         mdaLayout->addRow("", m_mdaZRelativeCheck);
 
         mdaLayout = m_positionSection->form();
@@ -812,19 +853,6 @@ namespace scopeone::ui
         connect(m_positionLoadButton, &QPushButton::clicked, this, [this]() { loadPositionList(); });
         connect(m_positionSaveButton, &QPushButton::clicked, this, [this]() { savePositionList(); });
 
-        auto* autofocusLayout = new QHBoxLayout();
-        m_mdaAutofocusCheck = new QCheckBox("Autofocus", this);
-        m_mdaAutofocusCheck->setToolTip(QStringLiteral(
-            "Runs the autofocus device of Micro-Manager before the first image of each position"));
-        m_mdaAutofocusEverySpin = new QSpinBox(this);
-        m_mdaAutofocusEverySpin->setRange(1, 100000);
-        m_mdaAutofocusEverySpin->setValue(1);
-        m_mdaAutofocusEverySpin->setPrefix(QStringLiteral("every "));
-        m_mdaAutofocusEverySpin->setSuffix(QStringLiteral(" time point(s)"));
-        autofocusLayout->addWidget(m_mdaAutofocusCheck);
-        autofocusLayout->addWidget(m_mdaAutofocusEverySpin);
-        autofocusLayout->addStretch();
-        mdaLayout->addRow("", autofocusLayout);
 
         mdaLayout = m_channelSection->form();
         m_mdaEnableChannelCheck = new QCheckBox("Enable Channels", this);
@@ -956,7 +984,7 @@ namespace scopeone::ui
         // The summaries follow the settings
         const auto refresh = [this]() { updateSectionSummaries(); updatePlanSummary(); };
         for (QSpinBox* spin : {m_framesSpin, m_mdaZCountSpin, m_mdaXCountSpin, m_mdaYCountSpin,
-                               m_burstCountSpin, m_mdaAutofocusEverySpin})
+                               m_burstCountSpin})
         {
             connect(spin, QOverload<int>::of(&QSpinBox::valueChanged), this, refresh);
         }
@@ -965,7 +993,7 @@ namespace scopeone::ui
             connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, refresh);
         }
         for (QCheckBox* check : {m_mdaEnableZCheck, m_mdaEnableXYCheck, m_mdaEnableChannelCheck,
-                                 m_mdaAutofocusCheck, m_burstModeCheck, m_keepShutterSlicesCheck,
+                                 m_burstModeCheck, m_keepShutterSlicesCheck,
                                  m_keepShutterChannelsCheck, m_hardwareSequencingCheck, m_mdaZRelativeCheck})
         {
             connect(check, &QCheckBox::toggled, this, refresh);
@@ -1026,6 +1054,10 @@ namespace scopeone::ui
         m_failureLabel->hide();
         m_startStopButton = new QPushButton("Record", this);
         m_startStopButton->setMinimumHeight(28);
+        m_pauseButton = new QPushButton("Pause", this);
+        m_pauseButton->setCheckable(true);
+        m_pauseButton->setMinimumHeight(28);
+        m_pauseButton->hide();
 
         contentLayout->addStretch(1);
 
@@ -1042,7 +1074,11 @@ namespace scopeone::ui
         footerLayout->addWidget(statusGroup);
         footerLayout->addWidget(m_progressBar);
         footerLayout->addWidget(m_failureLabel);
-        footerLayout->addWidget(m_startStopButton);
+        auto* buttonLayout = new QHBoxLayout();
+        buttonLayout->setSpacing(6);
+        buttonLayout->addWidget(m_pauseButton);
+        buttonLayout->addWidget(m_startStopButton, 1);
+        footerLayout->addLayout(buttonLayout);
         mainLayout->addWidget(footer);
     }
 
@@ -1148,10 +1184,7 @@ namespace scopeone::ui
         else
         {
             const qint64 count = plannedPositionCount();
-            m_positionSection->setSummary(
-                QStringLiteral("%1 position(s)%2")
-                    .arg(count)
-                    .arg(m_mdaAutofocusCheck->isChecked() ? QStringLiteral(", autofocus") : QString()));
+            m_positionSection->setSummary(QStringLiteral("%1 position(s)").arg(count));
         }
 
         if (!m_mdaEnableChannelCheck->isChecked())
@@ -1304,8 +1337,6 @@ namespace scopeone::ui
             m_positionLoadButton->setEnabled(listEnabled);
             m_positionSaveButton->setEnabled(listEnabled && m_positionTable->rowCount() > 0);
         }
-        m_mdaAutofocusCheck->setEnabled(editingEnabled);
-        m_mdaAutofocusEverySpin->setEnabled(editingEnabled && m_mdaAutofocusCheck->isChecked());
         m_keepShutterSlicesCheck->setEnabled(editingEnabled && m_mdaEnableZCheck->isChecked());
         m_hardwareSequencingCheck->setEnabled(editingEnabled && m_mdaEnableZCheck->isChecked());
         m_commentLineEdit->setEnabled(editingEnabled);
@@ -1536,27 +1567,21 @@ namespace scopeone::ui
 
         if (m_mdaEnableZCheck->isChecked())
         {
-            // A relative stack is placed around the focus position at the start of the recording
-            double zOrigin = 0.0;
-            if (m_mdaZRelativeCheck->isChecked()
-                && !m_scopeonecore->readZPosition(m_scopeonecore->currentFocusDevice(), zOrigin))
-            {
-                qWarning().noquote() << "Cannot read the focus position for a relative Z stack";
-                return false;
-            }
+            // A relative stack is placed around the focus position of each position, or the focus at
+            // the start, as the Relative Z of Micro-Manager. Adding the focus read here to a position
+            // that has its own Z counted that Z twice.
+            plan.relativeZ = m_mdaZRelativeCheck->isChecked();
             const int count = m_mdaZCountSpin->value();
             plan.zPositions.reserve(count);
             for (int i = 0; i < count; ++i)
             {
-                plan.zPositions.push_back(zOrigin + m_mdaZStartSpin->value()
+                plan.zPositions.push_back(m_mdaZStartSpin->value()
                     + static_cast<double>(i) * m_mdaZStepSpin->value());
             }
         }
         plan.keepShutterOpenSlices = m_mdaEnableZCheck->isChecked() && m_keepShutterSlicesCheck->isChecked();
         plan.hardwareSequencing = m_mdaEnableZCheck->isChecked() && m_hardwareSequencingCheck->isChecked();
         plan.comment = m_commentLineEdit->text().trimmed();
-        plan.autofocus = m_mdaAutofocusCheck->isChecked();
-        plan.autofocusEveryFrames = plan.autofocus ? m_mdaAutofocusEverySpin->value() : 0;
 
         if (m_mdaEnableXYCheck->isChecked() && m_positionTable->rowCount() > 0)
         {
@@ -1625,7 +1650,7 @@ namespace scopeone::ui
     }
 
     // Captures the Acquire target into the gallery
-    bool RecordingWidget::snapToGallery(const QString& target)
+    bool RecordingWidget::snap(const QString& target, QString* errorMessage)
     {
         const QString normalizedTarget = target.trimmed();
         QStringList cameraIds;
@@ -1639,28 +1664,16 @@ namespace scopeone::ui
         }
         if (cameraIds.isEmpty())
         {
-            qWarning().noquote() << "No camera available for gallery capture";
+            if (errorMessage) *errorMessage = tr("No camera to snap");
             return false;
         }
 
-        scopeone::core::ExperimentPlan capturedPlan;
-        applyFormatSettings(capturedPlan);
-        capturedPlan.saveDir = m_saveDirLineEdit->text().trimmed();
-        const QString captureBase = normalizedBaseName().isEmpty() ? buildTimestampBaseName() : normalizedBaseName();
-        capturedPlan.baseName = captureBase + QStringLiteral("_capture_")
-            + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_hhmmss_zzz"));
-
-        const auto capturedSession = m_scopeonecore->captureFrameSession(cameraIds, capturedPlan);
-        if (!capturedSession)
-        {
-            qWarning().noquote() << "No current frame available to append to gallery";
-            return false;
-        }
-
-        emit gallerySessionCaptured(capturedSession);
-        qInfo().noquote() << QStringLiteral("Gallery appended with %1 frame(s)")
-                                 .arg(capturedSession->recordedFrameCount());
-        return true;
+        // The format and the save folder of the panel, for saving the snap from the gallery
+        scopeone::core::ExperimentPlan plan;
+        applyFormatSettings(plan);
+        plan.saveDir = m_saveDirLineEdit->text().trimmed();
+        plan.baseName = normalizedBaseName().isEmpty() ? buildTimestampBaseName() : normalizedBaseName();
+        return !m_scopeonecore->snap(cameraIds, plan, errorMessage).isEmpty();
     }
 
     // The file format chosen in the panel
@@ -1841,11 +1854,12 @@ namespace scopeone::ui
             QSignalBlocker blocker(m_channelGroupCombo);
             m_channelGroupCombo->clear();
             m_channelGroupCombo->addItems(groups);
-            // Micro-Manager calls the group of its channels "Channel" by default
+            // The group of the channels is the ChannelGroup role of the cfg. Guessing it by the name
+            // "Channel" picked a wrong group, or none, in a cfg that names its channels otherwise.
             int selected = m_channelGroupCombo->findText(previous);
             if (selected < 0)
             {
-                selected = m_channelGroupCombo->findText(QStringLiteral("Channel"));
+                selected = m_channelGroupCombo->findText(m_scopeonecore->channelGroup());
             }
             m_channelGroupCombo->setCurrentIndex(selected < 0 ? 0 : selected);
         }
@@ -2197,8 +2211,6 @@ namespace scopeone::ui
         }
         object.insert(QStringLiteral("positions"), positions);
 
-        object.insert(QStringLiteral("autofocus"), m_mdaAutofocusCheck->isChecked());
-        object.insert(QStringLiteral("autofocusEvery"), m_mdaAutofocusEverySpin->value());
         object.insert(QStringLiteral("keepShutterSlices"), m_keepShutterSlicesCheck->isChecked());
         object.insert(QStringLiteral("keepShutterChannels"), m_keepShutterChannelsCheck->isChecked());
         object.insert(QStringLiteral("hardwareSequencing"), m_hardwareSequencingCheck->isChecked());
@@ -2286,8 +2298,6 @@ namespace scopeone::ui
             }
         }
 
-        if (has("autofocus")) m_mdaAutofocusCheck->setChecked(flag("autofocus"));
-        if (has("autofocusEvery")) m_mdaAutofocusEverySpin->setValue(static_cast<int>(number("autofocusEvery")));
         if (has("keepShutterSlices")) m_keepShutterSlicesCheck->setChecked(flag("keepShutterSlices"));
         if (has("keepShutterChannels")) m_keepShutterChannelsCheck->setChecked(flag("keepShutterChannels"));
         if (has("hardwareSequencing")) m_hardwareSequencingCheck->setChecked(flag("hardwareSequencing"));

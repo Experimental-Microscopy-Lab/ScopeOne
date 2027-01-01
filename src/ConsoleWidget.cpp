@@ -428,8 +428,7 @@ namespace scopeone::ui
         QJsonObject request;
         if (verb == QStringLiteral("snap"))
         {
-            request.insert(QStringLiteral("type"), QStringLiteral("record"));
-            request.insert(QStringLiteral("frames"), 1);
+            request.insert(QStringLiteral("type"), QStringLiteral("snap"));
             if (tokens.size() > 1)
             {
                 request.insert(QStringLiteral("camera"), tokens.at(1));

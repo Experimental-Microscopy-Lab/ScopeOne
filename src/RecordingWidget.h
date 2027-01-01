@@ -35,15 +35,14 @@ namespace scopeone::ui
         ~RecordingWidget() override;
 
         void setAvailableCameras(const QStringList& cameraIds);
-        bool snapToGallery(const QString& target);
+        // One new frame of the target camera or of All, which reaches the gallery as a recording does
+        bool snap(const QString& target, QString* errorMessage = nullptr);
         // Starts the recording, or stops the one that runs, as the start button does
         void toggleRecording() { onStartStopClicked(); }
 
     signals:
         // Storage that is too small for the recording, which the user should see at once
         void storageWarning(const QString& title, const QString& message);
-        void gallerySessionCaptured(
-            const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session);
 
     private:
         void onBrowseClicked();
@@ -115,8 +114,6 @@ namespace scopeone::ui
         QSpinBox* m_mdaZCountSpin{nullptr};
         QCheckBox* m_mdaEnableXYCheck{nullptr};
         QCheckBox* m_mdaZRelativeCheck{nullptr};
-        QCheckBox* m_mdaAutofocusCheck{nullptr};
-        QSpinBox* m_mdaAutofocusEverySpin{nullptr};
         QCheckBox* m_keepShutterSlicesCheck{nullptr};
         QCheckBox* m_keepShutterChannelsCheck{nullptr};
         QTableWidget* m_positionTable{nullptr};
@@ -150,6 +147,8 @@ namespace scopeone::ui
         QJsonArray m_savedChannels;
 
         QPushButton* m_startStopButton{nullptr};
+        // Holds a running sequence before its next event, shown while one runs
+        QPushButton* m_pauseButton{nullptr};
         QLabel* m_statusLabel{nullptr};
         QLabel* m_mdaStatusLabel{nullptr};
         QLabel* m_writerStatusLabel{nullptr};
@@ -160,6 +159,10 @@ namespace scopeone::ui
         QProgressBar* m_progressBar{nullptr};
         QLabel* m_failureLabel{nullptr};
         QElapsedTimer m_runTimer;
+        // Runs while the recording is paused; the pauses before it add up in m_pausedMs
+        QElapsedTimer m_pauseTimer;
+        qint64 m_pausedMs{0};
+        QString m_phaseText;
         double m_summaryExposureMs{0.0};
         qint64 m_summaryExposureAtMs{0};
         QTimer* m_storageStatusTimer{nullptr};

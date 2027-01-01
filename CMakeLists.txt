@@ -112,6 +112,7 @@ target_include_directories(ScopeOne PRIVATE
         ${CMAKE_BINARY_DIR}/include
 )
 target_include_directories(ScopeOneMcpServer PRIVATE
+        ${CMAKE_SOURCE_DIR}/ScopeOneCore/include
         ${CMAKE_BINARY_DIR}/include
 )
 target_precompile_headers(ScopeOne PRIVATE

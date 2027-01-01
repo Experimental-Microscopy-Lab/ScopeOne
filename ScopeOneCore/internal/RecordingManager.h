@@ -3,15 +3,19 @@
 #include "scopeone/ScopeOneCore.h"
 #include "internal/MDAManager.h"
 #include <QElapsedTimer>
+#include <QFuture>
 #include <QHash>
+#include <QPointF>
 #include <QSet>
 #include <QStringList>
 #include <QThreadPool>
 #include <QTimer>
 #include <atomic>
+#include <utility>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 namespace scopeone::core::internal
 {
@@ -52,6 +56,12 @@ namespace scopeone::core::internal
                    const QHash<QString, double>& cameraPixelSizesUm,
                    const QHash<QString, CameraSettings>& cameraSettings);
         void stop();
+        // Holds a running sequence before its next event; the start times of the later events move
+        // by the time the pause lasted
+        void setPaused(bool paused);
+        bool isPaused() const;
+        // Whether the running recording takes its images event by event, which can pause
+        bool runsSequence() const { return m_captureState.isRecording && m_mdaState.usingMda; }
         void shutdown();
         void setRecordedMaxBytes(qint64 bytes);
         qint64 recordedMaxBytes() const;
@@ -59,6 +69,7 @@ namespace scopeone::core::internal
         // The next recording of live frames starts with up to this many frames from before it, out
         // of the pre-trigger buffer. It applies to that one recording only.
         void setNextPreTriggerFrames(int count) { m_nextPreTriggerFrames = count; }
+        int nextPreTriggerFrames() const { return m_nextPreTriggerFrames; }
         bool isRecording() const { return m_captureState.isRecording; }
         // The cameras whose live frames the running recording takes; an MDA recording takes its own
         QStringList liveRecordingCameraIds() const
@@ -66,6 +77,12 @@ namespace scopeone::core::internal
             return m_captureState.isRecording && !m_mdaState.usingMda ? m_captureState.activeCameraIds : QStringList{};
         }
         bool isFinalizing() const { return m_completionPending; }
+        // The last frame a camera took at a position of the plan in the running or the last
+        // recording, as Micro-Manager shows each position of a running acquisition
+        ImageFrame positionFrame(const QString& cameraId, int positionIndex) const
+        {
+            return m_positionFrames.value({cameraId, positionIndex});
+        }
 
         void onRawFramesReady(const QList<ImageFrame>& frames);
         void onFrameDeliveryFailed(const QString& errorMessage, quint64 droppedFrames);
@@ -76,6 +93,9 @@ namespace scopeone::core::internal
 
     signals:
         void mdaRawFrameReady(const scopeone::core::ImageFrame& frame);
+        // A frame a sequence took, also one it does not record; exposureMs is the exposure the event
+        // set, 0 when it left the camera's own
+        void mdaFrameExposed(const QString& cameraId, double exposureMs);
         void progressChanged(int phase,
                              qint64 frameCurrent,
                              qint64 frameTarget,
@@ -96,6 +116,9 @@ namespace scopeone::core::internal
         void writerStatusChanged(const RecordingWriterStatus& status);
         void recordingStateChanged(bool isRecording);
         void recordingStopped(const std::shared_ptr<RecordingSessionData>& session);
+        // Every event of one time point of an MDA run has finished, in whatever order the plan
+        // takes them
+        void timePointFinished(int timeIndex, int timeCount);
 
     private:
         struct FramePacket
@@ -155,20 +178,24 @@ namespace scopeone::core::internal
         {
             MDAManager* manager{nullptr};
             bool usingMda{false};
-            bool streamMda{false};
-            double streamIntervalMs{0.0};
-            qint64 lastStreamCaptureMs{0};
             QString cameraId;
             quint64 frameIndex{0};
-            int burstsRemaining{0};
             ExperimentPlan plan;
             AcquisitionEvent lastEvent{};
             bool hasLastEvent{false};
             // Events of the running burst and how many of them finished
             qint64 eventsThisBurst{0};
             qint64 eventsDone{0};
-            // The hook taken when the recording started, for all of its bursts
-            MDAHook hook;
+            // Events of each time point of the running burst that have not finished yet
+            QHash<int, int> eventsLeftPerTimePoint;
+            // How long after the end of a burst the next one starts
+            qint64 burstWaitMs{0};
+            // How the recording ends once the running sequence has stopped
+            std::optional<std::pair<ExperimentRunState, QString>> pendingFinish;
+            // From the start of the bursts until their end signal arrives. The worker stops running before
+            // its last queued outputs arrive, so a stop that read isRunning ended the recording and
+            // dropped them.
+            bool sequenceRunning{false};
         };
 
         bool buildCapturePlan(const ExperimentPlan& requestedPlan,
@@ -176,12 +203,17 @@ namespace scopeone::core::internal
                               ExperimentPlan& plan,
                               QString& errorMessage) const;
         void resetCaptureState(const ExperimentPlan& plan);
+        QFuture<std::optional<QPointF>> readStartXY(const ExperimentPlan& plan);
         void resetSessionState(const ExperimentPlan& plan,
                                const QJsonObject& deviceProperties,
                                const QHash<QString, double>& cameraPixelSizesUm,
                                const QHash<QString, CameraSettings>& cameraSettings);
         void finalizeActiveSession(ExperimentRunState state, const QString& errorMessage);
         void finishRecording(ExperimentRunState state, const QString& errorMessage = QString());
+        // The end of a sequence ends the recording as it reports, or as a stop asked for meanwhile
+        void finishAfterSequence(ExperimentRunState state, const QString& errorMessage = QString());
+        // Counts an event that finished or that a hook skipped toward its time point
+        void countMdaEvent(const AcquisitionEvent& event);
         void completeRecording(ExperimentRunState state,
                                const QString& errorMessage,
                                const std::shared_ptr<RecordingSessionData>& session);
@@ -213,8 +245,8 @@ namespace scopeone::core::internal
 
         void ingestFrame(const FramePacket& packet);
         void handleMdaOutput(const MDAOutput& output);
-        bool startMdaCapture(QString* errorMessage = nullptr);
-        bool startMdaRun(QString* errorMessage = nullptr);
+        bool startMdaCapture();
+        void beginMdaBurst(int burst, const QHash<int, int>& eventsPerTimePoint);
 
         bool allCamerasReachedTarget() const;
         void advanceBurstStateIfNeeded();
@@ -226,6 +258,7 @@ namespace scopeone::core::internal
         MDAHook m_mdaHook;
 
         std::shared_ptr<RecordingSessionData> m_activeSession;
+        QHash<QPair<QString, int>, ImageFrame> m_positionFrames;
         WriterState m_writerState;
         CaptureState m_captureState;
         MdaState m_mdaState;

@@ -1,4 +1,5 @@
 #include "internal/MicroManagerCamera.h"
+#include "scopeone/Clock.h"
 
 #include "internal/MicroManagerCalls.h"
 
@@ -136,7 +137,7 @@ namespace scopeone::core::internal
             frame.bitsPerSample = layout.bitsPerSample;
             frame.pixelFormat = layout.pixelFormat;
             frame.frameIndex = frameIndex;
-            frame.timestampNs = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) * 1000000ull;
+            frame.timestampNs = timestampNs();
             frame.sourceRoiX = layout.sourceRoiX;
             frame.sourceRoiY = layout.sourceRoiY;
             frame.sourceRoiWidth = layout.sourceRoiWidth;
@@ -413,7 +414,7 @@ namespace scopeone::core::internal
     QList<HardwareDeviceDescriptor> MicroManagerCamera::devices() const
     {
         HardwareDeviceDescriptor device;
-        device.logicalId = m_cameraId;
+        device.deviceId = m_cameraId;
         device.providerId = QStringLiteral("micro-manager");
         device.providerDeviceId = m_cameraId;
         device.name = m_cameraId;
@@ -688,7 +689,8 @@ namespace scopeone::core::internal
     bool MicroManagerCamera::snapSequence(const QString& cameraId,
                                           int count,
                                           std::vector<ImageFrame>& frames,
-                                          int timeoutMs)
+                                          int timeoutMs,
+                                          const std::function<bool()>& canceled)
     {
         frames.clear();
         if (!matches(cameraId) || count < 1)
@@ -728,11 +730,19 @@ namespace scopeone::core::internal
             m_core->startSequenceAcquisition(count, 0.0, true);
             started = true;
 
+            // As in pymmcore-plus the timeout bounds the wait for each image, so a long healthy
+            // sequence does not time out and a stalled one is found after one image time
             QElapsedTimer timer;
             timer.start();
             frames.reserve(static_cast<std::size_t>(count));
             while (static_cast<int>(frames.size()) < count)
             {
+                // The camera went on to the last image of the sequence after a cancel or a halt
+                if (canceled())
+                {
+                    stop();
+                    return false;
+                }
                 if (m_core->getRemainingImageCount() > 0)
                 {
                     if (!popFrame())
@@ -740,6 +750,7 @@ namespace scopeone::core::internal
                         stop();
                         return false;
                     }
+                    timer.restart();
                     continue;
                 }
                 if (!m_core->isSequenceRunning(camera.c_str()))
@@ -765,6 +776,12 @@ namespace scopeone::core::internal
                 }
             }
             stop();
+            if (m_core->isBufferOverflowed())
+            {
+                qWarning().noquote() << QStringLiteral("The circular buffer overflowed during the image sequence of '%1'")
+                                            .arg(m_cameraId);
+                return false;
+            }
             return static_cast<int>(frames.size()) == count;
         }
         catch (const CMMError& error)

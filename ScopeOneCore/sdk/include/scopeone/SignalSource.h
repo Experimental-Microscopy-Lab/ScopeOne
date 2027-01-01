@@ -59,7 +59,7 @@ namespace scopeone::core
     {
         QString id;
         QString name;
-        QString provider;
+        QString manufacturer;
         QString quantity;
         QString unit;
         SignalStreamType streamType{SignalStreamType::TimeSeries};

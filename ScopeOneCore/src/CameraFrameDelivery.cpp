@@ -1,4 +1,5 @@
 #include "internal/CameraFrameDelivery.h"
+#include "scopeone/Clock.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -375,7 +376,7 @@ namespace scopeone::core::internal
         // with the time it started
         if (buffer.frames.back().timestampNs == 0)
         {
-            buffer.frames.back().timestampNs = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) * 1000000ull;
+            buffer.frames.back().timestampNs = timestampNs();
         }
         buffer.bytes += frame.payloadByteCount();
         trimPreTriggerBuffer(buffer, frame.cameraId, discardedFrames);

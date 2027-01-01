@@ -132,7 +132,7 @@ namespace scopeone::core::internal
                 const QString sourceId = descriptor.id.trimmed();
                 if (sourceId.isEmpty() || m_descriptors.contains(sourceId))
                 {
-                    qWarning().noquote() << QStringLiteral("Hardware provider %1: invalid or duplicate signal source %2")
+                    qWarning().noquote() << QStringLiteral("Device %1: invalid or duplicate signal source %2")
                                                 .arg(it.key(), descriptor.id);
                     continue;
                 }

@@ -67,9 +67,10 @@ and `daqDevices`.
 | `sequence` | cameras only, whether the camera takes a series of images in one sequence acquisition |
 
 A driver without peripherals describes one device with an empty `deviceId`, and a request without a
-`deviceId` addresses that device. With several devices, ScopeOne names them in the order of `devices`:
-the label of the `ScopeOneDevice` line for one device, and `<label>.1`, `<label>.2`, ... for more.
-These `deviceId` values are the host's own, and ScopeOne maps them to its logical ids.
+`deviceId` addresses that device. ScopeOne names a device `<label>.<deviceId>` after the label of the
+`ScopeOneDevice` line, and the device with the empty `deviceId` `<label>`. Signal sources and DAQ
+devices are named the same way. These `deviceId` values are the host's own, and ScopeOne maps them to
+its device ids.
 
 `Shutdown` stops the devices, answers, and ends the host.
 
@@ -90,7 +91,8 @@ capability the device lacks is answered with `ok` false.
 | | `SetROI` | `x`, `y`, `width`, `height` | `x`, `y`, `width`, `height` |
 | | `ClearROI`, `GetROI` | | `x`, `y`, `width`, `height` |
 | | `Snap` | `timeoutMs`, default 1500 | `frameIndex` |
-| | `SnapSequence` | `count`, `timeoutMs`; the images wait in the host | |
+| | `SnapSequence` | `count`, `timeoutMs`; the images wait in the host | `count`, the images taken, also when `ok` is false |
+| | `CancelSequence` | carries the `requestId` of the running `SnapSequence` and stops it; not answered itself | |
 | | `SendSequenceFrames` | `first`, `count`; writes these images of the last sequence to the frame ring, as it holds fewer than a sequence can have | |
 | `Properties` | `ListProperties` | | `properties` |
 | | `GetProperty` | `name`, `fromCache` | `value`, `propertyType`, `readOnly`, `preInit`, `allowedValues`, `hasLimits`, `lowerLimit`, `upperLimit` |

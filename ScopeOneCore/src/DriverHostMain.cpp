@@ -1,4 +1,5 @@
 #include <QCommandLineParser>
+#include "scopeone/Clock.h"
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
@@ -236,6 +237,8 @@ namespace scopeone::core::internal
         bool initializeRuntime();
         QString lastError() const { return m_lastError; }
         void publishHello();
+        // Called on the thread of the connection while the runtime thread takes the sequence
+        void cancelSequence(quint64 requestId) { m_canceledSequence.store(requestId); }
         void handleRequest(quint64 connectionId,
                            quint64 requestId,
                            const QString& type,
@@ -358,6 +361,7 @@ namespace scopeone::core::internal
         quint64 m_nextStreamIndex{0};
         // The images of the last sequence of each camera, until SendSequenceFrames has written them
         QHash<QString, std::vector<ImageFrame>> m_sequences;
+        std::atomic<quint64> m_canceledSequence{0};
         std::atomic_bool m_acceptFrames{false};
         std::atomic_bool m_acceptStreams{false};
     };
@@ -475,10 +479,10 @@ namespace scopeone::core::internal
             return true;
         };
 
-        QSet<QString> logicalIds;
+        QSet<QString> deviceIds;
         for (HardwareDeviceDescriptor device : peripherals)
         {
-            const QString logicalId = device.logicalId.trimmed();
+            const QString deviceId = device.deviceId.trimmed();
             const bool capabilityAvailable =
                 (device.kind != HardwareDeviceKind::Camera || m_camera)
                 && (device.kind != HardwareDeviceKind::XYStage || m_xyStage)
@@ -486,21 +490,21 @@ namespace scopeone::core::internal
                 && (device.kind != HardwareDeviceKind::Shutter || m_shutter)
                 && (device.kind != HardwareDeviceKind::State || m_state)
                 && (device.kind != HardwareDeviceKind::AutoFocus || m_autofocus);
-            if (logicalId.isEmpty()
-                || device.logicalId != logicalId
-                || logicalIds.contains(logicalId)
+            if (deviceId.isEmpty()
+                || device.deviceId != deviceId
+                || deviceIds.contains(deviceId)
                 || !capabilityAvailable)
             {
-                m_lastError = QStringLiteral("Provider returned an invalid device catalog");
+                m_lastError = QStringLiteral("Driver returned an invalid device catalog");
                 return false;
             }
-            logicalIds.insert(logicalId);
+            deviceIds.insert(deviceId);
             device.providerId = m_providerId;
             device.endpoint = HardwareEndpointKind::DriverHost;
             m_devices.append(device);
-            m_devicesById.insert(logicalId, device);
+            m_devicesById.insert(deviceId, device);
 
-            if (device.kind == HardwareDeviceKind::Camera && !addCameraTransport(logicalId))
+            if (device.kind == HardwareDeviceKind::Camera && !addCameraTransport(deviceId))
             {
                 return false;
             }
@@ -738,7 +742,7 @@ namespace scopeone::core::internal
         }
         if ((signalCommand && !m_signals) || (daqCommand && !m_daq))
         {
-            reply(makeErrorResponse(type, requestId, QStringLiteral("Provider does not support %1")
+            reply(makeErrorResponse(type, requestId, QStringLiteral("Driver does not support %1")
                                                          .arg(signalCommand ? QStringLiteral("signal sources")
                                                                             : QStringLiteral("DAQ devices"))));
             return true;
@@ -845,7 +849,7 @@ namespace scopeone::core::internal
         const HardwareDeviceDescriptor& device) const
     {
         QJsonObject object;
-        object.insert(driverhost::kDeviceIdField, device.logicalId);
+        object.insert(driverhost::kDeviceIdField, device.deviceId);
         object.insert(driverhost::kProviderDeviceIdField, device.providerDeviceId);
         object.insert(driverhost::kHardwareIdField, device.hardwareId);
         object.insert(driverhost::kDeviceNameField, device.name);
@@ -854,10 +858,10 @@ namespace scopeone::core::internal
         object.insert(driverhost::kDevicePropertiesField,
                       QJsonObject::fromVariantMap(device.properties));
         object.insert(driverhost::kCapabilitiesField, capabilities(device));
-        if (const auto transport = cameraTransport(device.logicalId))
+        if (const auto transport = cameraTransport(device.deviceId))
         {
             object.insert(driverhost::kSharedMemoryKeyField, transport->shmKey);
-            object.insert(driverhost::kSequenceField, m_camera->supportsSequence(device.logicalId));
+            object.insert(driverhost::kSequenceField, m_camera->supportsSequence(device.deviceId));
         }
         return object;
     }
@@ -1018,7 +1022,7 @@ namespace scopeone::core::internal
         if (header.timestampNs == 0)
         {
             header.timestampNs =
-                static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) * 1000000ull;
+                timestampNs();
         }
         if (!sharedframe::writeFrame(static_cast<uchar*>(transport.shm->data()),
                                      transport.nextWriteSlot,
@@ -1064,7 +1068,7 @@ namespace scopeone::core::internal
         {
             reply(makeErrorResponse(type,
                                     requestId,
-                                    QStringLiteral("Provider does not support %1").arg(capability)));
+                                    QStringLiteral("Driver does not support %1").arg(capability)));
         };
 
         if (type == driverhost::kCommandDescribe)
@@ -1116,7 +1120,7 @@ namespace scopeone::core::internal
         }
         if (!m_device)
         {
-            reply(makeErrorResponse(type, requestId, QStringLiteral("Provider is not initialized")));
+            reply(makeErrorResponse(type, requestId, QStringLiteral("Driver is not initialized")));
             return;
         }
         if (handleStreamRequest(requestId, type, message, reply))
@@ -1127,10 +1131,10 @@ namespace scopeone::core::internal
         const HardwareDeviceDescriptor* const device = requestedDevice(message);
         if (!device)
         {
-            reply(makeErrorResponse(type, requestId, QStringLiteral("Unknown provider device")));
+            reply(makeErrorResponse(type, requestId, QStringLiteral("Unknown device")));
             return;
         }
-        const QString deviceId = device ? device->logicalId : QString{};
+        const QString deviceId = device ? device->deviceId : QString{};
 
         if (type == driverhost::kCommandSetFrameDeliveryMode)
         {
@@ -1215,7 +1219,7 @@ namespace scopeone::core::internal
             {
                 reply(makeErrorResponse(type,
                                         requestId,
-                                        QStringLiteral("Provider rejected preview request")));
+                                        QStringLiteral("Driver rejected preview request")));
                 return;
             }
             if (const auto transport = cameraTransport(deviceId))
@@ -1239,7 +1243,7 @@ namespace scopeone::core::internal
             {
                 reply(makeErrorResponse(type,
                                         requestId,
-                                        QStringLiteral("Provider failed to read exposure")));
+                                        QStringLiteral("Driver failed to read exposure")));
                 return;
             }
             QJsonObject response = makeResponse(type, requestId, true);
@@ -1291,7 +1295,7 @@ namespace scopeone::core::internal
             {
                 reply(makeErrorResponse(type,
                                         requestId,
-                                        QStringLiteral("Provider rejected exposure")));
+                                        QStringLiteral("Driver rejected exposure")));
                 return;
             }
             QJsonObject response = makeResponse(type, requestId, true);
@@ -1319,7 +1323,7 @@ namespace scopeone::core::internal
                 reply(ok ? makeResponse(type, requestId, true)
                          : makeErrorResponse(type,
                                              requestId,
-                                             QStringLiteral("Provider rejected ROI")));
+                                             QStringLiteral("Driver rejected ROI")));
                 return;
             }
             if (type == driverhost::kCommandClearRoi)
@@ -1328,7 +1332,7 @@ namespace scopeone::core::internal
                 reply(ok ? makeResponse(type, requestId, true)
                          : makeErrorResponse(type,
                                              requestId,
-                                             QStringLiteral("Provider rejected ROI reset")));
+                                             QStringLiteral("Driver rejected ROI reset")));
                 return;
             }
 
@@ -1340,7 +1344,7 @@ namespace scopeone::core::internal
             {
                 reply(makeErrorResponse(type,
                                         requestId,
-                                        QStringLiteral("Provider failed to read ROI")));
+                                        QStringLiteral("Driver failed to read ROI")));
                 return;
             }
             QJsonObject response = makeResponse(type, requestId, true);
@@ -1376,7 +1380,7 @@ namespace scopeone::core::internal
             {
                 reply(makeErrorResponse(type,
                                         requestId,
-                                        QStringLiteral("Provider failed to capture a frame")));
+                                        QStringLiteral("Driver failed to capture a frame")));
                 return;
             }
             emitFrameAvailableEvent(deviceId, frameIndex);
@@ -1400,15 +1404,16 @@ namespace scopeone::core::internal
                 std::vector<ImageFrame> frames;
                 const int count = message.value(QStringLiteral("count")).toInt();
                 const int timeoutMs = (std::max)(1, message.value(QStringLiteral("timeoutMs")).toInt(10000));
-                if (!m_camera->snapSequence(deviceId, count, frames, timeoutMs)
-                    || static_cast<int>(frames.size()) != count)
+                const bool ok = m_camera->snapSequence(deviceId, count, frames, timeoutMs, [this, requestId]()
                 {
-                    reply(makeErrorResponse(type, requestId,
-                                            QStringLiteral("Provider failed to capture an image sequence")));
-                    return;
-                }
+                    return m_canceledSequence.load() == requestId;
+                }) && static_cast<int>(frames.size()) == count;
+                QJsonObject response = ok
+                    ? makeResponse(type, requestId, true)
+                    : makeErrorResponse(type, requestId, QStringLiteral("Driver failed to capture an image sequence"));
+                response.insert(QStringLiteral("count"), static_cast<int>(frames.size()));
                 m_sequences.insert(deviceId, std::move(frames));
-                reply(makeResponse(type, requestId, true));
+                reply(response);
                 return;
             }
             const int first = message.value(QStringLiteral("first")).toInt();
@@ -1935,9 +1940,20 @@ namespace scopeone::core::internal
             auto* connection = new ControlConnection(connectionId, socket, this);
             m_connections.insert(connectionId, connection);
 
-            connect(connection, &ControlConnection::requestReceived,
-                    m_runtime, &DriverRuntime::handleRequest,
-                    Qt::QueuedConnection);
+            connect(connection, &ControlConnection::requestReceived, this,
+                    [runtime = m_runtime](quint64 connectionId, quint64 requestId, const QString& type,
+                                          const QJsonObject& message)
+                    {
+                        if (type == driverhost::kCommandCancelSequence)
+                        {
+                            runtime->cancelSequence(requestId);
+                            return;
+                        }
+                        QMetaObject::invokeMethod(runtime, [runtime, connectionId, requestId, type, message]()
+                        {
+                            runtime->handleRequest(connectionId, requestId, type, message);
+                        }, Qt::QueuedConnection);
+                    });
             connect(connection, &ControlConnection::connectionClosed,
                     this, &DriverHost::onConnectionClosed);
 

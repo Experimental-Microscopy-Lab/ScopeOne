@@ -28,6 +28,7 @@ namespace scopeone::ui
                                    const QString& widgetStyle,
                                    const QString& colorScheme,
                                    const QString& pythonInterpreter,
+                                   const QString& apiAccess,
                                    QWidget* parent)
         : QDialog(parent)
     {
@@ -135,6 +136,17 @@ namespace scopeone::ui
                         m_pythonInterpreterEdit->setText(QDir::toNativeSeparators(path));
                     }
                 });
+
+        // What the clients of the Local API, such as an agent over MCP, may do
+        m_apiAccessComboBox = new QComboBox(this);
+        m_apiAccessComboBox->addItem(QStringLiteral("Observe"), QStringLiteral("observe"));
+        m_apiAccessComboBox->addItem(QStringLiteral("Acquire"), QStringLiteral("acquire"));
+        m_apiAccessComboBox->addItem(QStringLiteral("Configure"), QStringLiteral("configure"));
+        m_apiAccessComboBox->setCurrentIndex(m_apiAccessComboBox->findData(apiAccess));
+        m_apiAccessComboBox->setToolTip(
+            QStringLiteral("Observe reads and shows. Acquire also runs the devices of the loaded configuration "
+                           "within its limits. Configure also changes the configuration and the processing."));
+        formLayout->addRow(QStringLiteral("Local API Access"), m_apiAccessComboBox);
         layout->addLayout(formLayout);
 
         auto* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
@@ -189,6 +201,11 @@ namespace scopeone::ui
     QString SettingsDialog::pythonInterpreter() const
     {
         return m_pythonInterpreterEdit->text().trimmed();
+    }
+
+    QString SettingsDialog::apiAccess() const
+    {
+        return m_apiAccessComboBox->currentData().toString();
     }
 
     // Return the selected application color scheme

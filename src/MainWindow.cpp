@@ -59,6 +59,7 @@
 #include <QProgressDialog>
 #include <QInputDialog>
 #include <QJsonObject>
+#include <optional>
 #include <QDateTime>
 #include <QSettings>
 #include <QSignalBlocker>
@@ -695,24 +696,20 @@ namespace scopeone::ui
                 {
                     notifyError(title, message);
                 });
-        connect(m_recordingWidget, &RecordingWidget::gallerySessionCaptured,
+        connect(m_deviceControlWidget, &DeviceControlWidget::snapRequested, this, &MainWindow::snap);
+        connect(m_scopeonecore, &scopeone::core::ScopeOneCore::snapFinished,
                 this,
-                [this](const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session)
+                [this](const QString&,
+                       const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session,
+                       const QString& error)
                 {
+                    if (!session)
+                    {
+                        showStatusMessage(tr("Snap failed: %1").arg(error), 5000);
+                        return;
+                    }
                     m_imageGalleryWidget->addSession(session);
                     showDock(m_imageGalleryDockWidget);
-                });
-        connect(m_deviceControlWidget, &DeviceControlWidget::snapRequested,
-                this, [this](const QString& target)
-                {
-                    if (!m_recordingWidget->snapToGallery(target))
-                    {
-                        showStatusMessage(tr("No current frame is available to capture"), 5000);
-                    }
-                    else
-                    {
-                        showStatusMessage(tr("Snapshot captured"), 3000);
-                    }
                 });
         connect(m_scopeonecore, &scopeone::core::ScopeOneCore::recordingStopped,
                 this,
@@ -803,8 +800,9 @@ namespace scopeone::ui
                 {
                     const QString message = QStringLiteral("Property changed: %1.%2 = %3")
                                             .arg(device, property, value);
+                    // The action log records the change; written here too, the log held some operations and
+                    // not others, which read as if the others had not been recorded
                     showStatusMessage(message, 3000);
-                    qInfo().noquote() << message;
                 });
         connect(m_propertyBrowser, &DevicePropertyWidget::errorOccurred,
                 this, [this](const QString& message)
@@ -1135,6 +1133,11 @@ namespace scopeone::ui
             showDock(m_recordingDockWidget);
             return true;
         }
+        else if (watched == m_statusHaltLabel && event->type() == QEvent::MouseButtonRelease)
+        {
+            m_scopeonecore->resetHalt();
+            return true;
+        }
         return QMainWindow::eventFilter(watched, event);
     }
 
@@ -1225,6 +1228,22 @@ namespace scopeone::ui
         setStatusIndicator(m_statusRecordingLabel, tr("Recording: Idle"),
                            tr("Recording is idle (click to open Recording panel)"), QColor::fromRgb(kStatusIdleColor));
 
+        // Shown while ScopeOne is halted, and clicked by the operator to reset the halt
+        m_statusHaltLabel = new QLabel(this);
+        configureStatusLabel(m_statusHaltLabel, 110, 200, QString());
+        m_statusHaltLabel->setTextFormat(Qt::RichText);
+        m_statusHaltLabel->setCursor(Qt::PointingHandCursor);
+        m_statusHaltLabel->installEventFilter(this);
+        m_statusHaltLabel->hide();
+        connect(m_scopeonecore, &scopeone::core::ScopeOneCore::halted, this, [this](const QString& reason)
+        {
+            setStatusIndicator(m_statusHaltLabel, tr("Halted"),
+                               tr("%1\nClick to reset the halt; nothing starts again").arg(reason),
+                               QColor::fromRgb(kStatusRecordingColor));
+            m_statusHaltLabel->show();
+        });
+        connect(m_scopeonecore, &scopeone::core::ScopeOneCore::haltReset, m_statusHaltLabel, &QLabel::hide);
+
         m_imageOpenProgress = new QProgressBar(this);
         m_imageOpenProgress->setRange(0, 100);
         m_imageOpenProgress->setValue(0);
@@ -1247,6 +1266,7 @@ namespace scopeone::ui
         bar->addPermanentWidget(m_statusPreviewLabel);
         bar->addPermanentWidget(m_statusProcessingLabel);
         bar->addPermanentWidget(m_statusRecordingLabel);
+        bar->addPermanentWidget(m_statusHaltLabel);
 
         m_statusMessageTimer = new QTimer(this);
         m_statusMessageTimer->setSingleShot(true);
@@ -1419,10 +1439,7 @@ namespace scopeone::ui
         auto* snapAction = new QAction(tr("Snap"), this);
         snapAction->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Return), QKeySequence(Qt::CTRL | Qt::Key_Enter)});
         snapAction->setShortcutContext(Qt::ApplicationShortcut);
-        connect(snapAction, &QAction::triggered, this, [this]()
-        {
-            m_recordingWidget->snapToGallery(m_currentControlTarget);
-        });
+        connect(snapAction, &QAction::triggered, this, [this]() { snap(m_currentControlTarget); });
         addAction(snapAction);
 
         auto* autoContrastAction = new QAction(tr("Auto Contrast"), this);
@@ -1459,6 +1476,136 @@ namespace scopeone::ui
         giveIcon(m_recordAction, ToolIconKind::Record, tr("Start or stop recording"));
         connect(m_recordAction, &QAction::triggered, this, [this]() { m_recordingWidget->toggleRecording(); });
         giveIcon(autoContrastAction, ToolIconKind::Contrast, tr("Auto contrast"));
+        // An action that runs an operation on the camera in control and cancels it while it runs. The
+        // parameters may be none, when the user canceled a dialog; the result becomes the status message.
+        using OperationStatus = scopeone::core::ScopeOneCore::OperationStatus;
+        const auto operationAction = [this](const QString& text, const QString& operation,
+                                            std::function<std::optional<QJsonObject>()> parameters,
+                                            std::function<QString(const QJsonObject&)> result)
+        {
+            auto* action = new QAction(text, this);
+            action->setCheckable(true);
+            connect(action, &QAction::triggered, this, [this, action, text, operation, parameters](bool start)
+            {
+                if (!start)
+                {
+                    m_scopeonecore->cancelOperation();
+                    return;
+                }
+                std::optional<QJsonObject> values = parameters();
+                if (!values)
+                {
+                    action->setChecked(false);
+                    return;
+                }
+                if (m_currentControlTarget.compare(QStringLiteral("All"), Qt::CaseInsensitive) != 0)
+                {
+                    values->insert(QStringLiteral("cameraId"), m_currentControlTarget);
+                }
+                QString error;
+                if (!m_scopeonecore->startOperation(operation, *values, &error))
+                {
+                    action->setChecked(false);
+                    showStatusMessage(tr("%1: %2").arg(text, error), 5000);
+                }
+            });
+            connect(m_scopeonecore, &scopeone::core::ScopeOneCore::operationFinished, this,
+                    [this, action, text, operation, result](const OperationStatus& status)
+            {
+                if (status.name != operation || !action->isChecked())
+                {
+                    return;
+                }
+                action->setChecked(false);
+                showStatusMessage(status.state == scopeone::core::ScopeOneCore::OperationState::Completed
+                                      ? result(status.result)
+                                      : tr("%1: %2").arg(text, status.message),
+                                  5000);
+            });
+            return action;
+        };
+        const auto noParameters = []() { return std::optional<QJsonObject>(QJsonObject{}); };
+        auto* autofocusAction = operationAction(tr("Autofocus"), QStringLiteral("autofocus"), noParameters,
+                                                [this](const QJsonObject& result)
+        {
+            const QString z = QString::number(result.value(QStringLiteral("z")).toDouble(), 'f', 2);
+            return result.value(QStringLiteral("atEdge")).toBool()
+                ? tr("Focused at z %1 um, the edge of the range; the focus may lie outside it").arg(z)
+                : tr("Focused at z %1 um").arg(z);
+        });
+        giveIcon(autofocusAction, ToolIconKind::Autofocus, tr("Autofocus: sweep the focus and move to the sharpest z"));
+        auto* autoExposureAction = operationAction(tr("Auto Exposure"), QStringLiteral("auto_exposure"), noParameters,
+                                                   [this](const QJsonObject& result)
+        {
+            const QString exposure = QString::number(result.value(QStringLiteral("exposureMs")).toDouble(), 'f', 2);
+            if (result.value(QStringLiteral("saturated")).toBool())
+                return tr("Exposure %1 ms, still saturated at the shortest exposure").arg(exposure);
+            if (result.value(QStringLiteral("atMaxExposure")).toBool())
+                return tr("Exposure %1 ms, the longest allowed; the image stays dim").arg(exposure);
+            return tr("Exposure %1 ms, brightest pixels at %2 % of full scale")
+                .arg(exposure)
+                .arg(100.0 * result.value(QStringLiteral("fractionOfFullScale")).toDouble(), 0, 'f', 0);
+        });
+        giveIcon(autoExposureAction, ToolIconKind::AutoExposure,
+                 tr("Auto exposure: set the exposure so the brightest pixels reach 70 % of full scale"));
+        auto* driftReferenceAction = operationAction(tr("Set Drift Reference"), QStringLiteral("correct_drift"),
+                                                     []() { return std::optional<QJsonObject>(
+                                                            QJsonObject{{QStringLiteral("newReference"), true}}); },
+                                                     [this](const QJsonObject&) { return tr("Drift reference kept"); });
+        auto* correctDriftAction = operationAction(tr("Correct Drift"), QStringLiteral("correct_drift"), noParameters,
+                                                   [this](const QJsonObject& result)
+        {
+            if (result.value(QStringLiteral("reference")).toBool())
+                return tr("No reference yet: this frame is now the drift reference");
+            return tr("Moved the stage by %1, %2 um")
+                .arg(result.value(QStringLiteral("dxUm")).toDouble(), 0, 'f', 2)
+                .arg(result.value(QStringLiteral("dyUm")).toDouble(), 0, 'f', 2);
+        });
+        // Asks where the averaged frame goes, in the folder of the last one
+        const auto backgroundParameters = [this](bool dark)
+        {
+            return [this, dark]() -> std::optional<QJsonObject>
+            {
+                QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
+                const QString folder = settings.value(QStringLiteral("backgroundFolder"), QDir::homePath()).toString();
+                const QString file = QFileDialog::getSaveFileName(
+                    this, dark ? tr("Save Dark Frame") : tr("Save Flat Field"),
+                    QDir(folder).filePath(dark ? QStringLiteral("dark.tif") : QStringLiteral("flat.tif")),
+                    tr("TIFF (*.tif *.tiff)"));
+                if (file.isEmpty())
+                    return std::nullopt;
+                settings.setValue(QStringLiteral("backgroundFolder"), QFileInfo(file).absolutePath());
+                return QJsonObject{{QStringLiteral("file"), file}, {QStringLiteral("dark"), dark}};
+            };
+        };
+        const auto backgroundResult = [this](const QJsonObject& result)
+        {
+            return tr("Saved the mean of %1 frames, %2 counts on average, to %3")
+                .arg(result.value(QStringLiteral("frames")).toInt())
+                .arg(result.value(QStringLiteral("mean")).toDouble(), 0, 'f', 1)
+                .arg(result.value(QStringLiteral("file")).toString());
+        };
+        auto* darkFrameAction = operationAction(tr("Acquire Dark Frame..."), QStringLiteral("acquire_background"),
+                                                backgroundParameters(true), backgroundResult);
+        auto* flatFieldAction = operationAction(tr("Acquire Flat Field..."), QStringLiteral("acquire_background"),
+                                                backgroundParameters(false), backgroundResult);
+        // A center that fails, without calibration for one, says why
+        connect(m_scopeonecore, &scopeone::core::ScopeOneCore::operationFinished, this, [this](const OperationStatus& status)
+        {
+            if (status.name == QStringLiteral("center")
+                && status.state != scopeone::core::ScopeOneCore::OperationState::Completed)
+            {
+                showStatusMessage(tr("Center: %1").arg(status.message), 5000);
+            }
+        });
+        auto* haltAction = new QAction(tr("Halt"), this);
+        haltAction->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_Escape));
+        haltAction->setShortcutContext(Qt::ApplicationShortcut);
+        giveIcon(haltAction, ToolIconKind::Halt,
+                 tr("Halt: stop acquisition and turn the light off; API clients may acquire again after the reset"));
+        connect(haltAction, &QAction::triggered, this,
+                [this]() { m_scopeonecore->halt(tr("The operator halted ScopeOne")); });
+        addAction(haltAction);
         auto* mainToolBar = addToolBar(tr("Main"));
         mainToolBar->setObjectName(QStringLiteral("MainToolBar"));
         mainToolBar->setMovable(false);
@@ -1469,6 +1616,8 @@ namespace scopeone::ui
         mainToolBar->addSeparator();
         mainToolBar->addAction(togglePreviewAction);
         mainToolBar->addAction(snapAction);
+        mainToolBar->addAction(autofocusAction);
+        mainToolBar->addAction(autoExposureAction);
         mainToolBar->addAction(m_recordAction);
         mainToolBar->addSeparator();
         mainToolBar->addAction(autoContrastAction);
@@ -1476,6 +1625,13 @@ namespace scopeone::ui
         // The selection tools and the controls of the view share this row, so the viewer needs none of its own
         mainToolBar->addSeparator();
         m_imageWorkspace->moveViewerControlsTo(mainToolBar);
+        // Halt sits apart at the right end, where it is found at once and not hit for Record
+        auto* haltSpacer = new QWidget(mainToolBar);
+        haltSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        mainToolBar->addWidget(haltSpacer);
+        mainToolBar->addAction(haltAction);
+        qobject_cast<QToolButton*>(mainToolBar->widgetForAction(haltAction))
+            ->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 
 
         // Saving or copying what the viewer shows
@@ -1500,6 +1656,13 @@ namespace scopeone::ui
         auto* toolsMenu = menuBar()->addMenu(tr("&Tools"));
         connect(toolsMenu->addAction(tr("Hardware Configuration...")), &QAction::triggered,
                 this, [this]() { openHardwareConfiguration(); });
+        toolsMenu->addSeparator();
+        toolsMenu->addActions({autofocusAction, autoExposureAction});
+        toolsMenu->addSeparator();
+        toolsMenu->addActions({driftReferenceAction, correctDriftAction});
+        toolsMenu->addSeparator();
+        toolsMenu->addActions({darkFrameAction, flatFieldAction});
+        toolsMenu->addSeparator();
         connect(m_previewWidget, &PreviewWidget::analysisToolChanged, this, [this](PreviewWidget::AnalysisTool tool)
         {
             for (const AnalysisToolSpec& spec : analysisToolSpecs())
@@ -1513,6 +1676,26 @@ namespace scopeone::ui
         connect(m_previewWidget, &PreviewWidget::contextMenuRequested, this, [this](const QPoint& globalPosition)
         {
             QMenu menu(this);
+            // Brings the clicked pixel of a camera image to the centre with the center operation, which
+            // needs the transform that Calibrate in Tools > Scale measures
+            PreviewWidget::PreviewInteractionTarget target;
+            if (m_previewWidget->interactionTargetAt(m_previewWidget->mapFromGlobal(globalPosition), target, {}, true)
+                && m_scopeonecore->cameraIds().contains(target.sourceId))
+            {
+                connect(menu.addAction(tr("Center Here")), &QAction::triggered, this, [this, target]()
+                {
+                    QString error;
+                    if (!m_scopeonecore->startOperation(QStringLiteral("center"),
+                                                        {{QStringLiteral("cameraId"), target.sourceId},
+                                                         {QStringLiteral("x"), target.imagePos.x()},
+                                                         {QStringLiteral("y"), target.imagePos.y()}},
+                                                        &error))
+                    {
+                        showStatusMessage(tr("Center: %1").arg(error), 5000);
+                    }
+                });
+                menu.addSeparator();
+            }
             menu.addActions(m_viewExportActions);
             menu.exec(globalPosition);
         });
@@ -1994,6 +2177,7 @@ namespace scopeone::ui
                               widgetStyle,
                               colorScheme,
                               settings.value(QStringLiteral("Python/Interpreter")).toString(),
+                              scopeone::core::LocalApiServer::accessName(m_localApiServer->access()),
                               this);
         if (dialog.exec() != QDialog::Accepted)
         {
@@ -2017,6 +2201,8 @@ namespace scopeone::ui
         settings.setValue(QStringLiteral("Appearance/Style"), selectedWidgetStyle);
         settings.setValue(QStringLiteral("Appearance/ColorScheme"), selectedColorScheme);
         settings.setValue(QStringLiteral("Python/Interpreter"), dialog.pythonInterpreter());
+        settings.setValue(QStringLiteral("LocalApi/Access"), dialog.apiAccess());
+        m_localApiServer->setAccess(*scopeone::core::LocalApiServer::accessFromName(dialog.apiAccess()));
         m_scopeonecore->setRecordingMaxPendingWriteBytes(recordedMaxBytes);
         applyWidgetStyle(selectedWidgetStyle);
         applyColorScheme(selectedColorScheme);
@@ -2346,6 +2532,15 @@ namespace scopeone::ui
     }
 
     // Reports the outcome of a recording or a gallery save
+    void MainWindow::snap(const QString& target)
+    {
+        QString error;
+        if (!m_recordingWidget->snap(target, &error))
+        {
+            showStatusMessage(tr("Snap failed: %1").arg(error), 5000);
+        }
+    }
+
     void MainWindow::showSaveResult(const scopeone::core::ScopeOneCore::RecordingSessionData& session)
     {
         const QString result = session.saveMessage();

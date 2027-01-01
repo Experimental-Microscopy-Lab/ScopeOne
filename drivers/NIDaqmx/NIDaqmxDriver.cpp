@@ -303,11 +303,6 @@ namespace ni_daqmx
                        : QString::fromLocal8Bit(buffer.constData());
         }
 
-        QString nativeDeviceId(const QString& id)
-        {
-            return id.startsWith(QStringLiteral("ni:")) ? id.mid(3) : id;
-        }
-
         QString absoluteTerminal(const QString& device, const QString& terminal)
         {
             const QString value = terminal.trimmed();
@@ -719,7 +714,7 @@ namespace ni_daqmx
                         }
                         const UInt32 samples = std::min(available, kSamplesPerRead);
                         DaqInputChunk chunk;
-                        chunk.deviceId = QStringLiteral("ni:%1").arg(m_device);
+                        chunk.deviceId = m_device;
                         chunk.taskName = task.name;
                         chunk.channels = task.channels;
                         chunk.firstSample = task.nextSample;
@@ -1271,9 +1266,9 @@ namespace ni_daqmx
                  readSystemString(api.getSystemDeviceNames).toLocal8Bit()))
         {
             DaqDeviceDescriptor descriptor;
-            descriptor.id = QStringLiteral("ni:%1").arg(device);
+            descriptor.id = device;
             descriptor.name = device;
-            descriptor.provider = QStringLiteral("National Instruments");
+            descriptor.manufacturer = QStringLiteral("National Instruments");
             descriptor.product = readDeviceString(api.getProductType, device);
             appendChannels(descriptor,
                            readDeviceString(api.getAiChannels, device),
@@ -1320,9 +1315,9 @@ namespace ni_daqmx
                         continue;
                     }
                     SignalSourceDescriptor source;
-                    source.id = QStringLiteral("ni:%1").arg(channel.physicalName);
+                    source.id = channel.physicalName;
                     source.name = QStringLiteral("%1 (%2)").arg(channel.physicalName, device.product);
-                    source.provider = QStringLiteral("National Instruments");
+                    source.manufacturer = QStringLiteral("National Instruments");
                     source.quantity = QStringLiteral("Voltage");
                     source.unit = QStringLiteral("V");
                     source.streamType = SignalStreamType::TimeSeries;
@@ -1460,7 +1455,7 @@ namespace ni_daqmx
                 return nullptr;
             }
             auto created = std::make_shared<NIDaqmxController>(
-                nativeDeviceId(deviceId),
+                deviceId,
                 [this](const DaqInputChunk& chunk)
                 {
                     QMutexLocker locker(&m_sinkMutex);

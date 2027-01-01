@@ -18,6 +18,7 @@ namespace scopeone::ui
                                  const QString& widgetStyle,
                                  const QString& colorScheme,
                                  const QString& pythonInterpreter,
+                                 const QString& apiAccess,
                                  QWidget* parent = nullptr);
 
         qint64 maxPendingWriteBytes() const;
@@ -25,6 +26,7 @@ namespace scopeone::ui
         QString widgetStyle() const;
         QString colorScheme() const;
         QString pythonInterpreter() const;
+        QString apiAccess() const;
 
     private:
         QLineEdit* m_recordingBufferLimitEdit{nullptr};
@@ -32,5 +34,6 @@ namespace scopeone::ui
         QComboBox* m_widgetStyleComboBox{nullptr};
         QComboBox* m_colorSchemeComboBox{nullptr};
         QLineEdit* m_pythonInterpreterEdit{nullptr};
+        QComboBox* m_apiAccessComboBox{nullptr};
     };
 }

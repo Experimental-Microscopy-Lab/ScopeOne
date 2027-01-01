@@ -160,8 +160,8 @@ jobs:
           import tifffile
 
           REPOSITORY = Path(os.environ["GITHUB_WORKSPACE"])
-          MICROSCOPE_CAMERA = "Example Microscope.1"
-          MICROSCOPE_FOCUS = "Example Microscope.2"
+          MICROSCOPE_CAMERA = "Example Microscope.camera"
+          MICROSCOPE_FOCUS = "Example Microscope.zstage"
           CAMERAS = ["Camera", MICROSCOPE_CAMERA]
 
 
@@ -173,7 +173,7 @@ jobs:
                                 + "\nScopeOneDevice,Example Microscope,example.camera,Example Microscope\n")
               binary = Path(os.environ.get("SCOPEONE_BIN", REPOSITORY / "build" / "ScopeOne"))
               os.environ["TMPDIR"] = str(work)
-              process = subprocess.Popen([str(binary), "--headless", "--config", str(config)],
+              process = subprocess.Popen([str(binary), "--headless", "--api-access", "configure", "--config", str(config)],
                                          cwd=binary.parent)
               yield
               process.send_signal(signal.SIGTERM)
@@ -447,7 +447,7 @@ jobs:
               scope.start_preview(MICROSCOPE_CAMERA)
               try:
                   frames = []
-                  for z in (0.0, 15.0):
+                  for z in (0.0, 0.0, 15.0):
                       scope.move_z_to(z, MICROSCOPE_FOCUS)
                       assert scope.read_z_position(MICROSCOPE_FOCUS) == pytest.approx(z)
                       frames.append(fresh_frame(scope, MICROSCOPE_CAMERA).image.astype(np.float64))
@@ -455,9 +455,11 @@ jobs:
                   scope.stop_preview(MICROSCOPE_CAMERA)
                   scope.move_z_to(0.0, MICROSCOPE_FOCUS)
               # The beads at one depth are sharp at one focus and spread at the other, so the pictures differ
-              # far beyond the shot noise, which is about the square root of the counts
-              difference = np.abs(frames[0] - frames[1]).mean()
-              assert difference > 5 * np.sqrt(frames[0].mean())
+              # well beyond two pictures at the same focus, which differ only by the noise. The noise is
+              # measured, as the camera counts are not photons and the square root of the counts misjudged it.
+              noise = np.abs(frames[0] - frames[1]).mean()
+              difference = np.abs(frames[0] - frames[2]).mean()
+              assert difference > 2 * noise
 
 
           def test_experiment_document_save_and_load(scope, tmp_path):
@@ -512,8 +514,10 @@ jobs:
               configured = scope.camera_pixel_size(camera)
               assert scope.set_camera_pixel_size(camera, 0.5) == pytest.approx(0.5)
               assert scope.camera_pixel_size(camera) == pytest.approx(0.5)
-              # Zero returns to the size the hardware configuration gives
-              assert scope.set_camera_pixel_size(camera, 0.0) == pytest.approx(configured)
+              # The size is written into the preset that holds for the camera, so writing the
+              # configured size back leaves the configuration as it was
+              assert scope.set_camera_pixel_size(camera, configured) == pytest.approx(configured)
+              assert scope.camera_pixel_size(camera) == pytest.approx(configured)
 
 
           def test_unknown_camera_is_refused(scope):
