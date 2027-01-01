@@ -1476,20 +1476,20 @@ namespace scopeone::ui
         giveIcon(m_recordAction, ToolIconKind::Record, tr("Start or stop recording"));
         connect(m_recordAction, &QAction::triggered, this, [this]() { m_recordingWidget->toggleRecording(); });
         giveIcon(autoContrastAction, ToolIconKind::Contrast, tr("Auto contrast"));
-        // An action that runs a skill on the camera in control and cancels it while it runs. The
+        // An action that runs an operation on the camera in control and cancels it while it runs. The
         // parameters may be none, when the user canceled a dialog; the result becomes the status message.
-        using SkillStatus = scopeone::core::ScopeOneCore::SkillStatus;
-        const auto skillAction = [this](const QString& text, const QString& skill,
-                                        std::function<std::optional<QJsonObject>()> parameters,
-                                        std::function<QString(const QJsonObject&)> result)
+        using OperationStatus = scopeone::core::ScopeOneCore::OperationStatus;
+        const auto operationAction = [this](const QString& text, const QString& operation,
+                                            std::function<std::optional<QJsonObject>()> parameters,
+                                            std::function<QString(const QJsonObject&)> result)
         {
             auto* action = new QAction(text, this);
             action->setCheckable(true);
-            connect(action, &QAction::triggered, this, [this, action, text, skill, parameters](bool start)
+            connect(action, &QAction::triggered, this, [this, action, text, operation, parameters](bool start)
             {
                 if (!start)
                 {
-                    m_scopeonecore->cancelSkill();
+                    m_scopeonecore->cancelOperation();
                     return;
                 }
                 std::optional<QJsonObject> values = parameters();
@@ -1503,21 +1503,21 @@ namespace scopeone::ui
                     values->insert(QStringLiteral("cameraId"), m_currentControlTarget);
                 }
                 QString error;
-                if (!m_scopeonecore->startSkill(skill, *values, &error))
+                if (!m_scopeonecore->startOperation(operation, *values, &error))
                 {
                     action->setChecked(false);
                     showStatusMessage(tr("%1: %2").arg(text, error), 5000);
                 }
             });
-            connect(m_scopeonecore, &scopeone::core::ScopeOneCore::skillFinished, this,
-                    [this, action, text, skill, result](const SkillStatus& status)
+            connect(m_scopeonecore, &scopeone::core::ScopeOneCore::operationFinished, this,
+                    [this, action, text, operation, result](const OperationStatus& status)
             {
-                if (status.skill != skill || !action->isChecked())
+                if (status.name != operation || !action->isChecked())
                 {
                     return;
                 }
                 action->setChecked(false);
-                showStatusMessage(status.state == scopeone::core::ScopeOneCore::SkillState::Completed
+                showStatusMessage(status.state == scopeone::core::ScopeOneCore::OperationState::Completed
                                       ? result(status.result)
                                       : tr("%1: %2").arg(text, status.message),
                                   5000);
@@ -1525,8 +1525,8 @@ namespace scopeone::ui
             return action;
         };
         const auto noParameters = []() { return std::optional<QJsonObject>(QJsonObject{}); };
-        auto* autofocusAction = skillAction(tr("Autofocus"), QStringLiteral("autofocus"), noParameters,
-                                            [this](const QJsonObject& result)
+        auto* autofocusAction = operationAction(tr("Autofocus"), QStringLiteral("autofocus"), noParameters,
+                                                [this](const QJsonObject& result)
         {
             const QString z = QString::number(result.value(QStringLiteral("z")).toDouble(), 'f', 2);
             return result.value(QStringLiteral("atEdge")).toBool()
@@ -1534,8 +1534,8 @@ namespace scopeone::ui
                 : tr("Focused at z %1 um").arg(z);
         });
         giveIcon(autofocusAction, ToolIconKind::Autofocus, tr("Autofocus: sweep the focus and move to the sharpest z"));
-        auto* autoExposureAction = skillAction(tr("Auto Exposure"), QStringLiteral("auto_exposure"), noParameters,
-                                               [this](const QJsonObject& result)
+        auto* autoExposureAction = operationAction(tr("Auto Exposure"), QStringLiteral("auto_exposure"), noParameters,
+                                                   [this](const QJsonObject& result)
         {
             const QString exposure = QString::number(result.value(QStringLiteral("exposureMs")).toDouble(), 'f', 2);
             if (result.value(QStringLiteral("saturated")).toBool())
@@ -1548,12 +1548,12 @@ namespace scopeone::ui
         });
         giveIcon(autoExposureAction, ToolIconKind::AutoExposure,
                  tr("Auto exposure: set the exposure so the brightest pixels reach 70 % of full scale"));
-        auto* driftReferenceAction = skillAction(tr("Set Drift Reference"), QStringLiteral("correct_drift"),
-                                                 []() { return std::optional<QJsonObject>(
+        auto* driftReferenceAction = operationAction(tr("Set Drift Reference"), QStringLiteral("correct_drift"),
+                                                     []() { return std::optional<QJsonObject>(
                                                             QJsonObject{{QStringLiteral("newReference"), true}}); },
-                                                 [this](const QJsonObject&) { return tr("Drift reference kept"); });
-        auto* correctDriftAction = skillAction(tr("Correct Drift"), QStringLiteral("correct_drift"), noParameters,
-                                               [this](const QJsonObject& result)
+                                                     [this](const QJsonObject&) { return tr("Drift reference kept"); });
+        auto* correctDriftAction = operationAction(tr("Correct Drift"), QStringLiteral("correct_drift"), noParameters,
+                                                   [this](const QJsonObject& result)
         {
             if (result.value(QStringLiteral("reference")).toBool())
                 return tr("No reference yet: this frame is now the drift reference");
@@ -1585,15 +1585,15 @@ namespace scopeone::ui
                 .arg(result.value(QStringLiteral("mean")).toDouble(), 0, 'f', 1)
                 .arg(result.value(QStringLiteral("file")).toString());
         };
-        auto* darkFrameAction = skillAction(tr("Acquire Dark Frame..."), QStringLiteral("acquire_background"),
-                                            backgroundParameters(true), backgroundResult);
-        auto* flatFieldAction = skillAction(tr("Acquire Flat Field..."), QStringLiteral("acquire_background"),
-                                            backgroundParameters(false), backgroundResult);
+        auto* darkFrameAction = operationAction(tr("Acquire Dark Frame..."), QStringLiteral("acquire_background"),
+                                                backgroundParameters(true), backgroundResult);
+        auto* flatFieldAction = operationAction(tr("Acquire Flat Field..."), QStringLiteral("acquire_background"),
+                                                backgroundParameters(false), backgroundResult);
         // A center that fails, without calibration for one, says why
-        connect(m_scopeonecore, &scopeone::core::ScopeOneCore::skillFinished, this, [this](const SkillStatus& status)
+        connect(m_scopeonecore, &scopeone::core::ScopeOneCore::operationFinished, this, [this](const OperationStatus& status)
         {
-            if (status.skill == QStringLiteral("center")
-                && status.state != scopeone::core::ScopeOneCore::SkillState::Completed)
+            if (status.name == QStringLiteral("center")
+                && status.state != scopeone::core::ScopeOneCore::OperationState::Completed)
             {
                 showStatusMessage(tr("Center: %1").arg(status.message), 5000);
             }
@@ -1676,7 +1676,7 @@ namespace scopeone::ui
         connect(m_previewWidget, &PreviewWidget::contextMenuRequested, this, [this](const QPoint& globalPosition)
         {
             QMenu menu(this);
-            // Brings the clicked pixel of a camera image to the centre with the center skill, which
+            // Brings the clicked pixel of a camera image to the centre with the center operation, which
             // needs the transform that Calibrate in Tools > Scale measures
             PreviewWidget::PreviewInteractionTarget target;
             if (m_previewWidget->interactionTargetAt(m_previewWidget->mapFromGlobal(globalPosition), target, {}, true)
@@ -1685,11 +1685,11 @@ namespace scopeone::ui
                 connect(menu.addAction(tr("Center Here")), &QAction::triggered, this, [this, target]()
                 {
                     QString error;
-                    if (!m_scopeonecore->startSkill(QStringLiteral("center"),
-                                                    {{QStringLiteral("cameraId"), target.sourceId},
-                                                     {QStringLiteral("x"), target.imagePos.x()},
-                                                     {QStringLiteral("y"), target.imagePos.y()}},
-                                                    &error))
+                    if (!m_scopeonecore->startOperation(QStringLiteral("center"),
+                                                        {{QStringLiteral("cameraId"), target.sourceId},
+                                                         {QStringLiteral("x"), target.imagePos.x()},
+                                                         {QStringLiteral("y"), target.imagePos.y()}},
+                                                        &error))
                     {
                         showStatusMessage(tr("Center: %1").arg(error), 5000);
                     }

@@ -95,14 +95,14 @@ namespace scopeone::ui
         pixelSizeRow->addWidget(m_calibrateButton);
         formLayout->addRow(tr("Pixel Size"), pixelSizeRow);
         connect(m_calibrateButton, &QPushButton::clicked, this, &CameraScaleDialog::calibrate);
-        connect(m_core, &ScopeOneCore::skillFinished, this, [this](const ScopeOneCore::SkillStatus& status)
+        connect(m_core, &ScopeOneCore::operationFinished, this, [this](const ScopeOneCore::OperationStatus& status)
         {
-            if (status.skill != QStringLiteral("calibrate_stage") || m_calibrateButton->text() != tr("Cancel"))
+            if (status.name != QStringLiteral("calibrate_stage") || m_calibrateButton->text() != tr("Cancel"))
             {
                 return;
             }
             m_calibrateButton->setText(tr("Calibrate"));
-            if (status.state != ScopeOneCore::SkillState::Completed)
+            if (status.state != ScopeOneCore::OperationState::Completed)
             {
                 m_statusLabel->setText(status.message);
                 m_statusLabel->setToolTip(status.message);
@@ -182,10 +182,10 @@ namespace scopeone::ui
     {
         if (m_calibrateButton->text() == tr("Cancel"))
         {
-            m_core->cancelSkill();
+            m_core->cancelOperation();
             return;
         }
-        // The skill rejects an empty group, so a preset for the camera alone goes without one
+        // The operation rejects an empty group, so a preset for the camera alone goes without one
         QJsonObject parameters{{QStringLiteral("cameraId"), m_cameraCombo->currentText().trimmed()}};
         const QString group = m_groupCombo->currentData().toString();
         if (!group.isEmpty())
@@ -197,7 +197,7 @@ namespace scopeone::ui
             parameters.insert(QStringLiteral("preset"), m_presetEdit->text().trimmed());
         }
         QString error;
-        if (!m_core->startSkill(QStringLiteral("calibrate_stage"), parameters, &error))
+        if (!m_core->startOperation(QStringLiteral("calibrate_stage"), parameters, &error))
         {
             m_statusLabel->setText(error);
             m_statusLabel->setToolTip(error);

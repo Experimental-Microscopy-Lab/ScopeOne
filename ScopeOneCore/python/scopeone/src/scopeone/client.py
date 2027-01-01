@@ -314,6 +314,7 @@ class ScopeOne:
             "visibleLayers": list(response.get("visibleLayers", [])),
             "layerLayout": str(response.get("layerLayout", "")),
             "stageMosaic": dict(response.get("stageMosaic", {})),
+            "operation": dict(response.get("operation", {})),
             "recordingProgress": dict(response.get("recordingProgress", {})),
             "recordingWriter": dict(response.get("recordingWriter", {})),
             "apiAccess": str(response.get("apiAccess", "")),
@@ -1110,31 +1111,66 @@ class ScopeOne:
         response = self._request({"type": "cancel_stage_mosaic"})
         return dict(response.get("status", {}))
 
-    def skills(self) -> list[dict]:
-        response = self._request({"type": "skills"})
-        return list(response.get("skills", []))
+    def autofocus(self, camera_id: str | None = None, z_stage_id: str | None = None, range_um: float = 10.0,
+                  step_um: float = 1.0, settle_ms: int = 150, region_px: int = 0) -> dict:
+        """Sweeps the focus over range_um around the current z, in steps of step_um and then a fifth of it,
+        and moves to the sharpest z. region_px is the side of a square at the image centre to judge by, 0
+        for the whole frame. Returns to the start z on failure.
 
-    def run_skill(self, skill: str, parameters: dict | None = None) -> dict:
-        """Runs a skill in Core and returns its status, with the result, when it ends."""
-        response = self._request({"type": "run_skill", "skill": skill,
-                                  "parameters": dict(parameters or {})})
+        Like the five functions below, it uses the first camera and the stage of the configuration when none
+        is given, returns its status with the result when it ends, and is ended by cancel_operation."""
+        return self._run_operation("autofocus", cameraId=camera_id, zStageId=z_stage_id, rangeUm=range_um,
+                                   stepUm=step_um, settleMs=settle_ms, regionPx=region_px)
+
+    def auto_exposure(self, camera_id: str | None = None, target: float = 0.7,
+                      max_exposure_ms: float = 1000.0) -> dict:
+        """Sets the exposure so that the 99.9th percentile of the frame comes to target, a fraction of the
+        full scale below 1. Returns to the start exposure on failure."""
+        return self._run_operation("auto_exposure", cameraId=camera_id, target=target,
+                                   maxExposureMs=max_exposure_ms)
+
+    def calibrate_stage(self, camera_id: str | None = None, xy_stage_id: str | None = None, settle_ms: int = 150,
+                        group: str | None = None, preset: str | None = None) -> dict:
+        """Moves the XY stage in x and y, measures the image shift and writes the pixel size and the camera to
+        stage transform into the cfg, which needs configure access. A new pixel size preset holds for the
+        current preset of group, such as the objective, and is named preset."""
+        return self._run_operation("calibrate_stage", cameraId=camera_id, xyStageId=xy_stage_id,
+                                   settleMs=settle_ms, group=group, preset=preset)
+
+    def center(self, x: float, y: float, camera_id: str | None = None, xy_stage_id: str | None = None) -> dict:
+        """Moves the XY stage so that pixel (x, y) of the frame comes to its centre, after calibrate_stage."""
+        return self._run_operation("center", x=x, y=y, cameraId=camera_id, xyStageId=xy_stage_id)
+
+    def correct_drift(self, camera_id: str | None = None, xy_stage_id: str | None = None,
+                      new_reference: bool = False, settle_ms: int = 150) -> dict:
+        """Moves the XY stage back to the reference frame of the camera, after calibrate_stage. The first run
+        on a camera, or one with new_reference, keeps its frame as the reference and does not move."""
+        return self._run_operation("correct_drift", cameraId=camera_id, xyStageId=xy_stage_id,
+                                   newReference=new_reference, settleMs=settle_ms)
+
+    def acquire_background(self, file: str | os.PathLike, camera_id: str | None = None, frames: int = 20,
+                           dark: bool = False) -> dict:
+        """Averages frames into a 32 bit float TIFF: a dark frame with the light sources off when dark is set,
+        or a flat field with the light as it is."""
+        return self._run_operation("acquire_background", file=os.fspath(file), cameraId=camera_id, frames=frames,
+                                   dark=dark)
+
+    def cancel_operation(self) -> dict:
+        """Cancels the autofocus or other function above that runs, which status()["operation"] reports."""
+        response = self._request({"type": "cancel_operation"})
         return dict(response.get("status", {}))
+
+    def _run_operation(self, name: str, **parameters) -> dict:
+        given = {key: value for key, value in parameters.items() if value is not None}
+        return dict(self._request({"type": name, **given}).get("status", {}))
 
     def episode_directory(self) -> str:
         return str(self._request({"type": "episode_directory"}).get("directory", ""))
 
     def set_episode_directory(self, directory: str) -> str:
-        """Records every skill run as an episode in a subfolder of directory; "" stops recording."""
+        """Records every run of the functions above as an episode in a subfolder of directory; "" stops recording."""
         response = self._request({"type": "set_episode_directory", "directory": str(directory)})
         return str(response.get("directory", ""))
-
-    def skill_status(self) -> dict:
-        response = self._request({"type": "skill_status"})
-        return dict(response.get("status", {}))
-
-    def cancel_skill(self) -> dict:
-        response = self._request({"type": "cancel_skill"})
-        return dict(response.get("status", {}))
 
     def halt(self, reason: str = "") -> str:
         """Stop everything and turn the light off. Only the operator can reset the halt, in ScopeOne.
