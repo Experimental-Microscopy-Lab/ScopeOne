@@ -6,7 +6,7 @@ on:
       publish:
         description: Publish the Windows packages to GitHub Releases
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
@@ -31,9 +31,6 @@ jobs:
           - variant: standard
             gpu: false
             suffix: ""
-          - variant: gpu
-            gpu: true
-            suffix: "-gpu"
 
     steps:
       - name: Check out ScopeOne
@@ -143,55 +140,3 @@ jobs:
             build/ScopeOne-${{ steps.version.outputs.version }}-win-x64${{ matrix.suffix }}.zip
           compression-level: 0
           retention-days: ${{ inputs.publish && 1 || 7 }}
-
-  release:
-    name: Publish release
-    needs: package
-    if: inputs.publish
-    permissions:
-      contents: write
-    runs-on: ubuntu-24.04
-
-    steps:
-      - name: Check out ScopeOne
-        uses: actions/checkout@v7
-        with:
-          # The release notes list the commits since the previous release tag
-          fetch-depth: 0
-
-      - name: Read version
-        id: version
-        shell: bash
-        run: echo "version=$(cmake -DSCOPEONE_ROOT="$PWD" -P ScopeOneCore/cmake/ScopeOneVersion.cmake)" >> "$GITHUB_OUTPUT"
-
-      - name: Download packages
-        uses: actions/download-artifact@v8
-        with:
-          pattern: ScopeOne-${{ steps.version.outputs.version }}-win-x64*
-          path: packages
-          merge-multiple: true
-
-      - name: Publish release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          ls -l packages
-          cat > notes.md <<'NOTES'
-          - **Standard** (`win-x64`): live imaging, recording, image processing and inference on CPU.
-          - **GPU** (`win-x64-gpu`): adds CUDA processing and ONNX inference on CUDA. CUDA processing needs only an NVIDIA GPU and its driver, since the CUDA runtime and cuFFT come with the package. ONNX inference on CUDA also needs cuDNN 9 and the cuBLAS of CUDA 12 on the `PATH`, which the package does not include.
-          NOTES
-          previous=$(git describe --tags --abbrev=0 --match 'v*' HEAD)
-          {
-            echo
-            echo "## Changes"
-            echo
-            git log --no-merges --format='- %s' "$previous..HEAD"
-            echo
-            echo "**Full changelog**: https://github.com/$GITHUB_REPOSITORY/compare/$previous...v${{ steps.version.outputs.version }}"
-          } >> notes.md
-          cat notes.md
-          gh release create "v${{ steps.version.outputs.version }}" packages/* \
-            --target "$GITHUB_SHA" \
-            --title "v${{ steps.version.outputs.version }}" \
-            --notes-file notes.md
