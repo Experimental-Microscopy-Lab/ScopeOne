@@ -288,6 +288,32 @@ jobs:
                       scope.stop_preview(camera)
 
 
+          # All connections share one frame memory, and a frame came back with the image of the other camera
+          def test_connections_do_not_mix_frames(scope):
+              from concurrent.futures import ThreadPoolExecutor
+
+              from scopeone import ScopeOne
+
+              rois = {CAMERAS[0]: (0, 0, 100, 50), CAMERAS[1]: (0, 0, 60, 80)}
+              for camera, roi in rois.items():
+                  scope.set_roi(camera, *roi)
+
+              def shapes(camera):
+                  with ScopeOne() as connection:
+                      return {connection.latest_raw_frame(camera).image.shape for _ in range(500)}
+
+              try:
+                  for camera in CAMERAS:
+                      scope.start_preview(camera)
+                      fresh_frame(scope, camera)
+                  with ThreadPoolExecutor() as pool:
+                      assert list(pool.map(shapes, CAMERAS)) == [{(50, 100)}, {(80, 60)}]
+              finally:
+                  for camera in CAMERAS:
+                      scope.stop_preview(camera)
+                      scope.clear_roi(camera)
+
+
           def run_experiment(scope, document, timeout_s=60.0):
               scope.subscribe(["experiment_state"])
               try:

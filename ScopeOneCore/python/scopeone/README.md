@@ -105,8 +105,6 @@ For full control over channels, Z-stacks, positions, intervals, and streaming to
 
 ```python
 with ScopeOne() as scope:
-    scope.subscribe(["experiment_state"])
-
     doc = scope.experiment_document()
     doc["plan"].update({
         "framesPerBurst": 5,
@@ -125,16 +123,28 @@ with ScopeOne() as scope:
     })
 
     doc = scope.validate_experiment(doc)
-    with scope.start_experiment(doc) as session:
-        while (ev := scope.wait_event(["experiment_state"], timeout=600)):
-            if ev["data"]["state"] != "Running":
-                print("Finished:", ev["data"]["state"], ev["data"].get("paths"))
-                break
+    session = scope.start_experiment(doc).wait()
 ```
 
 > **Tip:** `scope.snap()`, `scope.record(...)` and `scope.start_experiment(...)` all return a `RecordingSession`. Use it as a context manager (`with ... as session:`) or call `session.close()` when done to release retained frames from memory.
 
-### 3. Live Viewer, Processing, and Analysis
+### 3. Recordings in the Python Ecosystem
+
+`pip install "scopeone[xarray]"` adds what opens a recording as an [`xarray.DataArray`](https://docs.xarray.dev), whose axes `p`, `t`, `c`, `z`, `y`, `x` carry position labels, seconds, preset names and µm:
+
+```python
+from scopeone import open_recording
+
+stack = session.to_xarray()                        # or, without ScopeOne running:
+stack = open_recording("data/mda_run/mda_run.ome.tiff")
+
+dapi = stack.sel(c="DAPI").max("z")                # nothing is read yet
+labels = skimage.measure.label(dapi[0].values > 500)
+```
+
+Frames on disk are read when they are used (`stack.data` is a `dask` array); frames in memory, as from `snap()` and `record()`, are copied.
+
+### 4. Live Viewer, Processing, and Analysis
 
 Pull frames from ScopeOne, process them in Python, and push results straight back into the live viewer or pipeline:
 
@@ -418,6 +428,8 @@ Runnable scripts and notebooks are in [`examples/`](https://github.com/Experimen
 - `RecordingSession.experiment_id()` / `RecordingSession.status()` / `RecordingSession.document()` / `RecordingSession.cancel()`
 - `RecordingSession.camera_ids()` / `RecordingSession.frame_count(camera=None)`
 - `RecordingSession.frame(camera, index)` / `RecordingSession.frames(camera)`
+- `RecordingSession.wait()`
+- `RecordingSession.to_xarray(camera=None)` / `scopeone.open_recording(path, camera=None)`
 - `RecordingSession.save(save_dir, base_name, format="ome-tiff", compression=False, compression_level=6)`
 - `RecordingSession.close()`
 
