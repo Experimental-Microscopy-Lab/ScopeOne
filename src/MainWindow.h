@@ -63,6 +63,9 @@ namespace scopeone::ui
             const std::shared_ptr<scopeone::core::RecordingSessionData>& session,
             const QString& title) override;
 
+        // The installer to start after the window closed, empty unless the user asked for it
+        QString installerToStart() const { return m_installOnExit ? m_installerPath : QString(); }
+
     protected:
         void closeEvent(QCloseEvent* event) override;
         void showEvent(QShowEvent* event) override;
@@ -108,7 +111,19 @@ namespace scopeone::ui
         void checkForUpdates(bool userInitiated);
 
     private:
-        void showUpdateAvailable(const QString& version, const QUrl& url);
+        enum class UpdateStage
+        {
+            None,
+            Available,
+            Downloading,
+            Ready
+        };
+
+        void setupUpdates();
+        void setUpdateStage(UpdateStage stage);
+        // Shows the state of the update at the right of the status bar
+        void refreshUpdateStatus();
+        void handleUpdateLink();
         void setCursorStatus(const QString& text);
         void clearCursorStatus();
         void refreshPreviewCursorStatus();
@@ -193,6 +208,13 @@ namespace scopeone::ui
         QLabel* m_statusMessageLabel{nullptr};
         bool m_statusIsError{false};
         QLabel* m_statusUpdateLabel{nullptr};
+        QProgressBar* m_updateProgress{nullptr};
+        QTimer* m_updateReadyTimer{nullptr};
+        UpdateStage m_updateStage{UpdateStage::None};
+        QString m_updateVersion;
+        QString m_updateUrl;
+        QString m_installerPath;
+        bool m_installOnExit{false};
         QMenu* m_workspacesMenu{nullptr};
         UpdateChecker* m_updateChecker{nullptr};
         bool m_updateCheckUserInitiated{false};

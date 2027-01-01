@@ -380,6 +380,8 @@ namespace scopeone::core
                              QString* errorMessage = nullptr);
         void stopDaqSession(const QString& deviceId);
         QString daqStateMessage(const QString& deviceId) const;
+        // Whether a preview, recording, experiment, mosaic, signal source or DAQ session runs
+        bool isAcquiring() const;
         ImageFrame graphFrame(const QString& layerKey) const;
         QList<ImageFrame> graphFrames(const QStringList& layerKeys) const;
         bool graphPixelValue(const QString& layerKey, const QPoint& imagePos, int& value) const;

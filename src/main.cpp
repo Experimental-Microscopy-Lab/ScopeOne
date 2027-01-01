@@ -3,6 +3,7 @@
 #include <QDebug>
 #include <QDir>
 #include <QIcon>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include "scopeone/ScopeOneCore.h"
 #include "Appearance.h"
 #include "MainWindow.h"
+#include "UpdateChecker.h"
 
 #ifdef Q_OS_UNIX
 #include <QSocketNotifier>
@@ -106,6 +108,16 @@ int main(int argc, char *argv[])
     scopeone::core::Log::install(
         QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(QStringLiteral("logs")));
 
+    // Declared before Core and the window, so it runs when both are gone and nothing keeps the
+    // files open that the installer replaces
+    QString installerPath;
+    const auto startInstaller = qScopeGuard([&installerPath]()
+    {
+        if (!installerPath.isEmpty())
+        {
+            scopeone::ui::UpdateChecker::startInstaller(installerPath);
+        }
+    });
     auto scopeOneCore = std::make_unique<scopeone::core::ScopeOneCore>();
     scopeone::core::LocalApiServer localApiServer(scopeOneCore.get());
     std::unique_ptr<scopeone::ui::MainWindow> window;
@@ -129,5 +141,10 @@ int main(int argc, char *argv[])
             qWarning().noquote() << scopeOneCore->configurationError();
         }
     }
-    return app->exec();
+    const int exitCode = app->exec();
+    if (window)
+    {
+        installerPath = window->installerToStart();
+    }
+    return exitCode;
 }
