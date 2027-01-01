@@ -1,4 +1,5 @@
 #include "AppVersion.h"
+#include "scopeone/Operations.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -143,9 +144,38 @@ namespace
         return ToolSpec{name, description, schema, access};
     }
 
+    ToolSpec operationTool(const scopeone::core::OperationDefinition& operation)
+    {
+        QJsonObject properties;
+        QStringList required;
+        for (const auto& parameter : operation.parameters)
+        {
+            QJsonObject property = inputProperty(parameter.type, parameter.description,
+                                                 parameter.defaultValue.isNull()
+                                                     ? QJsonValue(QJsonValue::Undefined) : parameter.defaultValue);
+            if (parameter.type == QStringLiteral("integer"))
+            {
+                property = withMinimum(property, parameter.positive ? 1.0 : 0.0);
+            }
+            else if (parameter.positive)
+            {
+                property.insert(QStringLiteral("exclusiveMinimum"), 0.0);
+            }
+            properties.insert(parameter.name, property);
+            if (parameter.required)
+            {
+                required.append(parameter.name);
+            }
+        }
+        return makeTool(operation.name, operation.description + QStringLiteral(" Returns when it ends, with the result"),
+                        properties, required, ToolAccess::StateChanging);
+    }
+
     const std::vector<ToolSpec>& toolSpecs()
     {
-        static const std::vector<ToolSpec> specs{
+        static const std::vector<ToolSpec> specs = []()
+        {
+            std::vector<ToolSpec> list{
             makeTool(
                 QStringLiteral("capabilities"),
                 QStringLiteral(
@@ -913,42 +943,17 @@ namespace
                 {},
                 ToolAccess::Destructive),
             makeTool(
-                QStringLiteral("skills"),
-                QStringLiteral("List the skills Core can run, each with its parameters")),
-            makeTool(
-                QStringLiteral("run_skill"),
-                QStringLiteral(
-                    "Run a skill and return its status with the result when it ends. autofocus sweeps a Z stage coarse then fine and "
-                    "moves to the sharpest z. calibrate_stage moves the XY stage in x and y, with a step it finds itself, and "
-                    "writes the camera to stage transform and the pixel size from the image shift into the cfg, which needs configure "
-                    "access. center "
-                    "moves the XY stage so that a pixel of the frame comes to the image centre, after "
-                    "calibrate_stage. auto_exposure sets the exposure so the bright end of the frame reaches a "
-                    "fraction of full scale. correct_drift moves the XY stage back to the reference frame of the "
-                    "camera, which its first run takes. acquire_background averages frames into a TIFF, a dark "
-                    "frame with the light off or a flat field. The parameters of each skill come from skills"),
-                inputProperties({
-                    {QStringLiteral("skill"),
-                     inputProperty(QStringLiteral("string"), QStringLiteral("Skill name from skills"))},
-                    {QStringLiteral("parameters"),
-                     inputProperty(QStringLiteral("object"), QStringLiteral("Skill parameters as listed by skills"))}
-                }),
-                {QStringLiteral("skill"), QStringLiteral("parameters")},
-                ToolAccess::StateChanging),
-            makeTool(
-                QStringLiteral("skill_status"),
-                QStringLiteral("Read current or last skill status and result")),
-            makeTool(
-                QStringLiteral("cancel_skill"),
-                QStringLiteral("Cancel the running skill"),
+                QStringLiteral("cancel_operation"),
+                QStringLiteral("Cancel the autofocus or other function of this kind that runs, which status reports as "
+                               "operation. Experiments and mosaics have their own cancel"),
                 {},
                 {},
                 ToolAccess::Destructive),
             makeTool(
                 QStringLiteral("halt"),
                 QStringLiteral("Stop everything at once when something is wrong: previews, recording, experiment, "
-                               "skill and mosaic end, the light goes off and the stages stay where they are. Only "
-                               "the operator can reset it"),
+                               "mosaic and functions such as autofocus end, the light goes off and the stages "
+                               "stay where they are. Only the operator can reset it"),
                 inputProperties({
                     {QStringLiteral("reason"),
                      inputProperty(QStringLiteral("string"), QStringLiteral("What is wrong, for the operator"))}
@@ -957,10 +962,12 @@ namespace
                 ToolAccess::Destructive),
             makeTool(
                 QStringLiteral("episode_directory"),
-                QStringLiteral("Read the folder skill runs are recorded in as episodes, empty when none are recorded")),
+                QStringLiteral("Read the folder that runs of autofocus and the like are recorded in as episodes, "
+                               "empty when none are recorded")),
             makeTool(
                 QStringLiteral("set_episode_directory"),
-                QStringLiteral("Record every skill run as an episode in a subfolder of this folder: steps.csv with "
+                QStringLiteral("Record every run of autofocus, auto_exposure, calibrate_stage, center, correct_drift "
+                               "and acquire_background as an episode in a subfolder of this folder: steps.csv with "
                                "each move, position and frame on one clock, the frames as TIFF and episode.json. "
                                "An empty folder stops recording"),
                 inputProperties({
@@ -1339,7 +1346,13 @@ namespace
                 })),
                 {QStringLiteral("sessionId"), QStringLiteral("saveDir"), QStringLiteral("baseName")},
                 ToolAccess::StateChanging)
-        };
+            };
+            for (const auto& operation : scopeone::core::operationDefinitions())
+            {
+                list.push_back(operationTool(operation));
+            }
+            return list;
+        }();
         return specs;
     }
 
