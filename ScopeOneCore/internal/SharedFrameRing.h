@@ -182,11 +182,13 @@ namespace scopeone::core::internal::sharedframe
         return copied;
     }
 
-    // Copies every frame after lastFrameIndex in order and moves lastFrameIndex to the last one
+    // Copies the frames after lastFrameIndex in order, until they hold maximumBytes, and moves
+    // lastFrameIndex to the last one copied
     inline bool readNewFrames(uchar* base,
                               const QString& cameraId,
                               quint64& lastFrameIndex,
-                              QList<ImageFrame>& frames)
+                              QList<ImageFrame>& frames,
+                              quint64 maximumBytes)
     {
         struct Claimed
         {
@@ -216,6 +218,18 @@ namespace scopeone::core::internal::sharedframe
         {
             return lhs.header.frameIndex < rhs.header.frameIndex;
         });
+        // The slots left for the next read go back before the copying, as the writer needs them
+        quint64 bytes = 0;
+        std::size_t count = 0;
+        while (count < claimed.size() && bytes < maximumBytes)
+        {
+            bytes += payloadSize(claimed[count++].header);
+        }
+        for (std::size_t index = count; index < claimed.size(); ++index)
+        {
+            releaseSlot(claimed[index].slot);
+        }
+        claimed.resize(count);
         bool copiedAny = false;
         for (const Claimed& item : claimed)
         {

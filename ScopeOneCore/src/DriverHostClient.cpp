@@ -590,6 +590,12 @@ namespace scopeone::core::internal
             }
             for (const QString& cameraId : cameraIds)
             {
+                // The frames of a recording that still wait for the queued read belong to it
+                if (m_deliveryModes.value(cameraId) == FrameDeliveryMode::AllFrames
+                    && m_runningCameras.contains(cameraId) && !m_pausedCameras.contains(cameraId))
+                {
+                    deliverAvailableFrames(cameraId);
+                }
                 m_deliveryModes.insert(cameraId, mode);
                 const auto reader = m_readers.value(cameraId);
                 if (!reader)
@@ -623,7 +629,7 @@ namespace scopeone::core::internal
                 sendRequest(request, response, kControlRequestTimeoutMs, nullptr);
                 if (!paused && m_runningCameras.contains(cameraId))
                 {
-                    deliverAvailableFrames(cameraId);
+                    queueFrameRead(cameraId);
                 }
             }
         }
@@ -809,6 +815,7 @@ namespace scopeone::core::internal
             ImageFrame latestFrame;
             // The frames a camera skipped before its delivery mode changed are not counted again
             bool resync{false};
+            bool readQueued{false};
         };
 
         void finishWaitingRequest()
@@ -874,13 +881,24 @@ namespace scopeone::core::internal
                 && !m_pausedCameras.contains(deviceId)
                 && m_runningCameras.contains(deviceId))
             {
-                deliverAvailableFrames(deviceId);
+                queueFrameRead(deviceId);
             }
             else if (type == driverhost::kEventPreviewState)
             {
                 const bool running = event.value(QStringLiteral("running")).toBool();
-                if (running) m_runningCameras.insert(deviceId);
-                else m_runningCameras.remove(deviceId);
+                if (running)
+                {
+                    m_runningCameras.insert(deviceId);
+                }
+                else
+                {
+                    // The last frames may still wait for the queued read
+                    if (m_runningCameras.contains(deviceId) && !m_pausedCameras.contains(deviceId))
+                    {
+                        deliverAvailableFrames(deviceId);
+                    }
+                    m_runningCameras.remove(deviceId);
+                }
                 if (m_previewHandler) m_previewHandler(deviceId, running);
             }
             else if (type == driverhost::kEventStreamAvailable)
@@ -947,11 +965,13 @@ namespace scopeone::core::internal
             return true;
         }
 
-        bool readAll(Reader& reader, QList<ImageFrame>& frames)
+        bool readAll(Reader& reader, QList<ImageFrame>& frames,
+                     quint64 maximumBytes = (std::numeric_limits<quint64>::max)())
         {
             if (!ensureSharedMemory(reader)
                 || !sharedframe::readNewFrames(static_cast<uchar*>(reader.shm->data()),
-                                               reader.cameraId, reader.lastFrameIndex, frames))
+                                               reader.cameraId, reader.lastFrameIndex, frames,
+                                               maximumBytes))
             {
                 return false;
             }
@@ -959,25 +979,50 @@ namespace scopeone::core::internal
             return true;
         }
 
+        // Every frame sends a notice, and each notice was read at once with all the frames that had
+        // come since. At a high data rate the answers to commands waited behind them for seconds, so
+        // one read stands for all notices of a camera and copies a part of the ring at a time, and
+        // the event loop takes the answers in between.
+        void queueFrameRead(const QString& cameraId)
+        {
+            constexpr quint64 kMaximumReadBytes = 32ull * 1024 * 1024;
+            const auto reader = m_readers.value(cameraId);
+            if (!reader || std::exchange(reader->readQueued, true))
+            {
+                return;
+            }
+            QMetaObject::invokeMethod(this, [this, cameraId, reader]()
+            {
+                reader->readQueued = false;
+                if (!m_pausedCameras.contains(cameraId) && m_runningCameras.contains(cameraId)
+                    && deliverAvailableFrames(cameraId, kMaximumReadBytes)
+                    && m_deliveryModes.value(cameraId) == FrameDeliveryMode::AllFrames)
+                {
+                    queueFrameRead(cameraId);
+                }
+            }, Qt::QueuedConnection);
+        }
+
         // A frame that is skipped stays counted, as the frame index of the next one tells how
         // many the camera took in between
-        void deliverAvailableFrames(const QString& cameraId)
+        bool deliverAvailableFrames(const QString& cameraId,
+                                    quint64 maximumBytes = (std::numeric_limits<quint64>::max)())
         {
             auto it = m_readers.find(cameraId);
             CameraFrameDelivery* const delivery = m_delivery;
             if (it == m_readers.end() || !delivery)
             {
-                return;
+                return false;
             }
             const bool allFrames = m_deliveryModes.value(cameraId) == FrameDeliveryMode::AllFrames;
             if (!allFrames && !delivery->wantsLatestFrame(cameraId))
             {
-                return;
+                return false;
             }
             Reader& reader = *it.value();
             const quint64 previousFrameIndex = reader.lastFrameIndex;
             QList<ImageFrame> frames;
-            const bool read = allFrames ? readAll(reader, frames) : readLatest(reader, frames);
+            const bool read = allFrames ? readAll(reader, frames, maximumBytes) : readLatest(reader, frames);
             if (read)
             {
                 const quint64 acquiredFrameCount = std::exchange(reader.resync, false)
@@ -985,6 +1030,7 @@ namespace scopeone::core::internal
                                                        : reader.lastFrameIndex - previousFrameIndex;
                 delivery->deliverFrames(frames, acquiredFrameCount);
             }
+            return read;
         }
 
         // The ids of a ScopeOne device as its driver names them and as ScopeOne knows them. The
