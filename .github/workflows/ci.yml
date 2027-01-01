@@ -558,6 +558,7 @@ jobs:
 
       # Records with the demo hardware and checks the OME-TIFF and OME-Zarr files with the ScopeWriter
       # validator and Bio-Formats, the reader of Fiji and OMERO
+      # ome-types does not work with xsdata 27 yet, so the limit can go once it does
       - name: OME and Bio-Formats
         env:
           ASAN_OPTIONS: ${{ matrix.sanitizers && format('log_path={0}/scopeone-asan', runner.temp) || '' }}
@@ -569,7 +570,7 @@ jobs:
           while IFS= read -r version; do
             python="python$version"
             echo "::group::Python $version"
-            if ! "$python" -m pip install imagecodecs ome-types lxml xmlschema zarr ome-zarr-models ome-zarr ||
+            if ! "$python" -m pip install imagecodecs ome-types "xsdata<27" lxml xmlschema zarr ome-zarr-models ome-zarr ||
                ! "$python" -m pytest "$RUNNER_TEMP/test_scopeone_api.py" -q -k recording_is_valid_ome; then
               echo "::error::OME tests failed on Python $version"
               failed=1
