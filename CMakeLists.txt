@@ -100,8 +100,17 @@ target_link_libraries(ScopeOne PRIVATE
         Qt::Network
         Qt::Concurrent
 )
+# The packages are named after these, and the application finds the installer of an update and its
+# own uninstaller by them. A Core built with CUDA makes the GPU package.
+set(SCOPEONE_PACKAGE_PLATFORM "win-x64")
+if (ScopeOneCore_WITH_CUDA)
+    string(APPEND SCOPEONE_PACKAGE_PLATFORM "-gpu")
+endif ()
+set(SCOPEONE_UNINSTALL_NAME "Uninstall ScopeOne")
 target_compile_definitions(ScopeOne PRIVATE
         SCOPEONE_GIT_COMMIT="${SCOPEONE_GIT_COMMIT}"
+        SCOPEONE_PACKAGE_PLATFORM="${SCOPEONE_PACKAGE_PLATFORM}"
+        SCOPEONE_UNINSTALLER_NAME="${SCOPEONE_UNINSTALL_NAME}.exe"
 )
 target_link_libraries(ScopeOneMcpServer PRIVATE
         Qt::Core
@@ -300,12 +309,9 @@ set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/Experimental-Microscopy-Lab/S
 set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_SOURCE_DIR}/LICENSE")
 set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY OFF)
 set(CPACK_PACKAGE_DIRECTORY "${CMAKE_BINARY_DIR}")
-# A Core built with CUDA makes the GPU package
-if (ScopeOneCore_WITH_CUDA)
-    set(CPACK_PACKAGE_FILE_NAME "ScopeOne-${PROJECT_VERSION}-win-x64-gpu")
-else ()
-    set(CPACK_PACKAGE_FILE_NAME "ScopeOne-${PROJECT_VERSION}-win-x64")
-endif ()
+set(CPACK_PACKAGE_FILE_NAME "ScopeOne-${PROJECT_VERSION}-${SCOPEONE_PACKAGE_PLATFORM}")
+# The NSIS commands below keep their backslashes
+set(CPACK_VERBATIM_VARIABLES ON)
 
 if (WIN32)
     find_program(SCOPEONE_MAKENSIS_EXECUTABLE
@@ -323,8 +329,28 @@ if (WIN32)
         set(CPACK_NSIS_URL_INFO_ABOUT "${CPACK_PACKAGE_HOMEPAGE_URL}")
         set(CPACK_NSIS_CONTACT "${CPACK_PACKAGE_CONTACT}")
         set(CPACK_PACKAGE_INSTALL_DIRECTORY "ScopeOne")
-        set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
-        set(CPACK_NSIS_UNINSTALL_NAME "Uninstall ScopeOne")
+        set(CPACK_NSIS_UNINSTALL_NAME "${SCOPEONE_UNINSTALL_NAME}")
+        # Removes the installed version without a question. CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL
+        # asks, and uninstalls before the first page, so a cancelled installation left nothing.
+        set(CPACK_NSIS_EXTRA_PREINSTALL_COMMANDS "
+  ReadRegStr $0 SHCTX 'Software\\${CPACK_PACKAGE_VENDOR}\\${CPACK_PACKAGE_INSTALL_DIRECTORY}' ''
+  StrCmp $0 '' +2
+  ExecWait '\"$0\\${SCOPEONE_UNINSTALL_NAME}.exe\" /S _?=$0'
+")
+        # ScopeOne starts the installer of an update with /UPDATE, which goes from the welcome page
+        # over the next four pages to the installation. 0x408 is the message NSIS itself sends to
+        # change pages.
+        set(CPACK_NSIS_DEFINES "
+  !include FileFunc.nsh
+  !define MUI_CUSTOMFUNCTION_GUIINIT skipPagesOnUpdate
+  Function skipPagesOnUpdate
+    \${GetParameters} $0
+    ClearErrors
+    \${GetOptions} $0 '/UPDATE' $1
+    IfErrors +2
+    System::Call 'user32::PostMessage(p $HWNDPARENT, i 0x408, p 5, p 0)'
+  FunctionEnd
+")
         set(CPACK_NSIS_EXECUTABLES_DIRECTORY ".")
         set(CPACK_NSIS_INSTALLED_ICON_NAME "ScopeOne.exe")
         set(CPACK_PACKAGE_EXECUTABLES "ScopeOne" "ScopeOne")

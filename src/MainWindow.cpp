@@ -292,6 +292,7 @@ namespace scopeone::ui
                 QMessageBox::Cancel);
             if (recordingReply != QMessageBox::Yes)
             {
+                m_installOnExit = false;
                 event->ignore();
                 return;
             }
@@ -314,6 +315,7 @@ namespace scopeone::ui
 
         if (reply == QMessageBox::Cancel)
         {
+            m_installOnExit = false;
             event->ignore();
             return;
         }
@@ -891,15 +893,7 @@ namespace scopeone::ui
         setTabPosition(Qt::LeftDockWidgetArea, QTabWidget::North);
         updateDockWidgetMenu();
 
-        // A newer release that an earlier check found stays visible until the application is updated
-        {
-            QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
-            const QString version = settings.value(QStringLiteral("Updates/availableVersion")).toString();
-            if (!version.isEmpty() && UpdateChecker::isNewer(version, QCoreApplication::applicationVersion()))
-            {
-                showUpdateAvailable(version, QUrl(settings.value(QStringLiteral("Updates/availableUrl")).toString()));
-            }
-        }
+        setupUpdates();
 
         // Look for a newer release a few seconds after the start, at most once a day
         QTimer::singleShot(8000, this, [this]()
@@ -1084,15 +1078,188 @@ namespace scopeone::ui
         m_statusMessageLabel->setCursor(Qt::PointingHandCursor);
     }
 
-    // Shows the link to a newer release at the right of the status bar
-    void MainWindow::showUpdateAvailable(const QString& version, const QUrl& url)
+    void MainWindow::setUpdateStage(UpdateStage stage)
     {
-        m_statusUpdateLabel->setText(QStringLiteral("<a href=\"%1\">%2</a>")
-                                         .arg(url.toString().toHtmlEscaped(),
-                                              tr("Update available: %1").arg(version.toHtmlEscaped())));
-        m_statusUpdateLabel->setToolTip(tr("ScopeOne %1 is out. You are using %2. Click to open the release page.")
-                                            .arg(version, QCoreApplication::applicationVersion()));
-        m_statusUpdateLabel->show();
+        m_updateStage = stage;
+        m_updateProgress->setVisible(stage == UpdateStage::Downloading);
+        m_updateProgress->setRange(0, 0);
+        m_statusUpdateLabel->setVisible(stage != UpdateStage::None);
+        refreshUpdateStatus();
+        if (stage == UpdateStage::Ready)
+        {
+            m_updateReadyTimer->start();
+        }
+        else
+        {
+            m_updateReadyTimer->stop();
+        }
+    }
+
+    void MainWindow::refreshUpdateStatus()
+    {
+        const auto link = [](const QString& text)
+        {
+            return QStringLiteral("<a href=\"#\">%1</a>").arg(text.toHtmlEscaped());
+        };
+        switch (m_updateStage)
+        {
+        case UpdateStage::None:
+            return;
+        case UpdateStage::Available:
+            setStatusLabelText(m_statusUpdateLabel,
+                               link(tr("Update available: %1").arg(m_updateVersion)),
+                               (UpdateChecker::isInstalledCopy()
+                                    ? tr("ScopeOne %1 is out. You are using %2. Click to download it.")
+                                    : tr("ScopeOne %1 is out. You are using %2. Click to open the release page."))
+                               .arg(m_updateVersion, QCoreApplication::applicationVersion()));
+            return;
+        case UpdateStage::Downloading:
+            setStatusLabelText(m_statusUpdateLabel,
+                               tr("Downloading %1").arg(m_updateVersion.toHtmlEscaped())
+                               + QStringLiteral("&nbsp;&nbsp;") + link(tr("Cancel")),
+                               QString());
+            return;
+        case UpdateStage::Ready:
+            if (m_scopeonecore->isAcquiring())
+            {
+                setStatusLabelText(m_statusUpdateLabel,
+                                   tr("Update downloaded: %1").arg(m_updateVersion.toHtmlEscaped()),
+                                   tr("It can be installed when the acquisition has ended"));
+                return;
+            }
+            setStatusLabelText(m_statusUpdateLabel,
+                               link(tr("Restart and install %1").arg(m_updateVersion)),
+                               tr("Closes ScopeOne and starts the installer"));
+            return;
+        }
+        Q_UNREACHABLE();
+    }
+
+    void MainWindow::handleUpdateLink()
+    {
+        switch (m_updateStage)
+        {
+        case UpdateStage::None:
+            return;
+        case UpdateStage::Available:
+            if (!UpdateChecker::isInstalledCopy())
+            {
+                QDesktopServices::openUrl(QUrl(m_updateUrl));
+                return;
+            }
+            setUpdateStage(UpdateStage::Downloading);
+            // The error of an earlier attempt no longer holds
+            showStatusMessage(QString(), 0);
+            m_updateChecker->download(m_updateVersion);
+            return;
+        case UpdateStage::Downloading:
+            m_updateChecker->cancelDownload();
+            return;
+        case UpdateStage::Ready:
+            // An acquisition can have started since the label was refreshed
+            if (m_scopeonecore->isAcquiring())
+            {
+                refreshUpdateStatus();
+                return;
+            }
+            // Taken back where the exit is cancelled and not by the result of close(), which is also
+            // false when the gallery images are saved first and the window closes by itself afterwards
+            m_installOnExit = true;
+            close();
+            return;
+        }
+        Q_UNREACHABLE();
+    }
+
+    void MainWindow::setupUpdates()
+    {
+        m_updateChecker = new UpdateChecker(this);
+        connect(m_statusUpdateLabel, &QLabel::linkActivated, this, &MainWindow::handleUpdateLink);
+
+        // Nothing tells about the start and the end of every kind of acquisition
+        m_updateReadyTimer = new QTimer(this);
+        m_updateReadyTimer->setInterval(500);
+        connect(m_updateReadyTimer, &QTimer::timeout, this, &MainWindow::refreshUpdateStatus);
+
+        connect(m_updateChecker, &UpdateChecker::updateAvailable, this,
+                [this](const QString& version, const QUrl& url)
+                {
+                    // Remembered, so that the link is there at the next start without asking again
+                    QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
+                    settings.setValue(QStringLiteral("Updates/availableVersion"), version);
+                    settings.setValue(QStringLiteral("Updates/availableUrl"), url.toString());
+                    // A check does not disturb an update that is being downloaded or ready
+                    if (m_updateStage == UpdateStage::None || m_updateStage == UpdateStage::Available)
+                    {
+                        m_updateVersion = version;
+                        m_updateUrl = url.toString();
+                        setUpdateStage(UpdateStage::Available);
+                    }
+                    if (m_updateCheckUserInitiated)
+                    {
+                        showStatusMessage(tr("ScopeOne %1 is available").arg(version), 10000);
+                    }
+                });
+        connect(m_updateChecker, &UpdateChecker::upToDate, this, [this](const QString& version)
+        {
+            QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
+            settings.remove(QStringLiteral("Updates/availableVersion"));
+            settings.remove(QStringLiteral("Updates/availableUrl"));
+            if (m_updateStage == UpdateStage::Available)
+            {
+                setUpdateStage(UpdateStage::None);
+            }
+            if (m_updateCheckUserInitiated)
+            {
+                showStatusMessage(tr("ScopeOne is up to date (%1)").arg(version), 8000);
+            }
+        });
+        connect(m_updateChecker, &UpdateChecker::failed, this, [this](const QString& message)
+        {
+            // A check at startup that cannot reach GitHub is not worth a message
+            if (m_updateCheckUserInitiated)
+            {
+                notifyError(tr("Could not check for updates"), message);
+            }
+            else
+            {
+                qInfo().noquote() << QStringLiteral("Check for updates failed: %1").arg(message);
+            }
+        });
+        connect(m_updateChecker, &UpdateChecker::downloadProgress, this, [this](qint64 received, qint64 total)
+        {
+            m_updateProgress->setRange(0, 100);
+            m_updateProgress->setValue(static_cast<int>(received * 100 / total));
+            m_updateProgress->setToolTip(tr("%1 of %2").arg(locale().formattedDataSize(received),
+                                                            locale().formattedDataSize(total)));
+        });
+        connect(m_updateChecker, &UpdateChecker::downloadFinished, this, [this](const QString& installerPath)
+        {
+            m_installerPath = installerPath;
+            setUpdateStage(UpdateStage::Ready);
+        });
+        connect(m_updateChecker, &UpdateChecker::downloadCancelled, this, [this]()
+        {
+            setUpdateStage(UpdateStage::Available);
+        });
+        connect(m_updateChecker, &UpdateChecker::downloadFailed, this, [this](const QString& message)
+        {
+            setUpdateStage(UpdateStage::Available);
+            notifyError(tr("Could not download the update"), message);
+        });
+
+        // A newer release that an earlier check found stays visible until the application is updated
+        QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
+        m_updateVersion = settings.value(QStringLiteral("Updates/availableVersion")).toString();
+        m_updateUrl = settings.value(QStringLiteral("Updates/availableUrl")).toString();
+        if (UpdateChecker::isNewer(m_updateVersion, QCoreApplication::applicationVersion()))
+        {
+            setUpdateStage(UpdateStage::Available);
+        }
+        else
+        {
+            UpdateChecker::removeDownloads();
+        }
     }
 
     bool MainWindow::eventFilter(QObject* watched, QEvent* event)
@@ -1140,46 +1307,6 @@ namespace scopeone::ui
 
     void MainWindow::checkForUpdates(bool userInitiated)
     {
-        if (!m_updateChecker)
-        {
-            m_updateChecker = new UpdateChecker(this);
-            connect(m_updateChecker, &UpdateChecker::updateAvailable, this,
-                    [this](const QString& version, const QUrl& url)
-                    {
-                        // Remembered, so that the link is there at the next start without asking again
-                        QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
-                        settings.setValue(QStringLiteral("Updates/availableVersion"), version);
-                        settings.setValue(QStringLiteral("Updates/availableUrl"), url.toString());
-                        showUpdateAvailable(version, url);
-                        if (m_updateCheckUserInitiated)
-                        {
-                            showStatusMessage(tr("ScopeOne %1 is available").arg(version), 10000);
-                        }
-                    });
-            connect(m_updateChecker, &UpdateChecker::upToDate, this, [this](const QString& version)
-            {
-                QSettings settings(QStringLiteral("ScopeOne"), QStringLiteral("ScopeOne"));
-                settings.remove(QStringLiteral("Updates/availableVersion"));
-                settings.remove(QStringLiteral("Updates/availableUrl"));
-                m_statusUpdateLabel->hide();
-                if (m_updateCheckUserInitiated)
-                {
-                    showStatusMessage(tr("ScopeOne is up to date (%1)").arg(version), 8000);
-                }
-            });
-            connect(m_updateChecker, &UpdateChecker::failed, this, [this](const QString& message)
-            {
-                // A check at startup that cannot reach GitHub is not worth a message
-                if (m_updateCheckUserInitiated)
-                {
-                    notifyError(tr("Could not check for updates"), message);
-                }
-                else
-                {
-                    qInfo().noquote() << QStringLiteral("Check for updates failed: %1").arg(message);
-                }
-            });
-        }
         if (m_updateChecker->isChecking())
         {
             return;
@@ -1235,13 +1362,18 @@ namespace scopeone::ui
 
         m_statusUpdateLabel = new QLabel(this);
         m_statusUpdateLabel->setTextFormat(Qt::RichText);
-        m_statusUpdateLabel->setOpenExternalLinks(true);
         m_statusUpdateLabel->setContentsMargins(8, 0, 8, 0);
         m_statusUpdateLabel->hide();
+
+        m_updateProgress = new QProgressBar(this);
+        m_updateProgress->setTextVisible(false);
+        m_updateProgress->setFixedSize(120, 14);
+        m_updateProgress->hide();
         m_statusMessageLabel->installEventFilter(this);
 
         bar->addWidget(m_statusMessageLabel, 1);
         bar->addPermanentWidget(m_statusUpdateLabel);
+        bar->addPermanentWidget(m_updateProgress);
         bar->addPermanentWidget(m_imageOpenProgress);
         bar->addPermanentWidget(m_statusCursorLabel);
         bar->addPermanentWidget(m_statusPreviewLabel);
@@ -2345,7 +2477,9 @@ namespace scopeone::ui
         else if (closeAfterSave)
         {
             QTimer::singleShot(0, this, &QWidget::close);
+            return;
         }
+        m_installOnExit = false;
     }
 
     // Reports the outcome of a recording or a gallery save

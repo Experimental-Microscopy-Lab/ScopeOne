@@ -2690,6 +2690,27 @@ namespace scopeone::core
         return m_managers->daqDeviceManager->stateMessage(deviceId);
     }
 
+    bool ScopeOneCore::isAcquiring() const
+    {
+        if (!runningPreviewCameraIds().isEmpty() || isRecording()
+            || !m_managers->activeExperimentId.isEmpty() || isStageMosaicRunning())
+        {
+            return true;
+        }
+        const QList<SignalSourceDescriptor> sources = signalSources();
+        const QList<DaqDeviceDescriptor> devices = daqDevices();
+        return std::any_of(sources.cbegin(), sources.cend(), [this](const SignalSourceDescriptor& source)
+               {
+                   const SignalSourceState state = signalSourceState(source.id);
+                   return state != SignalSourceState::Idle && state != SignalSourceState::Error;
+               })
+            || std::any_of(devices.cbegin(), devices.cend(), [this](const DaqDeviceDescriptor& device)
+               {
+                   const DaqState state = m_managers->daqDeviceManager->state(device.id);
+                   return state != DaqState::Idle && state != DaqState::Error;
+               });
+    }
+
     void ScopeOneCore::handleSignalTimeSeries(const TimeSeriesChunk& chunk)
     {
         emit signalTimeSeriesReady(chunk);
