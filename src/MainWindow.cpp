@@ -2329,6 +2329,9 @@ namespace scopeone::ui
         m_closePendingSessions.clear();
         if (m_closeSaveProgress)
         {
+            // Closing the dialog emits canceled, and its handler cleared the pointer that the next
+            // line uses, so ScopeOne crashed after saving instead of closing
+            m_closeSaveProgress->disconnect(this);
             m_closeSaveProgress->close();
             m_closeSaveProgress->deleteLater();
             m_closeSaveProgress = nullptr;
