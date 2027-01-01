@@ -52,7 +52,7 @@ namespace scopeone::core
     {
         class ProcessingPipelineDefinition;
         class RecordingManager;
-        class SkillManager;
+        class OperationManager;
         class StageMosaicManager;
     }
 
@@ -141,7 +141,7 @@ namespace scopeone::core
             QString sessionId;
         };
 
-        enum class SkillState
+        enum class OperationState
         {
             Idle,
             Running,
@@ -150,10 +150,14 @@ namespace scopeone::core
             Failed
         };
 
-        struct SkillStatus
+        struct OperationStatus
         {
-            SkillState state{SkillState::Idle};
-            QString skill;
+            OperationState state{OperationState::Idle};
+            // Of operationDefinitions
+            QString name;
+            // The frames it has looked at so far, and those it will, 0 when they depend on what it sees
+            int frames{0};
+            int totalFrames{0};
             QString message;
             QJsonObject result;
             // The folder the run is recorded in, or empty when episodes are not recorded
@@ -363,7 +367,7 @@ namespace scopeone::core
         static QString triggerActionName(Trigger::Action action);
         static bool triggerActionFromName(const QString& name, Trigger::Action& action);
         static QString hookPointName(HookPoint point);
-        static QString skillStateName(SkillState state);
+        static QString operationStateName(OperationState state);
         static bool hookPointFromName(const QString& name, HookPoint& point);
         // time is ISO 8601 UTC with milliseconds
         static QJsonObject actionLogEntryToJson(const ActionLogEntry& entry);
@@ -473,16 +477,13 @@ namespace scopeone::core
         bool isStageMosaicRunning() const;
         StageMosaicStatus stageMosaicStatus() const;
 
-        // The skills with their parameters, each {name, description, parameters: [{name, type,
-        // required, description}]}
-        QJsonArray skills() const;
-        // Runs a closed loop behaviour such as autofocus inside Core until it ends or is canceled
-        bool startSkill(const QString& name,
-                        const QJsonObject& parameters,
-                        QString* errorMessage = nullptr);
-        void cancelSkill();
-        // Stops what exposes or moves the sample, the previews, recording, experiment, skill and
-        // mosaic, and turns the light sources off. The reason goes to the log, the action log and halted.
+        // Runs one of operationDefinitions, such as autofocus, until it ends or is canceled
+        bool startOperation(const QString& name,
+                            const QJsonObject& parameters,
+                            QString* errorMessage = nullptr);
+        void cancelOperation();
+        // Stops what exposes or moves the sample, the previews, recording, experiment, mosaic and
+        // operation, and turns the light sources off. The reason goes to the log, the action log and halted.
         // The halt latches, as a protective stop of a robot does: the Local API refuses what acquires
         // until the operator resets it, and the reset starts nothing again. The runtime of the devices
         // refuses what a run that began before the halt still sends, so every run leaves the stages and
@@ -491,16 +492,16 @@ namespace scopeone::core
         // The reason of the halt until the operator resets it, empty when not halted
         QString haltReason() const { return m_haltReason; }
         void resetHalt();
-        // Whether a preview, recording, experiment, skill or mosaic runs, which halt stops
+        // Whether a preview, recording, experiment, mosaic or operation runs, which halt stops
         // The seconds of camera exposure since the configuration loaded, counted while its cfg sets
         // ScopeOneLightBudget. Core halts when they reach the budget.
         double lightExposureS() const;
         std::optional<double> lightBudgetS() const;
         // The ScopeOneWatchdog seconds of the cfg, which the Local API applies to its clients
         std::optional<double> watchdogS() const;
-        bool isSkillRunning() const;
-        SkillStatus skillStatus() const;
-        // The folder each skill run is recorded in as an episode, one subfolder per run, or empty
+        bool isOperationRunning() const;
+        OperationStatus operationStatus() const;
+        // The folder each run of an operation is recorded in as an episode, one subfolder per run, or empty
         // to record none. It holds for the session, as the pixel sizes do.
         QString episodeDirectory() const;
         bool setEpisodeDirectory(const QString& directory, QString* errorMessage = nullptr);
@@ -760,7 +761,7 @@ namespace scopeone::core
             const std::shared_ptr<RecordingSessionData>& session,
             const QString& message,
             bool canceled);
-        void skillFinished(const scopeone::core::ScopeOneCore::SkillStatus& status);
+        void operationFinished(const scopeone::core::ScopeOneCore::OperationStatus& status);
         void halted(const QString& reason);
         void haltReset();
         void experimentPausedChanged(bool paused);
@@ -1124,5 +1125,5 @@ Q_DECLARE_METATYPE(scopeone::core::ScopeOneCore::HistogramStats)
 
 Q_DECLARE_METATYPE(scopeone::core::ScopeOneCore::LoadConfigResult)
 
-Q_DECLARE_METATYPE(scopeone::core::ScopeOneCore::SkillStatus)
+Q_DECLARE_METATYPE(scopeone::core::ScopeOneCore::OperationStatus)
 

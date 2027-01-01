@@ -95,7 +95,7 @@ namespace scopeone::core::internal
     public:
         explicit HardwareRuntime(QObject* parent = nullptr);
 
-        // A run of Core itself, an experiment, a skill or a mosaic, and the halts before it began. A
+        // A run of Core itself, an experiment, an operation or a mosaic, and the halts before it began. A
         // command that waits for another thread is a run without a name.
         struct Run
         {
