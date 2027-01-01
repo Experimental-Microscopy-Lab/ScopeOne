@@ -1565,6 +1565,11 @@ namespace scopeone::core
                 });
         connect(m_managers->hardwareRuntime, &HardwareRuntime::previewStateChanged,
                 this, &ScopeOneCore::previewStateChanged);
+        m_settingsTimer = new QTimer(this);
+        m_settingsTimer->setSingleShot(true);
+        m_settingsTimer->setInterval(100);
+        connect(m_settingsTimer, &QTimer::timeout, this, &ScopeOneCore::publishSettings);
+        connect(m_managers->hardwareRuntime, &HardwareRuntime::propertyChanged, this, &ScopeOneCore::noteProperty);
         connect(this, &ScopeOneCore::previewStateChanged,
                 this, &ScopeOneCore::zeroStoppedLayerFrameRates);
         m_managers->recordingManager = new RecordingManager(this);
@@ -1941,6 +1946,7 @@ namespace scopeone::core
             }
         }
         if (errorMessage) *errorMessage = error;
+        publishPixelSizes();
         return ok;
     }
 
@@ -2331,6 +2337,7 @@ namespace scopeone::core
                     logConfigurationLoaded(result);
                     logDeviceLoad(result, true, {});
                     finishConfigurationAction(true, {});
+                    readSettings();
                     emit hardwareConfigurationChanged();
                     emit configurationLoadFinished(true, result, {});
                 });
@@ -4722,6 +4729,7 @@ namespace scopeone::core
             ? QString::fromLatin1(QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex())
             : QString{};
         emit hardwareConfigurationChanged();
+        publishConfigGroups(availableConfigGroups());
         return true;
     }
 
@@ -4994,6 +5002,100 @@ namespace scopeone::core
         lower = m_managers->hardwareRuntime->getPropertyLowerLimit(device, property);
         upper = m_managers->hardwareRuntime->getPropertyUpperLimit(device, property);
         return true;
+    }
+
+    // Collects the changes, as a slider or a device writes one property many times a second
+    void ScopeOneCore::noteProperty(const QString& device, const QString& property, const QString& value)
+    {
+        m_changedProperties.insert({device, property}, value);
+        if (!m_settingsTimer->isActive()) m_settingsTimer->start();
+    }
+
+    void ScopeOneCore::publishSettings()
+    {
+        const auto changed = std::exchange(m_changedProperties, {});
+        // The values of a load are those that readSettings takes at its end
+        if (m_configurationOperationRunning)
+        {
+            return;
+        }
+        QSet<QString> devices;
+        for (auto it = changed.cbegin(); it != changed.cend(); ++it)
+        {
+            const auto& [device, property] = it.key();
+            devices.insert(device);
+            if (property != QStringLiteral("Exposure") || !m_cameraIds.contains(device))
+            {
+                emit propertyChanged(device, property, it.value());
+            }
+            else if (const double exposureMs = it.value().toDouble(); m_exposuresMs.value(device) != exposureMs)
+            {
+                m_exposuresMs.insert(device, exposureMs);
+                emit exposureChanged(device, exposureMs);
+            }
+        }
+        QStringList groups;
+        for (const QString& group : availableConfigGroups())
+        {
+            for (const QString& config : availableConfigs(group))
+            {
+                const auto settings = m_managers->hardwareRuntime->configSettings(group, config);
+                if (std::any_of(settings.cbegin(), settings.cend(),
+                                [&devices](const ConfigSetting& setting) { return devices.contains(setting.device); }))
+                {
+                    groups.append(group);
+                    break;
+                }
+            }
+        }
+        publishConfigGroups(groups);
+        publishPixelSizes();
+    }
+
+    void ScopeOneCore::publishConfigGroups(const QStringList& groups)
+    {
+        for (const QString& group : groups)
+        {
+            const QString config = m_managers->hardwareRuntime->cachedConfig(group);
+            if (m_currentConfigs.value(group) != config)
+            {
+                m_currentConfigs.insert(group, config);
+                emit configGroupChanged(group, config);
+            }
+        }
+    }
+
+    // The pixel size follows the objective, the magnifier and the binning, which are properties
+    void ScopeOneCore::publishPixelSizes()
+    {
+        for (const QString& cameraId : m_cameraIds)
+        {
+            const double pixelSizeUm = cameraPixelSizeUm(cameraId);
+            if (m_pixelSizesUm.value(cameraId) != pixelSizeUm)
+            {
+                m_pixelSizesUm.insert(cameraId, pixelSizeUm);
+                emit pixelSizeChanged(cameraId, pixelSizeUm);
+            }
+        }
+    }
+
+    // Takes the settings after a load as published, as config_loaded tells the clients to read them
+    void ScopeOneCore::readSettings()
+    {
+        m_changedProperties.clear();
+        m_exposuresMs.clear();
+        m_currentConfigs.clear();
+        for (const QString& cameraId : m_cameraIds)
+        {
+            double exposureMs = 0.0;
+            m_managers->hardwareRuntime->getExposure(cameraId, exposureMs);
+            m_exposuresMs.insert(cameraId, exposureMs);
+        }
+        for (const QString& group : availableConfigGroups())
+        {
+            m_currentConfigs.insert(group, m_managers->hardwareRuntime->cachedConfig(group));
+        }
+        m_pixelSizesUm = cameraPixelSizesUm(m_cameraIds);
     }
 
     // Set a property and refresh backend state after the device accepts it

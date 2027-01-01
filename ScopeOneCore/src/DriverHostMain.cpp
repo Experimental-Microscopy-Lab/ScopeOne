@@ -539,6 +539,20 @@ namespace scopeone::core::internal
                 }, Qt::QueuedConnection);
             });
         }
+        if (auto* const notifier = dynamic_cast<PropertyNotifier*>(m_device.get()))
+        {
+            notifier->setPropertySink([this](const QString& deviceId, const QString& name, const QString& value)
+            {
+                QMetaObject::invokeMethod(this, [this, deviceId, name, value]()
+                {
+                    QJsonObject event = makeEvent(driverhost::kEventPropertyChanged);
+                    event.insert(driverhost::kDeviceIdField, deviceId);
+                    event.insert(QStringLiteral("name"), name);
+                    event.insert(QStringLiteral("value"), value);
+                    emit eventReady(event);
+                }, Qt::QueuedConnection);
+            });
+        }
         installStreamSinks();
         return true;
     }

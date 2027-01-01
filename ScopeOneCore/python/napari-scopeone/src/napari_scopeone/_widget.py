@@ -131,29 +131,31 @@ class ScopeOneWidget(QWidget):
         for group in self._scope.config_groups():
             box = QComboBox()
             box.addItems(self._scope.configs(group))
-            box.textActivated.connect(self._set_preset)
-            self._presets.addRow(group, box)
-        self._read_presets()
-
-    # A preset can change the exposure and the presets of other groups
-    def _set_preset(self, preset):
-        self._scope.set_config(self._presets.labelForField(self.sender()).text(), preset)
-        self._read_presets()
-
-    def _read_presets(self):
-        for row, group in enumerate(self._scope.config_groups()):
-            box = self._presets.itemAt(row, QFormLayout.ItemRole.FieldRole).widget()
             # A group whose devices match no preset showed its first one, so it is left empty
             box.setCurrentIndex(box.findText(self._scope.current_config(group)))
+            box.textActivated.connect(self._set_preset)
+            self._presets.addRow(group, box)
         self._read_camera()
+
+    def _set_preset(self, preset):
+        self._scope.set_config(self._presets.labelForField(self.sender()).text(), preset)
+
+    def _show_preset(self, group, preset):
+        for row in range(self._presets.rowCount()):
+            box = self._presets.itemAt(row, QFormLayout.ItemRole.FieldRole).widget()
+            if self._presets.labelForField(box).text() == group:
+                box.setCurrentIndex(box.findText(preset))
 
     def _read_camera(self):
         camera = self._camera.currentText()
         self._live_button.setChecked(camera in self._previews)
         if camera:
-            self._exposure.blockSignals(True)
-            self._exposure.setValue(self._scope.read_exposure(camera))
-            self._exposure.blockSignals(False)
+            self._show_exposure(self._scope.read_exposure(camera))
+
+    def _show_exposure(self, exposure_ms):
+        self._exposure.blockSignals(True)
+        self._exposure.setValue(exposure_ms)
+        self._exposure.blockSignals(False)
 
     def _write_exposure(self, value):
         self._scope.set_exposure(value, self._camera.currentText())
@@ -179,10 +181,9 @@ class ScopeOneWidget(QWidget):
         layer.units = "µm" if pixel_um else "pixel"
         layer.metadata = dict(frame.metadata)
 
-    # One new frame as a layer of its own, for analysis that needs a frame that stays
+    # The frame comes with image_snapped, as the snaps of ScopeOne and of scripts do
     def _snap(self):
-        self._snaps += 1
-        self._add_layers(snap(self._camera.currentText()), f"Snap {self._snaps}")
+        snap(self._camera.currentText()).start()
 
     def _add_layers(self, worker, name=None):
         def add(layers):
@@ -239,6 +240,14 @@ class ScopeOneWidget(QWidget):
         elif name == "preview_state":
             self._previews = data["cameraIds"]
             self._live_button.setChecked(self._camera.currentText() in self._previews)
+        elif name == "exposure_changed":
+            if data["cameraId"] == self._camera.currentText():
+                self._show_exposure(data["exposureMs"])
+        elif name == "config_group_changed":
+            self._show_preset(data["group"], data["config"])
+        elif name == "image_snapped":
+            self._snaps += 1
+            self._add_layers(recording(data["sessionId"], []), f"Snap {self._snaps}")
         elif name == "experiment_state":
             self._record_button.setEnabled(data["state"] != "Running")
             self._status.setText(data.get("error") or data["state"])

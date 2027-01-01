@@ -1,9 +1,10 @@
 """The ScopeOne client: control and frames of a running ScopeOne.
 
 The control channel and frame transport are platform-specific: on Windows the
-server exposes a named pipe plus a named file mapping, and on Linux/Unix a
-QLocalServer unix socket plus a POSIX shared-memory object under /dev/shm. The
-JSON request protocol and the shared-frame layout are identical on both.
+server exposes a named pipe plus named file mappings, and on Linux/Unix a
+QLocalServer unix socket plus POSIX shared-memory objects under /dev/shm. Each
+connection has a frame memory of its own. The JSON request protocol and the
+shared-frame layout are identical on both.
 """
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ import json
 import mmap
 import os
 import struct
-import threading
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -39,9 +39,6 @@ LOCAL_SERVER_NAME = WIN_LOCAL_SERVER_NAME if _IS_WINDOWS else UNIX_LOCAL_SERVER_
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 # The hook requests of an experiment, which wait in ScopeOne until they are answered
 _HOOK_EVENTS = ("before_event", "after_event")
-# ScopeOne has one frame memory for all connections, so the connections of this process take turns.
-# An image written for ScopeOne was otherwise replaced by the frame another thread asked for.
-_frame_lock = threading.Lock()
 
 
 class _WindowsPipeTransport:
@@ -259,8 +256,8 @@ class ScopeOne:
         self._hooks = deque()
         # The events this connection is subscribed to, as the last subscribe or unsubscribe returned
         self._subscribed = []
-        # The shared frame mapping, opened on first use and kept for the connection, as mapping it
-        # for every frame costs more than copying the frame
+        # The frame memory of this connection, opened on first use and kept, as mapping it for every
+        # frame costs more than copying the frame
         self._mmap = None
         self._mapping = None
         app_version = str(self._request({"type": "ping"}).get("version", ""))
@@ -1504,7 +1501,8 @@ class ScopeOne:
         request = {"type": "process_frame_mapping"}
         if camera:
             request["camera"] = camera
-        return self._request_frame(request, lambda: self._write_frame_mapping(image, camera, bits_per_sample))
+        self._write_frame_mapping(image, camera, bits_per_sample)
+        return self._request_frame(request)
 
     def latest_raw_frame(self, camera: str, position: int | None = None) -> Frame:
         """With position, the last frame taken at that index of plan.positions in the running or the
@@ -1541,9 +1539,8 @@ class ScopeOne:
         camera: str = "python",
         bits_per_sample: int | None = None,
     ) -> str:
-        with _frame_lock:
-            frame = self._write_frame_mapping(image, camera, bits_per_sample)
-            return self._show_frame_mapping(layer_id, name, frame.camera)
+        frame = self._write_frame_mapping(image, camera, bits_per_sample)
+        return self._show_frame_mapping(layer_id, name, frame.camera)
 
     def _save_frame_mapping(
         self,
@@ -1578,16 +1575,15 @@ class ScopeOne:
         camera: str = "python",
         bits_per_sample: int | None = None,
     ) -> list[str]:
-        with _frame_lock:
-            frame = self._write_frame_mapping(image, camera, bits_per_sample)
-            return self._save_frame_mapping(
-                save_dir,
-                base_name,
-                format,
-                compression,
-                compression_level,
-                frame.camera,
-            )
+        frame = self._write_frame_mapping(image, camera, bits_per_sample)
+        return self._save_frame_mapping(
+            save_dir,
+            base_name,
+            format,
+            compression,
+            compression_level,
+            frame.camera,
+        )
 
     def show_frame(
         self,
@@ -1596,9 +1592,8 @@ class ScopeOne:
         layer_id: str = "python_result",
         name: str = "Python Result",
     ):
-        with _frame_lock:
-            self._write_frame(frame, image)
-            return self._show_frame_mapping(layer_id, name, frame.camera or None)
+        self._write_frame(frame, image)
+        return self._show_frame_mapping(layer_id, name, frame.camera or None)
 
     def save_frame(
         self,
@@ -1610,16 +1605,15 @@ class ScopeOne:
         compression: bool = False,
         compression_level: int = 6,
     ) -> list[str]:
-        with _frame_lock:
-            self._write_frame(frame, image)
-            return self._save_frame_mapping(
-                save_dir,
-                base_name,
-                format,
-                compression,
-                compression_level,
-                frame.camera or None,
-            )
+        self._write_frame(frame, image)
+        return self._save_frame_mapping(
+            save_dir,
+            base_name,
+            format,
+            compression,
+            compression_level,
+            frame.camera or None,
+        )
 
     # Puts image, or the frame's own image, into the shared frame with the metadata of the frame
     def _write_frame(self, frame: Frame, image: object | None = None) -> None:
@@ -1701,22 +1695,11 @@ class ScopeOne:
             result["writer"] = dict(response["writer"])
         return result
 
-    # The frame that request puts into the shared frame memory, after write put the input there
-    def _request_frame(self, request: dict, write=None) -> Frame:
-        with _frame_lock:
-            while True:
-                if write is not None:
-                    write()
-                response = self._request(request)
-                mapping = self._frame_mapping()
-                image = frame_to_ndarray(parse_frame_header(mapping), mapping)
-                # Another process can ask for a frame before this one is copied, and the image of its
-                # camera then came back as the frame asked for here
-                header = parse_frame_header(mapping)
-                if (header.state == 2 and header.frame_index == int(response["frameIndex"])
-                        and header.timestamp_ns == int(response["timestampNs"])
-                        and image.shape == (response["height"], response["width"])):
-                    return Frame(image=image, metadata=dict(response))
+    # The frame that request puts into the frame memory of this connection
+    def _request_frame(self, request: dict) -> Frame:
+        response = self._request(request)
+        mapping = self._frame_mapping()
+        return Frame(image=frame_to_ndarray(parse_frame_header(mapping), mapping), metadata=dict(response))
 
 
 # An experiment, which record also starts, and the frames it recorded in memory. Core keeps both

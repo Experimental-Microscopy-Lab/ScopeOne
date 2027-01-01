@@ -13,8 +13,10 @@
 #include "internal/FrameDeliveryMode.h"
 #include "scopeone/Camera.h"
 #include "scopeone/Device.h"
+#include "scopeone/HardwareCapabilities.h"
 
 class CMMCore;
+class MMEventCallback;
 
 namespace scopeone::core::internal
 {
@@ -39,7 +41,7 @@ namespace scopeone::core::internal
     // ScopeOne. A configuration with more runs each camera in a DriverHost of its own, on a core that
     // holds only that camera, because a vendor library loaded twice in one process shares its state
     // and two cameras of the same model would stop each other.
-    class MicroManagerCamera final : public Device, public Camera
+    class MicroManagerCamera final : public Device, public Camera, public PropertyNotifier
     {
     public:
         // A camera that lends its frames hands out frames that point into the circular buffer of
@@ -59,6 +61,8 @@ namespace scopeone::core::internal
 
         void setFrameSink(FrameSink sink) override;
         void setPreviewStateSink(PreviewStateSink sink) override;
+        // For a camera on a core of its own; the provider reports the changes of the core of ScopeOne
+        void setPropertySink(PropertySink sink) override;
         // Called with the error when the running acquisition fails
         void setErrorSink(std::function<void(const QString&)> sink);
         // Asked in LatestOnly mode before the newest frame of a poll is copied
@@ -126,6 +130,7 @@ namespace scopeone::core::internal
         mutable QMutex m_sinkMutex;
         FrameSink m_frameSink;
         PreviewStateSink m_previewStateSink;
+        std::unique_ptr<MMEventCallback> m_propertyCallback;
         std::function<void(const QString&)> m_errorSink;
         std::function<bool()> m_frameFilter;
         QThread m_pollThread;

@@ -288,30 +288,107 @@ jobs:
                       scope.stop_preview(camera)
 
 
-          # All connections share one frame memory, and a frame came back with the image of the other camera
-          def test_connections_do_not_mix_frames(scope):
-              from concurrent.futures import ThreadPoolExecutor
-
+          # Two connections were given one frame memory, and a frame came back with the image of the other
+          # camera. Each pool is one or several processes, as ScopeOne serves both.
+          def connection_shapes(camera):
               from scopeone import ScopeOne
+
+              with ScopeOne() as connection:
+                  return {connection.latest_raw_frame(camera).image.shape for _ in range(500)}
+
+
+          def connection_processes_only_its_images(value):
+              from scopeone import ScopeOne
+
+              image = np.full((64, 64), value, np.uint16)
+              with ScopeOne() as connection:
+                  return all(np.array_equal(connection.process_image(image).image, image) for _ in range(200))
+
+
+          @pytest.mark.parametrize("pool", ["ThreadPoolExecutor", "ProcessPoolExecutor"])
+          def test_connections_do_not_mix_frames(scope, pool):
+              import concurrent.futures
 
               rois = {CAMERAS[0]: (0, 0, 100, 50), CAMERAS[1]: (0, 0, 60, 80)}
               for camera, roi in rois.items():
                   scope.set_roi(camera, *roi)
 
-              def shapes(camera):
-                  with ScopeOne() as connection:
-                      return {connection.latest_raw_frame(camera).image.shape for _ in range(500)}
-
               try:
                   for camera in CAMERAS:
                       scope.start_preview(camera)
                       fresh_frame(scope, camera)
-                  with ThreadPoolExecutor() as pool:
-                      assert list(pool.map(shapes, CAMERAS)) == [{(50, 100)}, {(80, 60)}]
+                  with getattr(concurrent.futures, pool)(4) as executor:
+                      shapes = executor.map(connection_shapes, CAMERAS)
+                      written = executor.map(connection_processes_only_its_images, (1000, 2000))
+                      assert list(shapes) == [{(50, 100)}, {(80, 60)}]
+                      assert all(written)
               finally:
                   for camera in CAMERAS:
                       scope.stop_preview(camera)
                       scope.clear_roi(camera)
+
+
+          # The settings and snaps that one client makes, as another one that only listens is told of them
+          def test_events_of_settings_and_snaps(scope):
+              from scopeone import ScopeOne
+
+              with ScopeOne() as listener:
+                  listener.subscribe(["property_changed", "exposure_changed", "config_group_changed",
+                                      "pixel_size_changed", "image_snapped"])
+
+                  def expect(name, **data):
+                      while event := listener.wait_event([name], timeout=5):
+                          if data.items() <= event["data"].items():
+                              return event["data"]
+                      raise AssertionError(f"no {name} with {data}")
+
+                  for camera in CAMERAS:
+                      scope.set_exposure(25.0, camera)
+                      expect("exposure_changed", cameraId=camera, exposureMs=25.0)
+                      scope.set_exposure(10.0, camera)
+                      expect("exposure_changed", cameraId=camera, exposureMs=10.0)
+                      pixel_size = scope.camera_pixel_size(camera)
+                      scope.set_camera_pixel_size(camera, 0.5)
+                      expect("pixel_size_changed", cameraId=camera, pixelSizeUm=0.5)
+                      scope.set_camera_pixel_size(camera, pixel_size)
+                      expect("pixel_size_changed", cameraId=camera, pixelSizeUm=pixel_size)
+                  scope.set_config("Objective", "20X")
+                  expect("config_group_changed", group="Objective", config="20X")
+                  scope.set_config("Objective", "10X")
+                  expect("config_group_changed", group="Objective", config="10X")
+                  scope.set_property(MICROSCOPE_CAMERA, "Gain", "2")
+                  expect("property_changed", device=MICROSCOPE_CAMERA, property="Gain", value="2")
+                  scope.set_property(MICROSCOPE_CAMERA, "Gain", "1")
+                  expect("property_changed", device=MICROSCOPE_CAMERA, property="Gain", value="1")
+
+                  # The camera itself sets the follower a moment after the leader is written
+                  scope.set_property("Camera", "AsyncPropertyLeader", "changed")
+                  properties = [expect("property_changed", device="Camera")["property"] for _ in range(2)]
+                  assert set(properties) == {"AsyncPropertyLeader", "AsyncPropertyFollower"}
+
+                  with scope.snap("Camera") as session:
+                      expect("image_snapped", sessionId=session.experiment_id(), cameraIds=["Camera"])
+
+                  # Fast changes are told at most ten times a second, and the last one always. A moving
+                  # stage and the live view change no setting.
+                  start = time.monotonic()
+                  writes = 0
+                  while time.monotonic() - start < 1.0:
+                      scope.set_exposure(11.0 + writes % 7, "Camera")
+                      writes += 1
+                  scope.set_exposure(30.0, "Camera")
+                  scope.start_preview("Camera")
+                  for step in range(20):
+                      scope.move_z_to(step % 2, MICROSCOPE_FOCUS)
+                  scope.move_z_to(0.0, MICROSCOPE_FOCUS)
+                  scope.stop_preview("Camera")
+                  events = []
+                  while event := listener.wait_event(timeout=0.5):
+                      events.append((event["event"], event["data"]))
+                  assert {name for name, _ in events} == {"exposure_changed"}
+                  assert 2 <= len(events) <= 12 < writes
+                  assert events[-1][1]["exposureMs"] == 30.0
+                  scope.set_exposure(10.0, "Camera")
 
 
           def run_experiment(scope, document, timeout_s=60.0):

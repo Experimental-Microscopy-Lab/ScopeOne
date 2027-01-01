@@ -19,6 +19,7 @@
 #include "scopeone/HardwareConfiguration.h"
 
 class CMMCore;
+class MMEventCallback;
 
 namespace scopeone::core::internal
 {
@@ -37,6 +38,7 @@ namespace scopeone::core::internal
                                        public Shutter,
                                        public Autofocus,
                                        public StateDevice,
+                                       public PropertyNotifier,
                                        public CameraFrameSource
     {
     public:
@@ -98,6 +100,7 @@ namespace scopeone::core::internal
 
         void setFrameSink(FrameSink sink) override;
         void setPreviewStateSink(PreviewStateSink sink) override;
+        void setPropertySink(PropertySink sink) override;
         bool startPreview(const QString& cameraId) override;
         bool stopPreview(const QString& cameraId) override;
         bool isPreviewRunning(const QString& cameraId) const override;
@@ -261,5 +264,7 @@ namespace scopeone::core::internal
         QHash<QString, int> m_binnings;
         std::atomic<CameraFrameDelivery*> m_delivery{nullptr};
         PreviewStateSink m_previewStateSink;
+        PropertySink m_propertySink;
+        std::unique_ptr<MMEventCallback> m_propertyCallback;
     };
 }

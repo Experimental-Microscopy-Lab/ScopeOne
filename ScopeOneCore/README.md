@@ -332,7 +332,7 @@ The Local API is owned by Core (`LocalApiServer`). The desktop window, Python cl
 - **Framing:** 4-byte unsigned little-endian payload length followed by up to 64 MiB of UTF-8 JSON.
 - **Discovery & responses:** Send `{"type": "capabilities", "requestId": 1}` to list supported operations. Responses echo `requestId` when provided, returning `ok: true` on success or `ok: false` with an `error` string on failure.
 - **Events:** Send `subscribe` to receive asynchronous event envelopes (`event`, `time`, `data`) on the same connection; events may arrive between a request and its response.
-- **Shared-memory frames:** Frame requests return metadata over the control channel and write pixels into shared memory ([`SharedFrame.h`](include/scopeone/SharedFrame.h)).
+- **Shared-memory frames:** Frame requests return metadata over the control channel and write pixels into the shared memory of the connection, which `frame_mapping_info` names ([`SharedFrame.h`](include/scopeone/SharedFrame.h)).
 
 See [`LocalApiServer.cpp`](src/LocalApiServer.cpp) for the server handlers and [`client.py`](python/scopeone/src/scopeone/client.py) for a reference client implementation.
 

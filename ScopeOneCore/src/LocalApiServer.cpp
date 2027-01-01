@@ -55,10 +55,8 @@ namespace scopeone::core
 #else
         // QLocalServer turns this into a unix socket at <tempdir>/ScopeOne.Api.local
         const QString kServerName = QStringLiteral("ScopeOne.Api.local");
-        // POSIX shared memory object, visible to external clients at /dev/shm/ScopeOne.Api.frame
-        const char* const kPosixFrameShmName = "/ScopeOne.Api.frame";
 #endif
-        const QString kFrameMappingName = QStringLiteral("ScopeOne.Api.frame");
+        constexpr int kFrameMappingSize = kSharedFrameHeaderSize + kSharedFrameMaxBytes;
         // The events a socket can subscribe to
         const QStringList kEventNames{
             QStringLiteral("config_loaded"), QStringLiteral("config_unloaded"),
@@ -66,6 +64,9 @@ namespace scopeone::core
             QStringLiteral("experiment_state"), QStringLiteral("time_point"), QStringLiteral("recording_saved"),
             QStringLiteral("operation_finished"), QStringLiteral("measurement"), QStringLiteral("trigger_fired"), QStringLiteral("log"),
             QStringLiteral("halted"),
+            QStringLiteral("property_changed"), QStringLiteral("exposure_changed"),
+            QStringLiteral("config_group_changed"), QStringLiteral("pixel_size_changed"),
+            QStringLiteral("image_snapped"),
             // Sent to the socket that set the hooks, whether or not it subscribed
             QStringLiteral("before_event"), QStringLiteral("after_event")
         };
@@ -1275,7 +1276,63 @@ namespace scopeone::core
 
     } // namespace
 
-    // Starts the local API pipe server and frame mapping
+    // Named by process and number, as two running ScopeOnes had their frame memory under one name
+    LocalApiServer::FrameMemory::FrameMemory()
+    {
+        static quint64 count = 0;
+        const QString key = QStringLiteral("so.api.%1.%2").arg(QCoreApplication::applicationPid()).arg(++count);
+#if defined(_WIN32)
+        m_name = key;
+        m_handle = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+                                      static_cast<DWORD>(kFrameMappingSize),
+                                      reinterpret_cast<LPCWSTR>(m_name.utf16()));
+        if (m_handle)
+        {
+            m_view = static_cast<uchar*>(MapViewOfFile(m_handle, FILE_MAP_ALL_ACCESS, 0, 0, kFrameMappingSize));
+        }
+#else
+        m_name = QLatin1Char('/') + key;
+        const QByteArray name = m_name.toLatin1();
+        // A crashed ScopeOne that had the same process id left its memory behind, and macOS sizes a
+        // POSIX shared memory object only once
+        ::shm_unlink(name.constData());
+        const int fd = ::shm_open(name.constData(), O_CREAT | O_EXCL | O_RDWR, 0600);
+        if (fd >= 0)
+        {
+            if (::ftruncate(fd, kFrameMappingSize) == 0)
+            {
+                void* const view = ::mmap(nullptr, kFrameMappingSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+                if (view != MAP_FAILED) m_view = static_cast<uchar*>(view);
+            }
+            ::close(fd);
+        }
+#endif
+        if (!m_view)
+        {
+            qWarning().noquote() << QStringLiteral("ScopeOne API frame memory %1 could not be created").arg(m_name);
+        }
+    }
+
+    LocalApiServer::FrameMemory::~FrameMemory()
+    {
+#if defined(_WIN32)
+        if (m_view) UnmapViewOfFile(m_view);
+        if (m_handle) CloseHandle(m_handle);
+#else
+        if (m_view) ::munmap(m_view, kFrameMappingSize);
+        ::shm_unlink(m_name.toLatin1().constData());
+#endif
+    }
+
+    // Made when a connection first uses it, as most connections never ask for a frame
+    std::shared_ptr<LocalApiServer::FrameMemory> LocalApiServer::frameMemory(QLocalSocket* socket)
+    {
+        std::shared_ptr<FrameMemory>& memory = m_frameMemories[socket];
+        if (!memory) memory = std::make_shared<FrameMemory>();
+        return memory;
+    }
+
+    // Starts the local API pipe server
     LocalApiServer::LocalApiServer(scopeone::core::ScopeOneCore* core, QObject* parent)
         : QObject(parent)
           , m_scopeonecore(core)
@@ -1432,6 +1489,44 @@ namespace scopeone::core
                     data.insert(QStringLiteral("error"), errorMessage);
                     publishEvent(QStringLiteral("trigger_fired"), data);
                 });
+        connect(core, &scopeone::core::ScopeOneCore::propertyChanged,
+                this, [this](const QString& device, const QString& property, const QString& value)
+                {
+                    publishEvent(QStringLiteral("property_changed"), {{QStringLiteral("device"), device},
+                                                                      {QStringLiteral("property"), property},
+                                                                      {QStringLiteral("value"), value}});
+                });
+        connect(core, &scopeone::core::ScopeOneCore::exposureChanged,
+                this, [this](const QString& cameraId, double exposureMs)
+                {
+                    publishEvent(QStringLiteral("exposure_changed"), {{QStringLiteral("cameraId"), cameraId},
+                                                                      {QStringLiteral("exposureMs"), exposureMs}});
+                });
+        connect(core, &scopeone::core::ScopeOneCore::configGroupChanged,
+                this, [this](const QString& group, const QString& config)
+                {
+                    publishEvent(QStringLiteral("config_group_changed"), {{QStringLiteral("group"), group},
+                                                                          {QStringLiteral("config"), config}});
+                });
+        connect(core, &scopeone::core::ScopeOneCore::pixelSizeChanged,
+                this, [this](const QString& cameraId, double pixelSizeUm)
+                {
+                    publishEvent(QStringLiteral("pixel_size_changed"), {{QStringLiteral("cameraId"), cameraId},
+                                                                        {QStringLiteral("pixelSizeUm"), pixelSizeUm}});
+                });
+        connect(core, &scopeone::core::ScopeOneCore::snapFinished,
+                this, [this](const QString& snapId,
+                             const std::shared_ptr<scopeone::core::ScopeOneCore::RecordingSessionData>& session,
+                             const QString&)
+                {
+                    if (!session)
+                    {
+                        return;
+                    }
+                    publishEvent(QStringLiteral("image_snapped"),
+                                 {{QStringLiteral("sessionId"), snapId},
+                                  {QStringLiteral("cameraIds"), QJsonArray::fromStringList(session->recordedCameraIds())}});
+                });
         connect(core, &scopeone::core::ScopeOneCore::hookRequested,
                 this, [this](quint64 hookId, const QString& point, const QVariantMap& data)
                 {
@@ -1465,92 +1560,11 @@ namespace scopeone::core
                 << QStringLiteral("ScopeOne local API server listening on '%1'")
                 .arg(m_server->fullServerName());
         }
-
-#if defined(_WIN32)
-        const DWORD mappingSize = static_cast<DWORD>(
-            scopeone::core::kSharedFrameHeaderSize + scopeone::core::kSharedFrameMaxBytes);
-        m_frameMappingHandle = CreateFileMappingW(INVALID_HANDLE_VALUE,
-                                                  nullptr,
-                                                  PAGE_READWRITE,
-                                                  0,
-                                                  mappingSize,
-                                                  reinterpret_cast<LPCWSTR>(kFrameMappingName.utf16()));
-        if (!m_frameMappingHandle)
-        {
-            qWarning().noquote() << QStringLiteral("ScopeOne API frame mapping create failed");
-            return;
-        }
-        m_frameMappingView = static_cast<uchar*>(
-            MapViewOfFile(m_frameMappingHandle, FILE_MAP_ALL_ACCESS, 0, 0, mappingSize));
-        if (!m_frameMappingView)
-        {
-            qWarning().noquote() << QStringLiteral("ScopeOne API frame mapping view failed");
-            CloseHandle(m_frameMappingHandle);
-            m_frameMappingHandle = nullptr;
-        }
-#else
-        const size_t mappingSize = static_cast<size_t>(
-            scopeone::core::kSharedFrameHeaderSize + scopeone::core::kSharedFrameMaxBytes);
-        // A ScopeOne that crashed left its frame memory behind, and macOS sizes a POSIX shared
-        // memory object only once, so resizing the old one failed. A new one is made instead.
-        ::shm_unlink(kPosixFrameShmName);
-        m_frameShmFd = ::shm_open(kPosixFrameShmName, O_CREAT | O_EXCL | O_RDWR, 0600);
-        if (m_frameShmFd < 0)
-        {
-            qWarning().noquote() << QStringLiteral("ScopeOne API frame shm create failed");
-            return;
-        }
-        if (::ftruncate(m_frameShmFd, static_cast<off_t>(mappingSize)) != 0)
-        {
-            qWarning().noquote() << QStringLiteral("ScopeOne API frame shm resize failed");
-            ::close(m_frameShmFd);
-            m_frameShmFd = -1;
-            ::shm_unlink(kPosixFrameShmName);
-            return;
-        }
-        void* view = ::mmap(nullptr, mappingSize, PROT_READ | PROT_WRITE, MAP_SHARED, m_frameShmFd, 0);
-        if (view == MAP_FAILED)
-        {
-            qWarning().noquote() << QStringLiteral("ScopeOne API frame shm map failed");
-            ::close(m_frameShmFd);
-            m_frameShmFd = -1;
-            ::shm_unlink(kPosixFrameShmName);
-            return;
-        }
-        m_frameMappingView = static_cast<uchar*>(view);
-#endif
     }
 
-    // Releases local API shared frame resources
     LocalApiServer::~LocalApiServer()
     {
         m_taskPool.waitForDone();
-#if defined(_WIN32)
-        if (m_frameMappingView)
-        {
-            UnmapViewOfFile(m_frameMappingView);
-            m_frameMappingView = nullptr;
-        }
-        if (m_frameMappingHandle)
-        {
-            CloseHandle(m_frameMappingHandle);
-            m_frameMappingHandle = nullptr;
-        }
-#else
-        if (m_frameMappingView)
-        {
-            const size_t mappingSize = static_cast<size_t>(
-                scopeone::core::kSharedFrameHeaderSize + scopeone::core::kSharedFrameMaxBytes);
-            ::munmap(m_frameMappingView, mappingSize);
-            m_frameMappingView = nullptr;
-        }
-        if (m_frameShmFd >= 0)
-        {
-            ::close(m_frameShmFd);
-            m_frameShmFd = -1;
-            ::shm_unlink(kPosixFrameShmName);
-        }
-#endif
     }
 
     // Accepts pending local API socket connections
@@ -1566,7 +1580,11 @@ namespace scopeone::core
             // holds its read buffer, and removing from the hash then moved that buffer, so the
             // buffer is removed only when the socket is deleted.
             connect(socket, &QObject::destroyed,
-                    this, [this, socket]() { m_readBuffers.remove(socket); });
+                    this, [this, socket]()
+                    {
+                        m_readBuffers.remove(socket);
+                        m_frameMemories.remove(socket);
+                    });
         }
     }
 
@@ -1690,10 +1708,10 @@ namespace scopeone::core
             else
             {
                 const QHash<QString, bool> lights = requestedLights(request);
-                const bool async = processAsyncRequest(request, finish);
+                const bool async = processAsyncRequest(socket, request, finish);
                 if (!async)
                 {
-                    response = processRequest(request);
+                    response = processRequest(socket, request);
                 }
                 registerClientLights(lights, requestedLights(request));
                 // Any request armed the watchdog, which then halted what the operator started. A request
@@ -2142,7 +2160,7 @@ namespace scopeone::core
     }
 
     // Starts Local API operations that must not run in the socket callback
-    bool LocalApiServer::processAsyncRequest(const QJsonObject& request,
+    bool LocalApiServer::processAsyncRequest(QLocalSocket* socket, const QJsonObject& request,
                                              const ResponseCallback& finish)
     {
         const QString type = request.value(QStringLiteral("type")).toString().trimmed();
@@ -2348,10 +2366,11 @@ namespace scopeone::core
 
         if (type == QStringLiteral("process_frame_mapping"))
         {
+            const std::shared_ptr<FrameMemory> memory = frameMemory(socket);
             scopeone::core::ImageFrame inputFrame;
             QString importError;
             const QString cameraId = request.value(QStringLiteral("camera")).toString().trimmed();
-            if (!importFrameFromSharedMemory(cameraId, inputFrame, importError))
+            if (!memory->read(cameraId, inputFrame, importError))
             {
                 finish(errorResponse(type, importError.isEmpty() ? QStringLiteral("Failed to import frame")
                                                                  : importError));
@@ -2366,7 +2385,7 @@ namespace scopeone::core
 
             auto* watcher = new QFutureWatcher<scopeone::core::ProcessingResult>(this);
             connect(watcher, &QFutureWatcher<scopeone::core::ProcessingResult>::finished,
-                    this, [this, watcher, finish, type]()
+                    this, [this, watcher, finish, type, memory]()
             {
                 auto processed = watcher->result();
                 QJsonObject response = makeResponse(type, false);
@@ -2378,8 +2397,7 @@ namespace scopeone::core
                 }
                 scopeone::core::ImageFrame exportedFrame;
                 if (!processed.frame.isValid()
-                    || !exportFrameToSharedMemory(
-                        processed.frame, exportedFrame, errorMessage))
+                    || !memory->write(processed.frame, exportedFrame, errorMessage))
                 {
                     response.insert(QStringLiteral("error"),
                                     errorMessage.isEmpty()
@@ -2389,10 +2407,8 @@ namespace scopeone::core
                 else
                 {
                     response = makeResponse(type, true);
-                    response.insert(QStringLiteral("mappingName"), kFrameMappingName);
-                    response.insert(QStringLiteral("mappingSize"),
-                                    static_cast<int>(scopeone::core::kSharedFrameHeaderSize
-                                        + scopeone::core::kSharedFrameMaxBytes));
+                    response.insert(QStringLiteral("mappingName"), memory->name());
+                    response.insert(QStringLiteral("mappingSize"), kFrameMappingSize);
                     addFrameMetadata(response, exportedFrame);
                     // Each with the id of its module as module, as the measurement events of live processing
                     response.insert(QStringLiteral("measurements"),
@@ -2429,7 +2445,8 @@ namespace scopeone::core
 
         if (type == QStringLiteral("session_frame"))
         {
-            requestSessionFrame([this, finish, type, previewPx = framePreviewPx](const scopeone::core::ImageFrame& frame)
+            const auto memory = framePreviewPx > 0 ? nullptr : frameMemory(socket);
+            requestSessionFrame([this, finish, type, previewPx = framePreviewPx, memory](const scopeone::core::ImageFrame& frame)
             {
                 if (previewPx > 0)
                 {
@@ -2441,17 +2458,15 @@ namespace scopeone::core
                 const auto graphFrame = publishExternalApiFrame(m_scopeonecore, frame, errorMessage);
                 scopeone::core::ImageFrame exportedFrame;
                 if (!graphFrame.isValid()
-                    || !exportFrameToSharedMemory(graphFrame, exportedFrame, errorMessage))
+                    || !memory->write(graphFrame, exportedFrame, errorMessage))
                 {
                     response.insert(QStringLiteral("error"), errorMessage);
                 }
                 else
                 {
                     response = makeResponse(type, true);
-                    response.insert(QStringLiteral("mappingName"), kFrameMappingName);
-                    response.insert(QStringLiteral("mappingSize"),
-                                    static_cast<int>(scopeone::core::kSharedFrameHeaderSize
-                                        + scopeone::core::kSharedFrameMaxBytes));
+                    response.insert(QStringLiteral("mappingName"), memory->name());
+                    response.insert(QStringLiteral("mappingSize"), kFrameMappingSize);
                     addFrameMetadata(response, exportedFrame);
                 }
                 finish(std::move(response));
@@ -2697,7 +2712,7 @@ namespace scopeone::core
             scopeone::core::ImageFrame frame;
             QString errorMessage;
             if (!saveError.isEmpty()
-                || !importFrameFromSharedMemory(
+                || !frameMemory(socket)->read(
                     request.value(QStringLiteral("camera")).toString().trimmed(),
                     frame,
                     errorMessage))
@@ -2968,11 +2983,11 @@ namespace scopeone::core
             finish(response);
             return;
         }
-        if (processAsyncRequest(request, finish))
+        if (processAsyncRequest(nullptr, request, finish))
         {
             return;
         }
-        finish(processRequest(request));
+        finish(processRequest(nullptr, request));
     }
 
     // Adds a finished request that changes the hardware, files or processing pipeline to the Core action log
@@ -3009,7 +3024,7 @@ namespace scopeone::core
     }
 
     // Dispatches one local API request object
-    QJsonObject LocalApiServer::processRequest(const QJsonObject& request)
+    QJsonObject LocalApiServer::processRequest(QLocalSocket* socket, const QJsonObject& request)
     {
         const QString type = request.value(QStringLiteral("type")).toString().trimmed();
         if (type.isEmpty())
@@ -3283,10 +3298,8 @@ namespace scopeone::core
         if (type == QStringLiteral("frame_mapping_info"))
         {
             QJsonObject response = makeResponse(type, true);
-            response.insert(QStringLiteral("mappingName"), kFrameMappingName);
-            response.insert(QStringLiteral("mappingSize"),
-                            static_cast<int>(scopeone::core::kSharedFrameHeaderSize
-                                + scopeone::core::kSharedFrameMaxBytes));
+            response.insert(QStringLiteral("mappingName"), frameMemory(socket)->name());
+            response.insert(QStringLiteral("mappingSize"), kFrameMappingSize);
             response.insert(QStringLiteral("headerBytes"), scopeone::core::kSharedFrameHeaderSize);
             response.insert(QStringLiteral("maxPayloadBytes"), scopeone::core::kSharedFrameMaxBytes);
             response.insert(QStringLiteral("pixelFormats"),
@@ -5005,8 +5018,9 @@ namespace scopeone::core
                 return errorResponse(type, errorMessage);
             }
 
+            const std::shared_ptr<FrameMemory> memory = frameMemory(socket);
             scopeone::core::ImageFrame exportedFrame;
-            if (!exportFrameToSharedMemory(frame, exportedFrame, errorMessage))
+            if (!memory->write(frame, exportedFrame, errorMessage))
             {
                 return errorResponse(type,
                                 errorMessage.isEmpty()
@@ -5017,10 +5031,8 @@ namespace scopeone::core
             }
 
             QJsonObject response = makeResponse(type, true);
-            response.insert(QStringLiteral("mappingName"), kFrameMappingName);
-            response.insert(QStringLiteral("mappingSize"),
-                            static_cast<int>(scopeone::core::kSharedFrameHeaderSize
-                                + scopeone::core::kSharedFrameMaxBytes));
+            response.insert(QStringLiteral("mappingName"), memory->name());
+            response.insert(QStringLiteral("mappingSize"), kFrameMappingSize);
             response.insert(QStringLiteral("layerKey"), layerKey);
             addFrameMetadata(response, exportedFrame);
             return response;
@@ -5042,7 +5054,7 @@ namespace scopeone::core
 
             scopeone::core::ImageFrame frame;
             QString errorMessage;
-            if (!importFrameFromSharedMemory(cameraId, frame, errorMessage))
+            if (!frameMemory(socket)->read(cameraId, frame, errorMessage))
             {
                 return errorResponse(type,
                                 errorMessage.isEmpty()
@@ -5165,18 +5177,13 @@ namespace scopeone::core
         return response;
     }
 
-    // Exports one captured frame to the shared frame mapping
-    bool LocalApiServer::exportFrameToSharedMemory(
+    bool LocalApiServer::FrameMemory::write(
         const scopeone::core::ImageFrame& frame,
         scopeone::core::ImageFrame& exportedFrame,
         QString& errorMessage)
     {
         exportedFrame = {};
-#if defined(_WIN32)
-        if (!m_frameMappingHandle || !m_frameMappingView)
-#else
-        if (!m_frameMappingView)
-#endif
+        if (!m_view)
         {
             errorMessage = QStringLiteral("Frame mapping is not available");
             return false;
@@ -5195,33 +5202,28 @@ namespace scopeone::core
         exportedFrame.cameraId = frame.cameraId.trimmed();
         exportedFrame.timestampNs = header.timestampNs;
         header.state = 1;
-        std::memcpy(m_frameMappingView, &header, sizeof(header));
-        std::memcpy(m_frameMappingView + scopeone::core::kSharedFrameHeaderSize,
+        std::memcpy(m_view, &header, sizeof(header));
+        std::memcpy(m_view + scopeone::core::kSharedFrameHeaderSize,
                     frame.bytes.constData(),
                     static_cast<size_t>(payloadBytes));
         header.state = 2;
-        std::memcpy(m_frameMappingView, &header, sizeof(header));
-        m_frameMappingCameraId = frame.cameraId.trimmed();
+        std::memcpy(m_view, &header, sizeof(header));
+        m_cameraId = frame.cameraId.trimmed();
         return true;
     }
 
-    // Imports the current shared frame mapping as an ImageFrame
-    bool LocalApiServer::importFrameFromSharedMemory(const QString& cameraId,
-                                                     scopeone::core::ImageFrame& frame,
-                                                     QString& errorMessage)
+    bool LocalApiServer::FrameMemory::read(const QString& cameraId,
+                                           scopeone::core::ImageFrame& frame,
+                                           QString& errorMessage)
     {
-#if defined(_WIN32)
-        if (!m_frameMappingHandle || !m_frameMappingView)
-#else
-        if (!m_frameMappingView)
-#endif
+        if (!m_view)
         {
             errorMessage = QStringLiteral("Frame mapping is not available");
             return false;
         }
 
         scopeone::core::SharedFrameHeader header{};
-        std::memcpy(&header, m_frameMappingView, sizeof(header));
+        std::memcpy(&header, m_view, sizeof(header));
         if (header.state != 2)
         {
             errorMessage = QStringLiteral("Frame mapping does not contain a ready frame");
@@ -5240,11 +5242,11 @@ namespace scopeone::core
         QByteArray payload;
         payload.resize(static_cast<qsizetype>(payloadBytes));
         std::memcpy(payload.data(),
-                    m_frameMappingView + scopeone::core::kSharedFrameHeaderSize,
+                    m_view + scopeone::core::kSharedFrameHeaderSize,
                     static_cast<size_t>(payloadBytes));
 
         const QString resolvedCameraId = cameraId.trimmed().isEmpty()
-                                             ? m_frameMappingCameraId
+                                             ? m_cameraId
                                              : cameraId.trimmed();
         frame = scopeone::core::imageFrameFromShared(resolvedCameraId, header, payload);
         if (!frame.isValid())
@@ -5252,7 +5254,7 @@ namespace scopeone::core
             errorMessage = QStringLiteral("Frame mapping metadata is invalid");
             return false;
         }
-        m_frameMappingCameraId = frame.cameraId.trimmed();
+        m_cameraId = frame.cameraId.trimmed();
         return true;
     }
 } // namespace scopeone::core

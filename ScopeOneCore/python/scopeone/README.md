@@ -232,7 +232,19 @@ scope.subscribe(["experiment_state", "measurement"])
 event = scope.wait_event(["experiment_state"], timeout=60)
 ```
 
-Event names: `config_loaded`, `config_unloaded`, `preview_state`, `stage_moved`, `experiment_state`, `time_point` (every event of one time point of the running experiment finished), `recording_saved`, `operation_finished` (autofocus or another function of its kind ended, with its status), `measurement`, `trigger_fired`, `halted` (Core stopped everything, with the reason), `log` (only delivered when explicitly named), plus hook events `before_event` / `after_event`.
+Event names: `config_loaded`, `config_unloaded`, `preview_state`, `stage_moved`, `experiment_state`, `time_point` (every event of one time point of the running experiment finished), `recording_saved`, `operation_finished` (autofocus or another function of its kind ended, with its status), `measurement`, `trigger_fired`, `halted` (Core stopped everything, with the reason), `property_changed`, `exposure_changed`, `config_group_changed`, `pixel_size_changed`, `image_snapped`, `log` (only delivered when explicitly named), plus hook events `before_event` / `after_event`.
+
+The settings and snaps come as events whoever changed or took them: the window, a script, an agent, a run of Core or the device itself.
+
+| Event | `data` |
+| --- | --- |
+| `property_changed` | `{"device": "Objective", "property": "Label", "value": "Nikon 20X Plan Fluor ELWD"}` |
+| `exposure_changed` | `{"cameraId": "Camera", "exposureMs": 20.0}`, in place of `property_changed` |
+| `config_group_changed` | `{"group": "Objective", "config": "20X"}`, `config` empty when no preset matches |
+| `pixel_size_changed` | `{"cameraId": "Camera", "pixelSizeUm": 0.5}`, 0 when none is known |
+| `image_snapped` | `{"sessionId": "...", "cameraIds": ["Camera"]}`, read with `session_frame` |
+
+A setting that changes faster than ten times a second is sent at that rate, with its last value. Moving stages and live frames send none of these.
 
 ### Triggers
 
@@ -444,7 +456,7 @@ For developers building custom clients, agent adapters, or inspecting the underl
 <details>
 <summary><strong>Local API Transport, Framing, and Frame Transfer</strong></summary>
 
-ScopeOne uses one local control channel for JSON commands and one shared-memory block for frame transfer.
+ScopeOne uses one local control channel for JSON commands and one shared-memory block per connection for frame transfer.
 
 - **Control endpoint (Windows):** `\\.\pipe\ScopeOne.Api.local`
 - **Control endpoint (Linux / macOS):** `<tempdir>/ScopeOne.Api.local`
@@ -454,7 +466,7 @@ ScopeOne uses one local control channel for JSON commands and one shared-memory 
   - Error: `{"type": "<request>", "requestId": 1, "ok": false, "error": "..."}`
   - Event (subscribed connections only, no `requestId`, may arrive between a request and its response): `{"event": "<name>", "time": "2026-11-13T09:30:00.125Z", "data": {...}}`
 - **Shared-memory frame transfer:**
-  - Mapping name: `ScopeOne.Api.frame` (Windows file mapping / POSIX `/dev/shm`)
+  - Mapping name: `mappingName` of `frame_mapping_info`, another one for each connection (Windows file mapping / POSIX `/dev/shm`)
   - Header layout: `scopeone::core::SharedFrameHeader`; pixel data starts at `scopeone::core::kSharedFrameHeaderSize`.
   - Frame responses return `camera`, `width`, `height`, `stride`, `payloadBytes`, `pixelFormat`, `bitsPerSample`, `frameIndex`, `timestampNs`, and `sourceRoi*` fields.
 - **Python processing module worker protocol:**
@@ -489,7 +501,7 @@ Experiment documents (schema version 2) are parsed strictly: every schema field 
 - **Light budget and watchdog:** A cfg line `ScopeOneLightBudget,<seconds>` bounds the camera exposure the sample gets from the load of the configuration on; `ScopeOneWatchdog,<seconds>` stops what clients started, and turns off a light they left on, once no request comes for that long. A client that waits for events, or for its model, sends a request more often than that, as `examples/agent_watch.py` does. On either, Core stops previews, recording, experiment, mosaic and functions such as autofocus, turns the light sources off, leaves the stages and the channel of a halted experiment where they are, writes a `halt` entry to the action log and sends `halted`; so do the Halt button of the app (Shift+Esc) and `halt()`. The halt latches: a request that starts or moves something is refused until the operator clicks Halted in the status bar to reset it, and the reset starts nothing again. `status()` reports `haltReason`, `lightExposureS`, `lightBudgetS` and `watchdogS`. The exposure counts as the time the sample is lit, which holds when the light is on only while the camera exposes.
 - **Action log (`action_log(since=None)`):** Records every hardware/filesystem mutation, pipeline edit, trigger action, equivalent GUI action and `comment(text)` (the last 10,000 entries; all of them in `actions.jsonl`, below) with `time`, `origin` (`api`, or `api:<client>` for a connection opened as `ScopeOne(client="<client>")` or an MCP client, which gives its name when it connects; `console`, `trigger`, `gui`, `core`), `operation`, `parameters`, `success`, and `error`. Core logs each move and setting its own runs make, an experiment, a mosaic or a function such as autofocus, with origin `core` and the run in `parameters.run`; a relative move gives the position it ended at in `parameters.position`; each configuration load adds a `load_devices` entry with the devices that loaded and failed and the name of a copy of the cfg kept in the log folder. Saved recordings include relevant entries as `actionLog` in `<baseName>_metadata.json`.
 - **Application log (`log(since=None, after=None)`):** Human-readable messages from ScopeOne, driver hosts (`driverhost:<driver>`), and Python modules (`python:<module>`), also written to `ScopeOne.log`. Each start of ScopeOne writes its logs to a folder of its own in the app data `logs` folder, named by the start time, and folders older than a year are deleted. Beside `ScopeOne.log` it holds `actions.jsonl`, every entry of the action log and every `hook_reply`, one JSON object a line, and the Micro-Manager logs `CoreLog.txt` / `CoreLog-<camera>.txt`.
-- **Agent adapters:** The desktop app ships with a standalone C++ `ScopeOneMcpServer` for MCP-compatible agents. Custom Python adapters using this package should inspect `capabilities()` (operation classifications) and `state_snapshot()` (inventory, limits, state) and serialize calls on a single `ScopeOne` connection since frame export shares one memory mapping.
+- **Agent adapters:** The desktop app ships with a standalone C++ `ScopeOneMcpServer` for MCP-compatible agents. Custom Python adapters using this package should inspect `capabilities()` (operation classifications) and `state_snapshot()` (inventory, limits, state) and use one `ScopeOne` connection per thread.
 
 </details>
 

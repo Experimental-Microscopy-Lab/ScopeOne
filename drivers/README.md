@@ -31,6 +31,7 @@ A driver's `createDevice()` returns a `Device` that owns its properties and impl
 | `Shutter` | Open and close control |
 | `StateDevice` | Discrete labeled positions (e.g., filter wheels) |
 | `Autofocus` | Autofocus execution |
+| `PropertyNotifier` | Reports properties that change without a write |
 | `SignalSource` | Sample chunks or photon events with scan markers |
 | `Daq` | Timed DAQ session tasks and input channels |
 | `Hub` | Multi-device container listing peripherals via `peripherals()` |

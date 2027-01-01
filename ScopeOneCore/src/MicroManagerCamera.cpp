@@ -345,6 +345,10 @@ namespace scopeone::core::internal
         {
             stopAcquisition();
         }
+        if (m_propertyCallback)
+        {
+            m_core->registerCallback(nullptr);
+        }
         m_pollThread.quit();
         m_pollThread.wait();
     }
@@ -437,6 +441,13 @@ namespace scopeone::core::internal
     {
         QMutexLocker locker(&m_sinkMutex);
         m_previewStateSink = std::move(sink);
+    }
+
+    void MicroManagerCamera::setPropertySink(PropertySink sink)
+    {
+        auto callback = std::make_unique<micromanager::PropertyCallback>(std::move(sink));
+        m_core->registerCallback(callback.get());
+        m_propertyCallback = std::move(callback);
     }
 
     void MicroManagerCamera::setErrorSink(std::function<void(const QString&)> sink)

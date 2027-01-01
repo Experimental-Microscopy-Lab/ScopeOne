@@ -231,6 +231,8 @@ namespace scopeone::core::internal
         QStringList availableConfigGroups() const;
         QStringList availableConfigs(const QString& groupName) const;
         QString currentConfig(const QString& groupName) const;
+        // The same from the property cache, without reading a device
+        QString cachedConfig(const QString& groupName);
         std::vector<scopeone::core::ConfigSetting> configSettings(
             const QString& groupName, const QString& configName) const;
         // The shutter that the preset selects, empty when it leaves the shutter as it is
@@ -356,17 +358,26 @@ namespace scopeone::core::internal
         void frameReady(const ImageFrame& frame);
         void devicesChanged();
         void previewStateChanged(bool running);
+        // A property has another value, by a write of ScopeOne or by the device itself. The exposure of
+        // a camera comes as its property Exposure. Emitted on any thread.
+        void propertyChanged(const QString& device, const QString& name, const QString& value);
 
     private:
         // Runs write and, inside a run, logs it with the parameters as they are after write
         template <typename Write>
         bool logged(const QString& operation, const QJsonObject& parameters, QString* errorMessage, Write write);
         ActionLogger m_actionLogger;
+        // Runs write and emits propertyChanged for the settings that it changed
+        template <typename Write>
+        bool reported(const std::vector<ConfigSetting>& settings, Write write);
+        bool setCameraExposure(const QString& cameraId, double exposureMs);
         // Refuses a write of a run that a halt has ended
         bool refusedByHalt(QString* errorMessage) const;
         // The cameras that take images now, with their exposures
         mutable QMutex m_exposingMutex;
         QHash<QString, double> m_exposing;
+        // The last known value of each property, read while its camera takes images
+        QHash<QString, QString> m_knownProperties;
         QHash<QString, double> beginExposing(const QStringList& cameraIds);
         void endExposing(const QStringList& cameraIds);
         std::optional<double> exposingMs(const QString& cameraIdOrAll) const;

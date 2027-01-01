@@ -13,6 +13,7 @@ namespace scopeone::core
     Shutter::~Shutter() = default;
     Autofocus::~Autofocus() = default;
     StateDevice::~StateDevice() = default;
+    PropertyNotifier::~PropertyNotifier() = default;
     Camera::~Camera() = default;
     SignalSource::~SignalSource() = default;
     Daq::~Daq() = default;

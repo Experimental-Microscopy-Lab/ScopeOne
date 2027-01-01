@@ -4,9 +4,12 @@
 #include <QStringList>
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "MMCore.h"
+#include "MMEventCallback.h"
+#include "scopeone/HardwareCapabilities.h"
 #include "scopeone/HardwareTypes.h"
 
 // Helpers for the code that calls MMCore, MicroManagerProvider and MicroManagerCamera
@@ -16,6 +19,44 @@ namespace scopeone::core::internal::micromanager
     {
         return {QStringLiteral("micro-manager"), QStringLiteral("Micro-Manager"), QStringLiteral("MMCore")};
     }
+
+    // Passes on the properties that the devices report as changed. The other callbacks are empty
+    // because those of MMCore print each event.
+    class PropertyCallback final : public MMEventCallback
+    {
+    public:
+        explicit PropertyCallback(PropertyNotifier::PropertySink sink) : m_sink(std::move(sink)) {}
+
+        void onPropertyChanged(const char* device, const char* name, const char* value) override
+        {
+            // MMCore reports a role such as Camera each time it is set, also to the value it has
+            const QString deviceId = QString::fromUtf8(device);
+            if (deviceId != QLatin1String(MM::g_Keyword_CoreDevice))
+            {
+                m_sink(deviceId, QString::fromUtf8(name), QString::fromUtf8(value));
+            }
+        }
+        void onExposureChanged(const char* device, double exposureMs) override
+        {
+            m_sink(QString::fromUtf8(device), QStringLiteral("Exposure"), QString::number(exposureMs, 'g', 10));
+        }
+        void onPropertiesChanged() override {}
+        void onChannelGroupChanged(const char*) override {}
+        void onConfigGroupChanged(const char*, const char*) override {}
+        void onSystemConfigurationLoaded() override {}
+        void onPixelSizeChanged(double) override {}
+        void onPixelSizeAffineChanged(double, double, double, double, double, double) override {}
+        void onStagePositionChanged(const char*, double) override {}
+        void onXYStagePositionChanged(const char*, double, double) override {}
+        void onShutterOpenChanged(const char*, bool) override {}
+        void onSLMExposureChanged(const char*, double) override {}
+        void onImageSnapped(const char*) override {}
+        void onSequenceAcquisitionStarted(const char*) override {}
+        void onSequenceAcquisitionStopped(const char*) override {}
+
+    private:
+        PropertyNotifier::PropertySink m_sink;
+    };
 
     // MMCore takes device and property names as trimmed narrow strings
     inline std::string name8(const QString& name)
